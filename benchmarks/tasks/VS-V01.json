@@ -1,0 +1,52 @@
+{
+  "task_id": "VS-V01",
+  "title": "Overflow-safe midpoint average",
+  "category": "integer_overflow",
+  "split": "validation",
+  "description": "Return the floor midpoint of two non-negative 32-bit integers without signed integer overflow.",
+  "specification": {
+    "title": "Overflow-safe midpoint average",
+    "description": "Return the floor midpoint of two non-negative 32-bit integers without signed integer overflow.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "safe_midpoint",
+    "interface": "int safe_midpoint(int a, int b)",
+    "parameter_types": [
+      "int",
+      "int"
+    ],
+    "return_type": "int",
+    "input_domain": "a, b in [0, 2147483647]",
+    "output_contract": "Return a + (b - a) / 2 when a <= b, preserving exact integer midpoint even when a + b > INT_MAX.",
+    "preconditions": [
+      "0 <= a <= 2147483647",
+      "0 <= b <= 2147483647"
+    ],
+    "postconditions": [
+      "min(a, b) <= result <= max(a, b)"
+    ],
+    "edge_cases": [
+      "a = 2000000000, b = 2000000000",
+      "a = 0, b = 1"
+    ],
+    "origin": "user",
+    "validation_state": "VALIDATED"
+  },
+  "approved_constraints": [
+    "Avoid intermediate signed overflow in (a + b) / 2.",
+    "0 <= a, b <= 2147483647"
+  ],
+  "visible_examples": [
+    {
+      "case_id": "small",
+      "arguments": [
+        4,
+        10
+      ],
+      "expected": 7
+    }
+  ],
+  "complexity_expectations": "O(1) time, O(1) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Overflow-safe midpoint average\nReturn the floor midpoint of two non-negative 32-bit integers without signed integer overflow.\n\nInterface: int safe_midpoint(int a, int b)\nReturn type: int\nConstraints:\n- Avoid intermediate signed overflow in (a + b) / 2.\n- 0 <= a, b <= 2147483647\nVisible examples:\n- [4, 10] -> 7\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 2
+}

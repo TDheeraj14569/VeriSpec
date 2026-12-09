@@ -1,0 +1,50 @@
+{
+  "task_id": "VS-004",
+  "title": "Maximum of two integers",
+  "category": "ordering",
+  "split": "development",
+  "description": "Return the larger of two signed integers, or their shared value when equal.",
+  "specification": {
+    "title": "Maximum of two integers",
+    "description": "Return the larger of two signed integers, or their shared value when equal.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "maximum_value",
+    "interface": "int maximum_value(int left, int right)",
+    "parameter_types": [
+      "int",
+      "int"
+    ],
+    "return_type": "int",
+    "input_domain": "Inputs are signed 32-bit integers.",
+    "output_contract": "Return the larger of two signed integers, or their shared value when equal.",
+    "preconditions": [
+      "Inputs are signed 32-bit integers."
+    ],
+    "postconditions": [
+      "Return the larger of two signed integers, or their shared value when equal."
+    ],
+    "edge_cases": [
+      "left_larger",
+      "equal"
+    ],
+    "origin": "imported",
+    "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"
+  },
+  "approved_constraints": [
+    "Inputs are signed 32-bit integers."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "right_larger",
+      "arguments": [
+        -2,
+        3
+      ],
+      "expected": 3
+    }
+  ],
+  "complexity_expectations": "O(1) time, O(1) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Maximum of two integers\nReturn the larger of two signed integers, or their shared value when equal.\n\nInterface: int maximum_value(int left, int right)\nReturn type: int\nConstraints:\n- Inputs are signed 32-bit integers.\nVisible examples:\n- [-2, 3] -> 3\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 0
+}

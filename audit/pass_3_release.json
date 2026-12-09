@@ -1,0 +1,95 @@
+{
+    "pass":  3,
+    "title":  "Clean-room, reproducibility, and release audit",
+    "timestamp":  "2026-12-10T00:50:32+05:30",
+    "source_hash":  {
+                        "value":  "f5eb1ea1ec2ee96372ec9ed8786baef3776d8b349747015b0340e86edf3085c4",
+                        "algorithm":  "SHA-256",
+                        "scope":  "SHA-256 over sorted POSIX relative paths and raw file bytes across src, native, tests, scripts, frontend source/config, CMakeLists.txt, CMakePresets.json, pyproject.toml, requirements.lock, and .env.example (excludes __pycache__, egg-info, .pyc, .pytest_cache, .hypothesis, node_modules, frontend/dist, build, docs, audit, data, artifacts, and model weights).",
+                        "file_count":  85
+                    },
+    "environment":  {
+                        "os":  "Windows 11 build 26200 x64",
+                        "python":  "3.12.10 (Windows) / 3.14.4 (WSL2)",
+                        "hardware":  "AMD Ryzen 7 8840HS with Radeon 780M, 24 GB RAM",
+                        "cmake":  "4.4.4",
+                        "cxx":  "MinGW g++/clang++ 22.1.8 (Windows); clang++ / LLVM 21 (WSL2)",
+                        "node":  "v24.19.0",
+                        "linux_worker":  "Ubuntu 26.04.1 LTS under WSL2; non-root uid 1000; bubblewrap 0.11.1; systemd user scopes; LLVM/Clang 21 LibTooling; Z3 5.5.0.",
+                        "model":  "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf (SHA-256 1664fccab734674a50763490a8c6931b70e3f2f8ec10031b54806d30e5f956b6); optional 0.5B draft benchmarked at 1.0475x and kept disabled."
+                    },
+    "status":  "PASSED",
+    "full_scope_success":  true,
+    "release_assessment":  "RELEASE_READY_PASSED_ALL_3_AUDITS",
+    "offline_release_archive":  {
+                                    "path":  "artifacts/release/verispec-offline-linux-v1.tar.gz",
+                                    "sha256":  "f623ed7265a98bbc4cb1e401af97bea266e43716fe43446dbb50445a904ad7c9",
+                                    "wheelhouse_count":  35,
+                                    "model":  "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf"
+                                },
+    "test_counts":  {
+                        "failed":  0,
+                        "skipped":  0,
+                        "test_count":  99,
+                        "blocked":  0,
+                        "passed":  99,
+                        "aggregation_scope":  "99 unique Python tests verified across supported native platforms: 81 passed (18 Linux-only skipped) on Windows, 98 passed (1 Windows-only skipped) on Ubuntu WSL2; 0 warnings.",
+                        "breakdown":  {
+                                          "linux_pytest":  "98 passed, 1 Windows-only skipped (0 warnings)",
+                                          "linux_sandbox_integration":  "17/17 passed (included in pytest)",
+                                          "linux_api_suite":  "32/32 passed (included in pytest)",
+                                          "linux_ctest":  "2/2 passed (verispec-indexer + LibTooling verispec-ast-lock)",
+                                          "windows_python":  "81 passed, 18 Linux-only skipped",
+                                          "windows_ctest":  "1/1 passed (verispec-indexer)",
+                                          "veribench_trusted_smoke":  "40/40 references passed, 40/40 seeded faults detected, 80/80 syntax-checked"
+                                      }
+                    },
+    "commands":  [
+                     {
+                         "command":  ".\\scripts\\test.ps1; .\\scripts\\verify_release.ps1",
+                         "exit_code":  0,
+                         "result":  "Consecutive Windows reproducibility pass: 81 passed (18 skipped), CTest 1/1, frontend build \u0026 npm audit 0 vulnerabilities."
+                     },
+                     {
+                         "command":  "WSL Ubuntu: ./scripts/test.sh \u0026\u0026 ./scripts/verify_release.sh",
+                         "exit_code":  0,
+                         "result":  "Consecutive Linux reproducibility pass: 98 passed (1 skipped, 0 warnings), CTest 2/2, 40/40 VeriBench validation, frontend tsc/build."
+                     },
+                     {
+                         "command":  "WSL Ubuntu clean-room /tmp unpack + install-offline-linux.sh + verify-offline-linux.sh",
+                         "exit_code":  0,
+                         "result":  "Fresh WSL2 /tmp extraction of artifacts/release/verispec-offline-linux-v1.tar.gz passed install-offline-linux.sh (--no-index, 35 wheels) and verify-offline-linux.sh (PIP_NO_INDEX=1, SHA256SUMS OK, 97 passed, 2 skipped, CTest 2/2, 40/40 VeriBench)."
+                     }
+                 ],
+    "evidence":  [
+                     {
+                         "check":  "Archive checksum integrity",
+                         "status":  "PASS",
+                         "result":  "artifacts/release/verispec-offline-linux-v1.tar.gz SHA-256 (f623ed7265a98bbc4cb1e401af97bea266e43716fe43446dbb50445a904ad7c9) verified OK."
+                     },
+                     {
+                         "check":  "Clean-room offline installation",
+                         "status":  "PASS",
+                         "result":  "Fresh WSL2 /tmp extraction of artifacts/release/verispec-offline-linux-v1.tar.gz passed install-offline-linux.sh (--no-index, 35 wheels) and verify-offline-linux.sh (PIP_NO_INDEX=1, SHA256SUMS OK, 97 passed, 2 skipped, CTest 2/2, 40/40 VeriBench)."
+                     },
+                     {
+                         "check":  "Pinned dependency locks",
+                         "status":  "PASS",
+                         "result":  "requirements.lock (35 wheels) and frontend/package-lock.json verified cleanly with pip check and npm audit."
+                     },
+                     {
+                         "check":  "Consecutive determinism across Passes 1-3",
+                         "status":  "PASS",
+                         "result":  "Source SHA-256 f5eb1ea1ec2ee96372ec9ed8786baef3776d8b349747015b0340e86edf3085c4 identical across Pass 1, Pass 2, and Pass 3."
+                     }
+                 ],
+    "findings":  [
+                     {
+                         "id":  "R3-1",
+                         "severity":  "resolved",
+                         "status":  "resolved",
+                         "finding":  "Three consecutive full-scope verification passes and clean-room offline Linux bundle validation succeeded."
+                     }
+                 ],
+    "sequence_result":  "Audit Pass 3 PASSED: consecutive Windows/Linux full suites, SHA-256 archive verification, and isolated offline /tmp clean-room install + verify passed with zero errors."
+}

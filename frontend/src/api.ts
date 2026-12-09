@@ -1,0 +1,132 @@
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+    ...init,
+  });
+  const text = await response.text();
+  let parsed: any = null;
+  try {
+    parsed = text ? JSON.parse(text) : {};
+  } catch {
+    parsed = { detail: text };
+  }
+  if (!response.ok) {
+    const detail = parsed?.detail;
+    const message = Array.isArray(detail)
+      ? detail.map((d: any) => d?.msg || JSON.stringify(d)).join('; ')
+      : typeof detail === 'string'
+        ? detail
+        : detail
+          ? JSON.stringify(detail)
+          : `HTTP ${response.status}`;
+    throw new Error(message);
+  }
+  return parsed as T;
+}
+
+export const api = {
+  health: () => requestJson<any>('/api/v1/health'),
+  systemInfo: () => requestJson<any>('/api/v1/system-info'),
+  resources: () => requestJson<any>('/api/v1/system/resources'),
+  modelStatus: () => requestJson<any>('/api/v1/model/status'),
+  loadModel: () => requestJson<any>('/api/v1/model/load', { method: 'POST' }),
+  unloadModel: () => requestJson<any>('/api/v1/model/unload', { method: 'POST' }),
+
+  createSpec: (payload: Record<string, unknown>) =>
+    requestJson<any>('/api/v1/specifications', { method: 'POST', body: JSON.stringify(payload) }),
+  validateSpec: (specId: string, reviewer: string, reviewNote: string) =>
+    requestJson<any>(`/api/v1/specifications/${specId}/validate`, {
+      method: 'POST',
+      body: JSON.stringify({ reviewer, review_note: reviewNote }),
+    }),
+  counterfactuals: (specId: string, evidenceIds: string[]) =>
+    requestJson<any>(`/api/v1/specifications/${specId}/counterfactuals`, {
+      method: 'POST',
+      body: JSON.stringify({ evidence_ids: evidenceIds }),
+    }),
+
+  listEvidence: (limit = 100) => requestJson<any>(`/api/v1/oracletrust/evidence?limit=${limit}`),
+  createEvidence: (payload: Record<string, unknown>) =>
+    requestJson<any>('/api/v1/oracletrust/evidence', { method: 'POST', body: JSON.stringify(payload) }),
+  validateEvidence: (id: string, reviewer: string, reviewNote: string) =>
+    requestJson<any>(`/api/v1/oracletrust/evidence/${id}/validate`, {
+      method: 'POST',
+      body: JSON.stringify({ reviewer, review_note: reviewNote }),
+    }),
+  createRelationship: (payload: Record<string, unknown>) =>
+    requestJson<any>('/api/v1/oracletrust/relationships', { method: 'POST', body: JSON.stringify(payload) }),
+  validateRelationship: (id: string, reviewer: string, reviewNote: string) =>
+    requestJson<any>(`/api/v1/oracletrust/relationships/${id}/validate`, {
+      method: 'POST',
+      body: JSON.stringify({ reviewer, review_note: reviewNote }),
+    }),
+  analyzeOracleTrust: (jobId: string, evidenceIds: string[]) =>
+    requestJson<any>('/api/v1/oracletrust/analyze', {
+      method: 'POST',
+      body: JSON.stringify({ job_id: jobId, evidence_ids: evidenceIds }),
+    }),
+  runFaultExperiment: (payload: Record<string, unknown>) =>
+    requestJson<any>('/api/v1/oracletrust/fault-experiment', { method: 'POST', body: JSON.stringify(payload) }),
+  evaluateOracleTrustBaselines: () =>
+    requestJson<any>('/api/v1/oracletrust/evaluate', { method: 'POST' }),
+
+  submitJob: (payload: Record<string, unknown>) =>
+    requestJson<any>('/api/v1/jobs', { method: 'POST', body: JSON.stringify(payload) }),
+  getJob: (jobId: string) => requestJson<any>(`/api/v1/jobs/${jobId}`),
+  cancelJob: (jobId: string) => requestJson<any>(`/api/v1/jobs/${jobId}/cancel`, { method: 'POST' }),
+
+  astLockValidate: (source: string, specificationId?: string) =>
+    requestJson<any>('/api/v1/ast-lock/validate', {
+      method: 'POST',
+      body: JSON.stringify({ source, specification_id: specificationId || null }),
+    }),
+  indexRepository: (path: string) =>
+    requestJson<any>('/api/v1/repositories/index', { method: 'POST', body: JSON.stringify({ path }) }),
+  repoImpact: (repoId: string, symbols: string[]) =>
+    requestJson<any>(`/api/v1/repositories/${repoId}/impact`, { method: 'POST', body: JSON.stringify({ symbols }) }),
+  repoContext: (repoId: string, query: string) =>
+    requestJson<any>(`/api/v1/repositories/${repoId}/context`, { method: 'POST', body: JSON.stringify({ query }) }),
+
+  verifyCpp: (source: string, timeoutSeconds = 20) =>
+    requestJson<any>('/api/v1/verification/cpp', { method: 'POST', body: JSON.stringify({ source, timeout_seconds: timeoutSeconds }) }),
+  verifyStatic: (source: string) =>
+    requestJson<any>('/api/v1/verification/static', { method: 'POST', body: JSON.stringify({ source, timeout_seconds: 20 }) }),
+  verifySanitizer: (source: string, sanitizer: 'address' | 'undefined' | 'thread') =>
+    requestJson<any>(`/api/v1/verification/sanitizer?sanitizer=${sanitizer}`, {
+      method: 'POST',
+      body: JSON.stringify({ source, timeout_seconds: 30 }),
+    }),
+
+  runUnit: (specificationId: string, source: string, cases: any[]) =>
+    requestJson<any>('/api/v1/testoracle/unit', {
+      method: 'POST',
+      body: JSON.stringify({ specification_id: specificationId, source, cases }),
+    }),
+  runRapidCheck: (specificationId: string, source: string, propertyExpression: string, maxSuccess = 100, seed = 42) =>
+    requestJson<any>('/api/v1/testoracle/rapidcheck', {
+      method: 'POST',
+      body: JSON.stringify({ specification_id: specificationId, source, property_expression: propertyExpression, max_success: maxSuccess, seed }),
+    }),
+  runMutation: (specificationId: string, source: string, cases: any[], limit = 20) =>
+    requestJson<any>('/api/v1/testoracle/mutation', {
+      method: 'POST',
+      body: JSON.stringify({ specification_id: specificationId, source, cases, limit }),
+    }),
+  runProofCraft: (payload: Record<string, unknown>) =>
+    requestJson<any>('/api/v1/proofcraft/check', { method: 'POST', body: JSON.stringify(payload) }),
+  runRepair: (payload: Record<string, unknown>) =>
+    requestJson<any>('/api/v1/repair/run', { method: 'POST', body: JSON.stringify(payload) }),
+  rollbackRepair: (repairId: string, revision: number) =>
+    requestJson<any>(`/api/v1/repair/${repairId}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ revision }),
+    }),
+
+  stratarouteCompare: (budgetSeconds = 120) =>
+    requestJson<any>(`/api/v1/strataroute/compare?budget_seconds=${budgetSeconds}`, { method: 'POST' }),
+  listReceipts: () => requestJson<any>('/api/v1/receipts'),
+  listDevTasks: () => requestJson<any>('/api/v1/benchmarks/tasks'),
+  getDevTask: (taskId: string) => requestJson<any>(`/api/v1/benchmarks/tasks/${taskId}`),
+  benchmarkReport: () => requestJson<any>('/api/v1/benchmarks/report'),
+  benchmarkCatalog: () => requestJson<any>('/api/v1/benchmarks'),
+};

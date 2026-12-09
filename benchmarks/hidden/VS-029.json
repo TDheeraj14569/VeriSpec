@@ -1,0 +1,102 @@
+{
+  "task_id": "VS-029",
+  "split": "held_out",
+  "hidden_cases": [
+    {
+      "case_id": "empty",
+      "arguments": [
+        ""
+      ],
+      "expected": true
+    },
+    {
+      "case_id": "case_sensitive",
+      "arguments": [
+        "Aa"
+      ],
+      "expected": false
+    },
+    {
+      "case_id": "not_palindrome",
+      "arguments": [
+        "abc"
+      ],
+      "expected": false
+    }
+  ],
+  "generated_argument_sets": [
+    [
+      "122D0B0cBe"
+    ],
+    [
+      "DeEddE11!"
+    ],
+    [
+      "d"
+    ],
+    [
+      "B2cC"
+    ],
+    [
+      "D"
+    ],
+    [
+      "BEAC1C11C1c"
+    ],
+    [
+      "1 CB!be cd "
+    ],
+    [
+      ""
+    ],
+    [
+      "eAE !cacA0!BDba3c20 "
+    ],
+    [
+      "c A03c2cBBccCddB"
+    ],
+    [
+      "1ceDD2B decC"
+    ],
+    [
+      "D"
+    ],
+    [
+      "CcBAa1cdC"
+    ],
+    [
+      "edEeeDD!!db"
+    ],
+    [
+      "B3d!bac0Aa Eb !E"
+    ],
+    [
+      "CAD20C3CE 0D0"
+    ],
+    [
+      "dc c200d!0d"
+    ],
+    [
+      ""
+    ],
+    [
+      "E20DcC!a3d0!bbA2d"
+    ],
+    [
+      "CCeD1EcB02B2!A1Da2"
+    ],
+    [
+      "c3Dd"
+    ],
+    [
+      "0cC3bbc!a"
+    ],
+    [
+      "A2d2BAC!31Ec3C!Cab0"
+    ],
+    [
+      "2B"
+    ]
+  ],
+  "evidence": []
+}

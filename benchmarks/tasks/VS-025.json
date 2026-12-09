@@ -1,0 +1,53 @@
+{
+  "task_id": "VS-025",
+  "title": "Nondecreasing vector predicate",
+  "category": "arrays",
+  "split": "held_out",
+  "description": "Return true when each element is greater than or equal to its predecessor; empty and singleton vectors are true.",
+  "specification": {
+    "title": "Nondecreasing vector predicate",
+    "description": "Return true when each element is greater than or equal to its predecessor; empty and singleton vectors are true.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "is_nondecreasing",
+    "interface": "bool is_nondecreasing(std::vector<int> values)",
+    "parameter_types": [
+      "std::vector<int>"
+    ],
+    "return_type": "bool",
+    "input_domain": "Vector length is at most 100.",
+    "output_contract": "Return true when each element is greater than or equal to its predecessor; empty and singleton vectors are true.",
+    "preconditions": [
+      "Vector length is at most 100."
+    ],
+    "postconditions": [
+      "Return true when each element is greater than or equal to its predecessor; empty and singleton vectors are true."
+    ],
+    "edge_cases": [
+      "empty",
+      "duplicate",
+      "descending"
+    ],
+    "origin": "imported",
+    "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"
+  },
+  "approved_constraints": [
+    "Vector length is at most 100."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "sorted",
+      "arguments": [
+        [
+          1,
+          2,
+          2
+        ]
+      ],
+      "expected": true
+    }
+  ],
+  "complexity_expectations": "O(n) time, O(1) extra space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Nondecreasing vector predicate\nReturn true when each element is greater than or equal to its predecessor; empty and singleton vectors are true.\n\nInterface: bool is_nondecreasing(std::vector<int> values)\nReturn type: bool\nConstraints:\n- Vector length is at most 100.\nVisible examples:\n- [[1, 2, 2]] -> True\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 0
+}

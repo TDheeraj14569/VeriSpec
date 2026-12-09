@@ -1,0 +1,55 @@
+{
+  "task_id": "VS-V09",
+  "title": "Range intersection length",
+  "category": "interval_arithmetic",
+  "split": "validation",
+  "description": "Given closed integer intervals [a1, b1] and [a2, b2] (if ai > bi the interval is treated as invalid/empty), return the integer span length max(0, min(b1, b2) - max(a1, a2)) using 64-bit arithmetic.",
+  "specification": {
+    "title": "Range intersection length",
+    "description": "Given closed integer intervals [a1, b1] and [a2, b2] (if ai > bi the interval is treated as invalid/empty), return the integer span length max(0, min(b1, b2) - max(a1, a2)) using 64-bit arithmetic.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "interval_overlap_len",
+    "interface": "long long interval_overlap_len(int a1, int b1, int a2, int b2)",
+    "parameter_types": [
+      "int",
+      "int",
+      "int",
+      "int"
+    ],
+    "return_type": "long long",
+    "input_domain": "a1, b1, a2, b2 in [-1000000000, 1000000000]",
+    "output_contract": "Return 0 if either interval is inverted (ai > bi) or disjoint; otherwise return min(b1,b2) - max(a1,a2).",
+    "preconditions": [
+      "Must handle negative coordinates without 32-bit overflow."
+    ],
+    "postconditions": [
+      "result >= 0"
+    ],
+    "edge_cases": [
+      "disjoint -> 0",
+      "inverted interval -> 0",
+      "negative span (-10^9 to 10^9) -> 2*10^9"
+    ],
+    "origin": "user",
+    "validation_state": "VALIDATED"
+  },
+  "approved_constraints": [
+    "Use 64-bit subtraction for endpoint difference."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "overlap",
+      "arguments": [
+        1,
+        10,
+        4,
+        15
+      ],
+      "expected": 6
+    }
+  ],
+  "complexity_expectations": "O(1) time, O(1) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Range intersection length\nGiven closed integer intervals [a1, b1] and [a2, b2] (if ai > bi the interval is treated as invalid/empty), return the integer span length max(0, min(b1, b2) - max(a1, a2)) using 64-bit arithmetic.\n\nInterface: long long interval_overlap_len(int a1, int b1, int a2, int b2)\nReturn type: long long\nConstraints:\n- Use 64-bit subtraction for endpoint difference.\nVisible examples:\n- [1, 10, 4, 15] -> 6\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 1
+}

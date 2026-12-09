@@ -1,0 +1,50 @@
+{
+  "task_id": "VS-017",
+  "title": "Nonnegative modulo",
+  "category": "arithmetic",
+  "split": "development",
+  "description": "Return the unique residue in [0, modulus) congruent to value.",
+  "specification": {
+    "title": "Nonnegative modulo",
+    "description": "Return the unique residue in [0, modulus) congruent to value.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "positive_modulo",
+    "interface": "int positive_modulo(int value, int modulus)",
+    "parameter_types": [
+      "int",
+      "int"
+    ],
+    "return_type": "int",
+    "input_domain": "Modulus is in [1,1000]; value is in [-100000,100000].",
+    "output_contract": "Return the unique residue in [0, modulus) congruent to value.",
+    "preconditions": [
+      "Modulus is in [1,1000]; value is in [-100000,100000]."
+    ],
+    "postconditions": [
+      "Return the unique residue in [0, modulus) congruent to value."
+    ],
+    "edge_cases": [
+      "negative",
+      "multiple"
+    ],
+    "origin": "imported",
+    "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"
+  },
+  "approved_constraints": [
+    "Modulus is in [1,1000]; value is in [-100000,100000]."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "ordinary",
+      "arguments": [
+        8,
+        3
+      ],
+      "expected": 2
+    }
+  ],
+  "complexity_expectations": "O(1) time, O(1) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Nonnegative modulo\nReturn the unique residue in [0, modulus) congruent to value.\n\nInterface: int positive_modulo(int value, int modulus)\nReturn type: int\nConstraints:\n- Modulus is in [1,1000]; value is in [-100000,100000].\nVisible examples:\n- [8, 3] -> 2\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 0
+}

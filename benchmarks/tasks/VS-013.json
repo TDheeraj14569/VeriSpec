@@ -1,0 +1,49 @@
+{
+  "task_id": "VS-013",
+  "title": "Factorial",
+  "category": "number_theory",
+  "split": "development",
+  "description": "Return value factorial, with 0! defined as 1.",
+  "specification": {
+    "title": "Factorial",
+    "description": "Return value factorial, with 0! defined as 1.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "factorial_value",
+    "interface": "long long factorial_value(int value)",
+    "parameter_types": [
+      "int"
+    ],
+    "return_type": "long long",
+    "input_domain": "Input is in [0, 12].",
+    "output_contract": "Return value factorial, with 0! defined as 1.",
+    "preconditions": [
+      "Input is in [0, 12]."
+    ],
+    "postconditions": [
+      "Return value factorial, with 0! defined as 1."
+    ],
+    "edge_cases": [
+      "one",
+      "five",
+      "upper_bound"
+    ],
+    "origin": "imported",
+    "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"
+  },
+  "approved_constraints": [
+    "Input is in [0, 12]."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "zero",
+      "arguments": [
+        0
+      ],
+      "expected": 1
+    }
+  ],
+  "complexity_expectations": "O(n) time, O(1) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Factorial\nReturn value factorial, with 0! defined as 1.\n\nInterface: long long factorial_value(int value)\nReturn type: long long\nConstraints:\n- Input is in [0, 12].\nVisible examples:\n- [0] -> 1\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 0
+}

@@ -1,0 +1,48 @@
+{
+  "task_id": "VS-015",
+  "title": "Sum from zero through n",
+  "category": "arithmetic",
+  "split": "development",
+  "description": "Return the inclusive sum 0 + 1 + ... + value.",
+  "specification": {
+    "title": "Sum from zero through n",
+    "description": "Return the inclusive sum 0 + 1 + ... + value.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "sum_to_n",
+    "interface": "long long sum_to_n(long long value)",
+    "parameter_types": [
+      "long long"
+    ],
+    "return_type": "long long",
+    "input_domain": "Input is in [0, 1000000000].",
+    "output_contract": "Return the inclusive sum 0 + 1 + ... + value.",
+    "preconditions": [
+      "Input is in [0, 1000000000]."
+    ],
+    "postconditions": [
+      "Return the inclusive sum 0 + 1 + ... + value."
+    ],
+    "edge_cases": [
+      "one",
+      "ten"
+    ],
+    "origin": "imported",
+    "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"
+  },
+  "approved_constraints": [
+    "Input is in [0, 1000000000]."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "zero",
+      "arguments": [
+        0
+      ],
+      "expected": 0
+    }
+  ],
+  "complexity_expectations": "O(1) time, O(1) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Sum from zero through n\nReturn the inclusive sum 0 + 1 + ... + value.\n\nInterface: long long sum_to_n(long long value)\nReturn type: long long\nConstraints:\n- Input is in [0, 1000000000].\nVisible examples:\n- [0] -> 0\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 0
+}

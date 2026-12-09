@@ -1,0 +1,122 @@
+from __future__ import annotations
+
+import re
+import time
+from typing import Any
+
+from .expressions import ExpressionError, to_z3_expression
+
+
+PROOF_STATUSES = {
+    "VERIFIED_FOR_SPECIFIED_PROPERTY",
+    "COUNTEREXAMPLE_FOUND",
+    "UNKNOWN",
+    "TIMEOUT",
+    "UNSUPPORTED",
+    "INVALID_SPECIFICATION",
+    "INCONCLUSIVE",
+}
+
+
+def check_integer_property(
+    *,
+    requirement: str,
+    property_expression: str,
+    variable_names: list[str],
+    assumptions: list[str] | None = None,
+    assumptions_validated: bool = False,
+    array_bounds: dict[str, dict[str, str]] | None = None,
+    timeout_ms: int = 1000,
+) -> dict[str, Any]:
+    """Check scalar integer/Boolean properties and bounded array-index safety with Z3."""
+    assumptions = assumptions or []
+    array_bounds = array_bounds or {}
+    base: dict[str, Any] = {
+        "requirement": requirement,
+        "formal_property": property_expression,
+        "assumptions": assumptions,
+        "array_bounds": array_bounds,
+        "solver": "Z3",
+        "solver_version": None,
+        "timeout_ms": timeout_ms,
+        "counterexample": None,
+        "intermediate_representation": None,
+        "scope": "Mathematical integer & abstract index-bounds formula only; this check does not execute or prove arbitrary C++ source code.",
+    }
+    if not requirement.strip() or not property_expression.strip() or not variable_names:
+        return {**base, "status": "INVALID_SPECIFICATION", "reason": "Requirement, property, and variables are required."}
+    if not 1 <= timeout_ms <= 30_000 or len(variable_names) > 32 or len(assumptions) > 64:
+        return {**base, "status": "INVALID_SPECIFICATION", "reason": "Solver bounds exceed configured limits."}
+    if any(not re.fullmatch(r"[A-Za-z_]\w*", name) for name in variable_names) or len(set(variable_names)) != len(variable_names):
+        return {**base, "status": "INVALID_SPECIFICATION", "reason": "Variable names must be unique simple identifiers."}
+    if (assumptions or array_bounds) and not assumptions_validated:
+        return {**base, "status": "INCONCLUSIVE",
+                "reason": "No proof was attempted because assumptions lack reviewed contract evidence."}
+
+    started = time.perf_counter()
+    try:
+        import z3
+    except ImportError:
+        return {**base, "status": "UNSUPPORTED", "reason": "The pinned z3-solver package is not installed."}
+
+    variables = {name: z3.Int(name) for name in variable_names}
+    try:
+        prop = to_z3_expression(property_expression, variables)
+        if not z3.is_bool(prop):
+            return {**base, "status": "INVALID_SPECIFICATION", "reason": "The formal property expression must be Boolean."}
+        constraints = [to_z3_expression(item, variables) for item in assumptions]
+        if any(not z3.is_bool(item) for item in constraints):
+            return {**base, "status": "INVALID_SPECIFICATION", "reason": "Every assumption must be Boolean."}
+
+        bound_goals: list[Any] = []
+        ir_bounds: list[dict[str, str]] = []
+        for arr_name, spec in array_bounds.items():
+            idx_expr = str(spec.get("index", ""))
+            len_expr = str(spec.get("length", ""))
+            if not idx_expr or not len_expr:
+                return {**base, "status": "INVALID_SPECIFICATION", "reason": f"Array bound entry for {arr_name!r} needs index and length expressions."}
+            idx_z3 = to_z3_expression(idx_expr, variables)
+            len_z3 = to_z3_expression(len_expr, variables)
+            constraints.append(len_z3 >= 0)
+            bound_goals.append(z3.And(idx_z3 >= 0, idx_z3 < len_z3))
+            ir_bounds.append({"array": arr_name, "index": idx_expr, "length": len_expr, "constraint": f"0 <= ({idx_expr}) < ({len_expr})"})
+        full_goal = z3.And(prop, *bound_goals) if bound_goals else prop
+    except ExpressionError as exc:
+        return {**base, "status": "UNSUPPORTED", "reason": str(exc)}
+    except (z3.Z3Exception, TypeError) as exc:
+        return {**base, "status": "INVALID_SPECIFICATION", "reason": f"Incompatible expression types: {type(exc).__name__}."}
+
+    solver = z3.Solver()
+    solver.set(timeout=timeout_ms)
+    solver.add(*constraints)
+    solver.add(z3.Not(full_goal))
+    smt2 = solver.to_smt2()
+    ir = {
+        "kind": "RestrictedIntegerAndBoundsIR-v1",
+        "variables": {name: "Int" for name in variable_names},
+        "assumptions": assumptions,
+        "array_index_bounds": ir_bounds,
+        "property": property_expression,
+        "smt2": smt2[:16_000],
+    }
+
+    try:
+        outcome = solver.check()
+    except z3.Z3Exception as exc:
+        return {**base, "status": "UNKNOWN", "intermediate_representation": ir,
+                "reason": f"Z3 could not decide the formula: {type(exc).__name__}.",
+                "elapsed_seconds": time.perf_counter() - started, "solver_version": z3.get_version_string()}
+
+    elapsed = time.perf_counter() - started
+    common = {**base, "intermediate_representation": ir, "elapsed_seconds": elapsed,
+              "solver_version": z3.get_version_string()}
+    if outcome == z3.unsat:
+        return {**common, "status": "VERIFIED_FOR_SPECIFIED_PROPERTY",
+                "reason": "The negated property (and any specified index bounds) is unsatisfiable under the supplied assumptions."}
+    if outcome == z3.sat:
+        model = solver.model()
+        counterexample = {name: str(model.eval(symbol, model_completion=True)) for name, symbol in variables.items()}
+        return {**common, "status": "COUNTEREXAMPLE_FOUND", "counterexample": counterexample,
+                "reason": "A mathematical integer assignment violates the property or index-bounds constraint."}
+    reason = solver.reason_unknown()
+    return {**common, "status": "TIMEOUT" if "timeout" in reason.casefold() else "UNKNOWN", "reason": reason}

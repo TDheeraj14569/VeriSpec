@@ -1,0 +1,6 @@
+baseline,exact_accuracy,fault_precision,fault_recall,fault_f1,false_acceptance_rate
+existing_test_only,0.3,0.0,0.0,0.0,0.8333
+documentation_only,0.46,0.0,0.0,0.0,0.4048
+llm_only,0.16,0.0,0.0,0.0,0.9048
+evidence_rule_basic,0.72,0.6957,1.0,0.8205,0.1667
+oracletrust_complete,0.9,1.0,1.0,1.0,0.119

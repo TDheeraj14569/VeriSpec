@@ -1,0 +1,59 @@
+{
+  "task_id": "VS-V05",
+  "title": "Maximum subarray sliding window of size k",
+  "category": "sliding_window",
+  "split": "validation",
+  "description": "Return the maximum sum over all contiguous subarrays of length k. If k <= 0 or k > arr.size(), return 0.",
+  "specification": {
+    "title": "Maximum subarray sliding window of size k",
+    "description": "Return the maximum sum over all contiguous subarrays of length k. If k <= 0 or k > arr.size(), return 0.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "max_window_sum",
+    "interface": "long long max_window_sum(const std::vector<int>& arr, int k)",
+    "parameter_types": [
+      "const std::vector<int>&",
+      "int"
+    ],
+    "return_type": "long long",
+    "input_domain": "arr length in [0, 30], k in [0, 35]",
+    "output_contract": "Returns maximum contiguous k-window sum, or 0 when k <= 0 or arr.size() < k.",
+    "preconditions": [
+      "Use 64-bit long long to accumulate window sums."
+    ],
+    "postconditions": [
+      "Matches brute-force max window sum for valid k."
+    ],
+    "edge_cases": [
+      "all negative window elements",
+      "k > n",
+      "k == n"
+    ],
+    "origin": "user",
+    "validation_state": "VALIDATED"
+  },
+  "approved_constraints": [
+    "Return 0 when k <= 0 or k > arr.size(). Handle all-negative arrays accurately."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "basic",
+      "arguments": [
+        [
+          1,
+          4,
+          2,
+          10,
+          2,
+          3,
+          1
+        ],
+        3
+      ],
+      "expected": 16
+    }
+  ],
+  "complexity_expectations": "O(n) time, O(1) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Maximum subarray sliding window of size k\nReturn the maximum sum over all contiguous subarrays of length k. If k <= 0 or k > arr.size(), return 0.\n\nInterface: long long max_window_sum(const std::vector<int>& arr, int k)\nReturn type: long long\nConstraints:\n- Return 0 when k <= 0 or k > arr.size(). Handle all-negative arrays accurately.\nVisible examples:\n- [[1, 4, 2, 10, 2, 3, 1], 3] -> 16\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 1
+}

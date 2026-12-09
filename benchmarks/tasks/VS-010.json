@@ -1,0 +1,48 @@
+{
+  "task_id": "VS-010",
+  "title": "Prime predicate",
+  "category": "number_theory",
+  "split": "development",
+  "description": "Return true exactly when value is a prime integer.",
+  "specification": {
+    "title": "Prime predicate",
+    "description": "Return true exactly when value is a prime integer.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "is_prime",
+    "interface": "bool is_prime(int value)",
+    "parameter_types": [
+      "int"
+    ],
+    "return_type": "bool",
+    "input_domain": "Input is in [0, 100000]. Values below 2 are not prime.",
+    "output_contract": "Return true exactly when value is a prime integer.",
+    "preconditions": [
+      "Input is in [0, 100000]. Values below 2 are not prime."
+    ],
+    "postconditions": [
+      "Return true exactly when value is a prime integer."
+    ],
+    "edge_cases": [
+      "one",
+      "square_composite"
+    ],
+    "origin": "imported",
+    "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"
+  },
+  "approved_constraints": [
+    "Input is in [0, 100000]. Values below 2 are not prime."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "prime",
+      "arguments": [
+        13
+      ],
+      "expected": true
+    }
+  ],
+  "complexity_expectations": "O(sqrt(n)) time, O(1) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Prime predicate\nReturn true exactly when value is a prime integer.\n\nInterface: bool is_prime(int value)\nReturn type: bool\nConstraints:\n- Input is in [0, 100000]. Values below 2 are not prime.\nVisible examples:\n- [13] -> True\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 0
+}

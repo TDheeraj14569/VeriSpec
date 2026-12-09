@@ -1,0 +1,48 @@
+{
+  "task_id": "VS-012",
+  "title": "Power of two predicate",
+  "category": "bitwise",
+  "split": "development",
+  "description": "Return true exactly when value is a positive power of two.",
+  "specification": {
+    "title": "Power of two predicate",
+    "description": "Return true exactly when value is a positive power of two.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "is_power_of_two",
+    "interface": "bool is_power_of_two(unsigned int value)",
+    "parameter_types": [
+      "unsigned int"
+    ],
+    "return_type": "bool",
+    "input_domain": "Input is any unsigned 32-bit integer; zero is false.",
+    "output_contract": "Return true exactly when value is a positive power of two.",
+    "preconditions": [
+      "Input is any unsigned 32-bit integer; zero is false."
+    ],
+    "postconditions": [
+      "Return true exactly when value is a positive power of two."
+    ],
+    "edge_cases": [
+      "zero",
+      "composite_bits"
+    ],
+    "origin": "imported",
+    "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"
+  },
+  "approved_constraints": [
+    "Input is any unsigned 32-bit integer; zero is false."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "one",
+      "arguments": [
+        1
+      ],
+      "expected": true
+    }
+  ],
+  "complexity_expectations": "O(1) time, O(1) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Power of two predicate\nReturn true exactly when value is a positive power of two.\n\nInterface: bool is_power_of_two(unsigned int value)\nReturn type: bool\nConstraints:\n- Input is any unsigned 32-bit integer; zero is false.\nVisible examples:\n- [1] -> True\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 0
+}

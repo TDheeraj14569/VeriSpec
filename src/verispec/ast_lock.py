@@ -1,0 +1,550 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+
+MAX_SOURCE_BYTES = 2_000_000
+MAX_AST_BYTES = 32_000_000
+FUNCTION_KINDS = {"FunctionDecl", "CXXMethodDecl", "CXXConstructorDecl", "CXXConversionDecl", "CXXDestructorDecl"}
+RECORD_KINDS = {"CXXRecordDecl", "RecordDecl", "EnumDecl"}
+_INCLUDE_RE = re.compile(r"^\s*#\s*include\s*[<\"]([^>\"]+)[>\"]", re.MULTILINE)
+
+
+def find_clangxx() -> str | None:
+    configured = os.getenv("VERISPEC_CLANGXX", "").strip()
+    candidate = configured or shutil.which("clang++")
+    return str(Path(candidate).resolve()) if candidate and Path(candidate).is_file() else None
+
+
+def find_libtooling_binary() -> str | None:
+    configured = os.getenv("VERISPEC_AST_LOCK_BIN", "").strip()
+    project_root = Path(__file__).resolve().parents[2]
+    candidates = [Path(configured)] if configured else [
+        project_root / "build" / "linux" / "native" / "ast_lock" / "verispec-ast-lock",
+        project_root / "build" / "windows-mingw" / "native" / "ast_lock" / "verispec-ast-lock.exe",
+        project_root / "build-mingw" / "native" / "ast_lock" / "verispec-ast-lock.exe",
+    ]
+    found = next((p for p in candidates if p.is_file()), None)
+    if found:
+        return str(found)
+    which_bin = shutil.which("verispec-ast-lock")
+    return which_bin
+
+
+def _location_is_primary(location: dict[str, Any] | None, source_size: int, source_path: Path) -> bool:
+    if not isinstance(location, dict):
+        return False
+    file_name = location.get("file")
+    if file_name:
+        try:
+            if Path(file_name).resolve() != source_path.resolve():
+                return False
+        except OSError:
+            return False
+    elif "includedFrom" in location:
+        return False
+    offset = location.get("offset")
+    return isinstance(offset, int) and 0 <= offset <= source_size
+
+
+def _walk(node: dict[str, Any]):
+    pending = [node]
+    while pending:
+        current = pending.pop()
+        yield current
+        pending.extend(child for child in reversed(current.get("inner", [])) if isinstance(child, dict))
+
+
+def _normalize_cpp_type(spelling: str | None) -> str:
+    if not spelling:
+        return ""
+    cleaned = re.sub(r"\b(?:const|volatile)\b|&&|[&]", "", spelling)
+    cleaned = re.sub(r"\bstd::__cxx11::basic_string<char[^>]*>", "std::string", cleaned)
+    cleaned = re.sub(r"\bstd::basic_string<char[^>]*>", "std::string", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
+def _index_with_libtooling(
+    tool_path: str,
+    source_path: Path,
+    includes: list[str],
+    *,
+    timeout_seconds: int,
+    started: float,
+) -> dict[str, Any] | None:
+    """Use compiled Clang LibTooling binary so standard library headers do not bloat AST JSON."""
+    source_size = source_path.stat().st_size
+    try:
+        proc = subprocess.run(
+            [tool_path, str(source_path), "--", "-std=c++17", "-fsyntax-only"],
+            cwd=source_path.parent,
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+            shell=False,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return {"status": "TIMEOUT", "reason": "LibTooling AST extraction exceeded its time limit.",
+                "diagnostics": "", "semantic_ast": False, "compiler": tool_path,
+                "elapsed_seconds": time.perf_counter() - started}
+    except OSError:
+        return None
+
+    elapsed = time.perf_counter() - started
+    diagnostics = (proc.stderr or "")[:1_000_000]
+    if proc.returncode != 0:
+        return {"status": "PARSE_FAILED", "reason": "Clang LibTooling rejected the translation unit.",
+                "diagnostics": diagnostics, "semantic_ast": False, "compiler": tool_path,
+                "elapsed_seconds": elapsed}
+
+    functions: list[dict[str, Any]] = []
+    methods: list[dict[str, Any]] = []
+    records: list[dict[str, Any]] = []
+    namespaces: list[dict[str, Any]] = []
+    raw_calls: list[dict[str, Any]] = []
+    references: list[dict[str, Any]] = []
+
+    for line in (proc.stdout or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        kind = item.get("kind")
+        if kind == "namespace":
+            namespaces.append({"name": item.get("name"), "location": {"line": item.get("line")}})
+        elif kind in {"function", "method"}:
+            params = [{"name": None, "type": ptype} for ptype in (item.get("parameters") or [])]
+            qual_params = ", ".join(item.get("parameters") or [])
+            qual_type = f"{item.get('return_type', '')} ({qual_params})"
+            full_name = str(item.get("name") or "")
+            short_name = full_name.split("::")[-1]
+            entry = {
+                "kind": "FunctionDecl" if kind == "function" else "CXXMethodDecl",
+                "name": short_name,
+                "qualified_name": full_name,
+                "qualified_type": qual_type,
+                "parameters": params,
+                "definition": bool(item.get("definition")),
+                "location": {"line": item.get("line")},
+                "implicit": False,
+            }
+            if kind == "function":
+                functions.append(entry)
+            else:
+                methods.append(entry)
+        elif kind == "class":
+            full_name = str(item.get("name") or "")
+            short_name = full_name.split("::")[-1]
+            records.append({
+                "kind": "CXXRecordDecl",
+                "tag": item.get("tag"),
+                "name": short_name,
+                "qualified_name": full_name,
+                "complete_definition": True,
+                "fields": item.get("fields") or [],
+                "location": {"line": item.get("line")},
+            })
+        elif kind == "call":
+            full_name = str(item.get("name") or "")
+            short_name = full_name.split("::")[-1]
+            raw_calls.append({
+                "name": short_name,
+                "qualified_name": full_name,
+                "qual_type": item.get("type"),
+                "location": item.get("line"),
+            })
+        elif kind in {"symbol_reference", "member_reference"}:
+            full_name = str(item.get("name") or "")
+            short_name = full_name.split("::")[-1]
+            references.append({
+                "kind": "DeclRefExpr" if kind == "symbol_reference" else "MemberExpr",
+                "name": short_name,
+                "qualified_name": full_name,
+                "type": item.get("type"),
+                "line": item.get("line"),
+            })
+
+    symbols = {item["name"] for item in functions + methods if item.get("name")}
+    calls = [{**c, "known_local_symbol": c["name"] in symbols} for c in raw_calls]
+    return {
+        "status": "PASS",
+        "semantic_ast": True,
+        "engine": "verispec-ast-lock (Clang LibTooling)",
+        "libtooling_binary_available": True,
+        "compiler": tool_path,
+        "source_path": str(source_path),
+        "source_bytes": source_size,
+        "elapsed_seconds": elapsed,
+        "namespaces": namespaces,
+        "includes": includes,
+        "functions": functions,
+        "methods": methods,
+        "records": records,
+        "calls": calls,
+        "references": references,
+        "diagnostics": diagnostics[:20_000],
+        "limits": {"source_bytes": MAX_SOURCE_BYTES, "ast_bytes": MAX_AST_BYTES, "timeout_seconds": timeout_seconds},
+    }
+
+
+def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
+                           max_ast_bytes: int = MAX_AST_BYTES) -> dict[str, Any]:
+    """Extract compiler AST for one bounded C++ translation unit via LibTooling or clang++ JSON."""
+    source_path = Path(path).resolve(strict=True)
+    if not source_path.is_file() or source_path.stat().st_size > MAX_SOURCE_BYTES:
+        raise ValueError("AST-Lock accepts regular source files no larger than 2 MB.")
+    if not 1 <= timeout_seconds <= 30 or not 1_000_000 <= max_ast_bytes <= MAX_AST_BYTES:
+        raise ValueError("AST-Lock limits are outside the allowed range.")
+    source_text = source_path.read_text(encoding="utf-8", errors="replace")
+    includes = _INCLUDE_RE.findall(source_text)
+    started = time.perf_counter()
+
+    libtooling_bin = find_libtooling_binary()
+    if libtooling_bin and not os.getenv("VERISPEC_DISABLE_LIBTOOLING"):
+        lt_result = _index_with_libtooling(
+            libtooling_bin, source_path, includes, timeout_seconds=timeout_seconds, started=started
+        )
+        if lt_result is not None:
+            return lt_result
+
+    compiler = find_clangxx()
+    if not compiler:
+        return {"status": "UNAVAILABLE", "reason": "Configure VERISPEC_CLANGXX or install clang++.",
+                "semantic_ast": False, "compiler": None}
+    with tempfile.TemporaryDirectory(prefix="verispec-ast-", ignore_cleanup_errors=True) as temporary:
+        output_path = Path(temporary) / "ast.json"
+        error_path = Path(temporary) / "diagnostics.txt"
+        command = [compiler, "-std=c++17", "-fsyntax-only", "-fno-color-diagnostics",
+                   "-Xclang", "-ast-dump=json", str(source_path)]
+        with output_path.open("wb") as out, error_path.open("wb") as err:
+            try:
+                popen_kwargs: dict[str, Any] = {
+                    "cwd": source_path.parent, "stdin": subprocess.DEVNULL,
+                    "stdout": out, "stderr": err, "shell": False,
+                }
+                if os.name == "nt":
+                    popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                else:
+                    popen_kwargs["start_new_session"] = True
+                process = subprocess.Popen(command, **popen_kwargs)
+            except OSError as exc:
+                return {"status": "UNAVAILABLE", "reason": f"Clang failed to start ({type(exc).__name__}).",
+                        "semantic_ast": False, "compiler": compiler}
+
+            def _kill_tree() -> None:
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                                   capture_output=True, shell=False, check=False)
+                else:
+                    try:
+                        import signal
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except OSError:
+                        process.kill()
+
+            deadline = time.monotonic() + timeout_seconds
+            oversized = False
+            timed_out = False
+            while process.poll() is None:
+                try:
+                    if output_path.stat().st_size > max_ast_bytes:
+                        oversized = True
+                        _kill_tree()
+                        break
+                except OSError:
+                    pass
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    _kill_tree()
+                    break
+                time.sleep(0.05)
+            return_code = process.wait(timeout=5)
+            elapsed = time.perf_counter() - started
+        diagnostics = error_path.read_text(encoding="utf-8", errors="replace")[:1_000_000]
+        if oversized:
+            # When standard headers (e.g., <vector>) bloat full AST JSON, extract user-declared AST subtrees via -ast-dump-filter.
+            hint_names: list[str] = []
+            for pattern in (
+                r"\bnamespace\s+([A-Za-z_]\w*)\s*\{",
+                r"\b(?:struct|class)\s+([A-Za-z_]\w*)\b",
+                r"\b[A-Za-z_][\w:<>&*\s]{0,60}\s+([A-Za-z_]\w*)\s*\([^;{}]*\)\s*(?:const\s*)?\{",
+            ):
+                for match in re.finditer(pattern, source_text):
+                    sym = match.group(1)
+                    if sym not in {"if", "for", "while", "switch", "catch", "return", "std"} and sym not in hint_names:
+                        hint_names.append(sym)
+            if hint_names:
+                merged_inner: list[dict[str, Any]] = []
+                seen_ids: set[str] = set()
+                decoder = json.JSONDecoder()
+                for sym in hint_names[:6]:
+                    filtered_cmd = [
+                        compiler, "-std=c++17", "-fsyntax-only", "-fno-color-diagnostics",
+                        "-Xclang", "-ast-dump=json", "-Xclang", "-ast-dump-filter", "-Xclang", sym,
+                        str(source_path),
+                    ]
+                    try:
+                        proc = subprocess.run(
+                            filtered_cmd, cwd=source_path.parent, capture_output=True, text=True,
+                            timeout=max(8, timeout_seconds // 2), shell=False, check=False,
+                        )
+                    except (OSError, subprocess.TimeoutExpired):
+                        continue
+                    if proc.returncode != 0:
+                        return {"status": "PARSE_FAILED", "reason": "Clang rejected the translation unit.",
+                                "diagnostics": (proc.stderr or diagnostics)[:1_000_000],
+                                "semantic_ast": False, "compiler": compiler,
+                                "elapsed_seconds": time.perf_counter() - started}
+                    text_out = proc.stdout or ""
+                    pos = 0
+                    while pos < len(text_out):
+                        while pos < len(text_out) and text_out[pos].isspace():
+                            pos += 1
+                        if pos >= len(text_out):
+                            break
+                        try:
+                            chunk, end_pos = decoder.raw_decode(text_out, pos)
+                        except json.JSONDecodeError:
+                            break
+                        pos = end_pos
+                        items = chunk.get("inner", []) if chunk.get("kind") == "TranslationUnitDecl" else [chunk]
+                        for item in items:
+                            if not isinstance(item, dict):
+                                continue
+                            aid = str(item.get("id") or "")
+                            if not aid or aid not in seen_ids:
+                                if aid:
+                                    seen_ids.add(aid)
+                                merged_inner.append(item)
+                if merged_inner:
+                    root = {"kind": "TranslationUnitDecl", "inner": merged_inner}
+                    elapsed = time.perf_counter() - started
+                else:
+                    return {"status": "OUTPUT_LIMIT", "reason": f"Compiler AST exceeded the {max_ast_bytes // (1024 * 1024)} MB output cap.",
+                            "diagnostics": diagnostics, "semantic_ast": False, "compiler": compiler,
+                            "elapsed_seconds": elapsed}
+            else:
+                return {"status": "OUTPUT_LIMIT", "reason": f"Compiler AST exceeded the {max_ast_bytes // (1024 * 1024)} MB output cap.",
+                        "diagnostics": diagnostics, "semantic_ast": False, "compiler": compiler,
+                        "elapsed_seconds": elapsed}
+        elif timed_out:
+            return {"status": "TIMEOUT", "reason": "Clang AST extraction exceeded its time limit.",
+                    "diagnostics": diagnostics, "semantic_ast": False, "compiler": compiler,
+                    "elapsed_seconds": elapsed}
+        elif return_code != 0:
+            return {"status": "PARSE_FAILED", "reason": "Clang rejected the translation unit.",
+                    "diagnostics": diagnostics, "semantic_ast": False, "compiler": compiler,
+                    "elapsed_seconds": elapsed}
+        else:
+            try:
+                root = json.loads(output_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                return {"status": "INVALID_AST_OUTPUT", "reason": "Clang returned malformed or incomplete JSON AST output.",
+                        "diagnostics": diagnostics, "semantic_ast": False, "compiler": compiler,
+                        "elapsed_seconds": elapsed}
+
+    source_size = source_path.stat().st_size
+    functions: list[dict[str, Any]] = []
+    methods: list[dict[str, Any]] = []
+    records: list[dict[str, Any]] = []
+    namespaces: list[dict[str, Any]] = []
+
+    for node in _walk(root):
+        kind = node.get("kind")
+        loc = node.get("loc") or node.get("range", {}).get("begin")
+        if not _location_is_primary(loc, source_size, source_path):
+            continue
+        if kind == "NamespaceDecl" and not node.get("isImplicit") and node.get("name"):
+            namespaces.append({
+                "name": node.get("name"),
+                "location": {"line": loc.get("line"), "column": loc.get("col"), "offset": loc.get("offset")},
+            })
+        elif kind in FUNCTION_KINDS:
+            children = node.get("inner", [])
+            parameters = [{"name": child.get("name"), "type": child.get("type", {}).get("qualType")}
+                          for child in children if child.get("kind") == "ParmVarDecl"]
+            definition = any(child.get("kind") == "CompoundStmt" for child in children)
+            entry = {
+                "kind": kind,
+                "name": node.get("name"),
+                "qualified_type": node.get("type", {}).get("qualType"),
+                "parameters": parameters,
+                "definition": definition,
+                "location": {"line": loc.get("line"), "column": loc.get("col"), "offset": loc.get("offset")},
+                "implicit": bool(node.get("isImplicit")),
+            }
+            if kind == "FunctionDecl":
+                functions.append(entry)
+            else:
+                methods.append(entry)
+        elif kind in RECORD_KINDS and not node.get("isImplicit"):
+            fields = [
+                {"name": child.get("name"), "type": child.get("type", {}).get("qualType")}
+                for child in node.get("inner", []) if child.get("kind") == "FieldDecl"
+            ]
+            records.append({
+                "kind": kind,
+                "name": node.get("name"),
+                "complete_definition": bool(node.get("completeDefinition")),
+                "fields": fields,
+                "location": {"line": loc.get("line"), "column": loc.get("col"), "offset": loc.get("offset")},
+            })
+
+    symbols = {item["name"] for item in functions + methods if item.get("name")}
+    calls: list[dict[str, Any]] = []
+    references: list[dict[str, Any]] = []
+    for node in _walk(root):
+        kind = node.get("kind")
+        if kind == "CallExpr":
+            if not _location_is_primary(node.get("range", {}).get("begin"), source_size, source_path):
+                continue
+            callee = next((child for child in node.get("inner", [])
+                           if child.get("kind") in {"ImplicitCastExpr", "DeclRefExpr", "MemberExpr"}), None)
+            if callee:
+                for desc in _walk(callee):
+                    reference = desc.get("referencedDecl") or desc.get("memberDecl") or {}
+                    name = reference.get("name") or desc.get("name")
+                    if name:
+                        calls.append({
+                            "name": name,
+                            "known_local_symbol": name in symbols,
+                            "qual_type": desc.get("type", {}).get("qualType"),
+                            "location": node.get("range", {}).get("begin", {}).get("offset"),
+                        })
+                        break
+        elif kind in {"DeclRefExpr", "MemberExpr"}:
+            loc = node.get("range", {}).get("begin")
+            if not _location_is_primary(loc, source_size, source_path):
+                continue
+            ref = node.get("referencedDecl") or node.get("memberDecl") or {}
+            name = ref.get("name") or node.get("name")
+            if name:
+                references.append({
+                    "kind": kind,
+                    "name": name,
+                    "type": node.get("type", {}).get("qualType"),
+                    "line": loc.get("line") if isinstance(loc, dict) else None,
+                })
+
+    return {
+        "status": "PASS",
+        "semantic_ast": True,
+        "engine": "clang++ -Xclang -ast-dump=json",
+        "libtooling_binary_available": bool(find_libtooling_binary()),
+        "compiler": compiler,
+        "source_path": str(source_path),
+        "source_bytes": source_size,
+        "elapsed_seconds": elapsed,
+        "namespaces": namespaces,
+        "includes": includes,
+        "functions": functions,
+        "methods": methods,
+        "records": records,
+        "calls": calls,
+        "references": references,
+        "diagnostics": diagnostics[:20_000],
+        "limits": {"source_bytes": MAX_SOURCE_BYTES, "ast_bytes": max_ast_bytes, "timeout_seconds": timeout_seconds},
+    }
+
+
+def _extract_return_type(qualified_type: str | None) -> str:
+    if not qualified_type:
+        return ""
+    idx = qualified_type.find("(")
+    return _normalize_cpp_type(qualified_type[:idx] if idx > 0 else qualified_type)
+
+
+def validate_generated_against_index(
+    source: str,
+    *,
+    specification: dict[str, Any] | None = None,
+    repo_index: dict[str, Any] | None = None,
+    timeout_seconds: int = 10,
+) -> dict[str, Any]:
+    """Validate generated C++17 source using Clang semantic AST and optional specification/repo symbol index."""
+    if not source.strip():
+        return {"status": "PARSE_FAILED", "reason": "Empty source file.", "semantic_ast": False}
+    with tempfile.TemporaryDirectory(prefix="verispec-ast-val-") as temporary:
+        path = Path(temporary) / "candidate.cpp"
+        path.write_text(source, encoding="utf-8")
+        ast_result = index_translation_unit(path, timeout_seconds=timeout_seconds)
+
+    if ast_result.get("status") != "PASS":
+        return {
+            "status": ast_result.get("status", "PARSE_FAILED"),
+            "semantic_ast": False,
+            "reason": ast_result.get("reason"),
+            "diagnostics": ast_result.get("diagnostics", ""),
+            "signature_mismatches": [],
+            "unknown_symbol_references": [],
+        }
+
+    signature_mismatches: list[str] = []
+    if specification and specification.get("function_name"):
+        expected_fn = specification["function_name"]
+        matching = [fn for fn in ast_result["functions"] if fn.get("name") == expected_fn and fn.get("definition")]
+        if not matching:
+            signature_mismatches.append(f"Expected function definition `{expected_fn}` was not found in the AST.")
+        else:
+            expected_params = [_normalize_cpp_type(p) for p in (specification.get("parameter_types") or [])]
+            expected_ret = _normalize_cpp_type(specification.get("return_type"))
+            matched_any = False
+            for fn in matching:
+                actual_params = [_normalize_cpp_type(p.get("type")) for p in fn.get("parameters", [])]
+                actual_ret = _extract_return_type(fn.get("qualified_type"))
+                if len(actual_params) == len(expected_params):
+                    param_ok = all(a == e for a, e in zip(actual_params, expected_params))
+                    ret_ok = (not expected_ret) or (actual_ret == expected_ret)
+                    if param_ok and ret_ok:
+                        matched_any = True
+                        break
+            if not matched_any:
+                first = matching[0]
+                actual_params = [_normalize_cpp_type(p.get("type")) for p in first.get("parameters", [])]
+                actual_ret = _extract_return_type(first.get("qualified_type"))
+                signature_mismatches.append(
+                    f"Signature mismatch for `{expected_fn}`: expected ({', '.join(expected_params)}) -> {expected_ret}, "
+                    f"found ({', '.join(actual_params)}) -> {actual_ret}."
+                )
+
+    unknown_symbol_references: list[dict[str, Any]] = []
+    if repo_index:
+        repo_symbols: set[str] = set()
+        for entry in repo_index.get("files", []):
+            repo_symbols.update(entry.get("functions") or [])
+            ast = entry.get("ast") or {}
+            repo_symbols.update(r.get("name") for r in (ast.get("records") or []) if r.get("name"))
+        local_symbols = {fn.get("name") for fn in ast_result["functions"] + ast_result["methods"] if fn.get("name")}
+        for call in ast_result["calls"]:
+            name = call.get("name")
+            if name and name not in local_symbols and name not in repo_symbols:
+                unknown_symbol_references.append(call)
+
+    status = "SIGNATURE_MISMATCH" if signature_mismatches else "PASS"
+    return {
+        "status": status,
+        "semantic_ast": True,
+        "compiler": ast_result.get("compiler"),
+        "elapsed_seconds": ast_result.get("elapsed_seconds"),
+        "functions": ast_result["functions"],
+        "methods": ast_result["methods"],
+        "records": ast_result["records"],
+        "namespaces": ast_result["namespaces"],
+        "calls": ast_result["calls"],
+        "signature_mismatches": signature_mismatches,
+        "unknown_symbol_references": unknown_symbol_references,
+        "diagnostics": ast_result.get("diagnostics", ""),
+    }

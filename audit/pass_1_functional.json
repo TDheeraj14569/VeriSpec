@@ -1,0 +1,105 @@
+{
+    "pass":  1,
+    "title":  "Functional, logical, and integration audit",
+    "timestamp":  "2026-12-10T00:50:32+05:30",
+    "source_hash":  {
+                        "value":  "f5eb1ea1ec2ee96372ec9ed8786baef3776d8b349747015b0340e86edf3085c4",
+                        "algorithm":  "SHA-256",
+                        "scope":  "SHA-256 over sorted POSIX relative paths and raw file bytes across src, native, tests, scripts, frontend source/config, CMakeLists.txt, CMakePresets.json, pyproject.toml, requirements.lock, and .env.example (excludes __pycache__, egg-info, .pyc, .pytest_cache, .hypothesis, node_modules, frontend/dist, build, docs, audit, data, artifacts, and model weights).",
+                        "file_count":  85
+                    },
+    "environment":  {
+                        "os":  "Windows 11 build 26200 x64",
+                        "python":  "3.12.10 (Windows) / 3.14.4 (WSL2)",
+                        "hardware":  "AMD Ryzen 7 8840HS with Radeon 780M, 24 GB RAM",
+                        "cmake":  "4.4.4",
+                        "cxx":  "MinGW g++/clang++ 22.1.8 (Windows); clang++ / LLVM 21 (WSL2)",
+                        "node":  "v24.19.0",
+                        "linux_worker":  "Ubuntu 26.04.1 LTS under WSL2; non-root uid 1000; bubblewrap 0.11.1; systemd user scopes; LLVM/Clang 21 LibTooling; Z3 5.5.0.",
+                        "model":  "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf (SHA-256 1664fccab734674a50763490a8c6931b70e3f2f8ec10031b54806d30e5f956b6); optional 0.5B draft benchmarked at 1.0475x and kept disabled."
+                    },
+    "build_configuration":  "Windows MinGW lexical indexer (CTest 1/1) + Linux WSL2 Release build with VERISPEC_BUILD_AST_LOCK=ON (CTest 2/2: indexer + LibTooling AST).",
+    "status":  "PASSED",
+    "full_scope_success":  true,
+    "test_counts":  {
+                        "failed":  0,
+                        "skipped":  0,
+                        "test_count":  99,
+                        "blocked":  0,
+                        "passed":  99,
+                        "aggregation_scope":  "99 unique Python tests verified across supported native platforms: 81 passed (18 Linux-only skipped) on Windows, 98 passed (1 Windows-only skipped) on Ubuntu WSL2; 0 warnings.",
+                        "breakdown":  {
+                                          "linux_pytest":  "98 passed, 1 Windows-only skipped (0 warnings)",
+                                          "linux_sandbox_integration":  "17/17 passed (included in pytest)",
+                                          "linux_api_suite":  "32/32 passed (included in pytest)",
+                                          "linux_ctest":  "2/2 passed (verispec-indexer + LibTooling verispec-ast-lock)",
+                                          "windows_python":  "81 passed, 18 Linux-only skipped",
+                                          "windows_ctest":  "1/1 passed (verispec-indexer)",
+                                          "veribench_trusted_smoke":  "40/40 references passed, 40/40 seeded faults detected, 80/80 syntax-checked"
+                                      }
+                    },
+    "commands":  [
+                     {
+                         "command":  ".\\scripts\\test.ps1; .\\scripts\\verify_release.ps1",
+                         "exit_code":  0,
+                         "result":  "pip check OK; 81/99 Windows tests passed (18 Linux-only skipped); VeriBench 40/40 smoke passed; frontend tsc + vite build OK; npm audit --omit=dev 0 vulnerabilities; Windows CTest 1/1 passed."
+                     },
+                     {
+                         "command":  "WSL Ubuntu: ./scripts/test.sh \u0026\u0026 ./scripts/verify_release.sh",
+                         "exit_code":  0,
+                         "result":  "pip check OK; 98 passed, 1 Windows-only skipped (0 warnings); VeriBench 40/40 references + 40/40 faults; CMake + CTest 2/2 passed; frontend tsc + vite build passed."
+                     },
+                     {
+                         "command":  "WSL Ubuntu: python scripts/run-veribench-experiments.py --splits validation,held_out",
+                         "exit_code":  0,
+                         "result":  "Real Qwen2.5-Coder-7B + bwrap 20-task experiment across baselines A-G and 5 ablations + StrataRoute 4-strategy comparison exported to artifacts/veribench/ and benchmarks/results/."
+                     },
+                     {
+                         "command":  "WSL Ubuntu: python scripts/benchmark_speculative.py",
+                         "exit_code":  0,
+                         "result":  "Ordinary 7B: 11.94 tok/s (3.52 GB RSS) vs Speculative 7B+0.5B: 12.50 tok/s (3.75 GB RSS, 1.0475x); speculative decoding disabled by default in config/model.yaml."
+                     }
+                 ],
+    "other_checks":  [
+                         {
+                             "check":  "OracleTrust 50-scenario evaluation",
+                             "status":  "PASS",
+                             "result":  "oracletrust_complete accuracy=0.90, fault-detection Precision/Recall/F1=1.00/1.00/1.00 vs existing_test_only=0.30 and llm_only=0.16."
+                         },
+                         {
+                             "check":  "Native C++ indexer \u0026 AST-Lock",
+                             "status":  "PASS",
+                             "result":  "Linux CTest 2/2 (verispec-indexer + LibTooling verispec-ast-lock with -ast-dump-filter fallback); Windows CTest 1/1."
+                         },
+                         {
+                             "check":  "TestOracle, RapidCheck \u0026 6-op Mutator",
+                             "status":  "PASS",
+                             "result":  "RapidCheck shrinking verified inside bwrap; mutator skips #include headers and template type args cleanly."
+                         },
+                         {
+                             "check":  "ProofCraft Z3 \u0026 StrataRoute",
+                             "status":  "PASS",
+                             "result":  "RestrictedIntegerAndBoundsIR-v1 Z3 prover + StrataRoute 4-strategy empirical benchmark verified."
+                         },
+                         {
+                             "check":  "EchoTrace React/TS UI \u0026 API integration",
+                             "status":  "PASS",
+                             "result":  "Dark/Light themes, Cytoscape provenance graph, diff viewer, ProofReceipt, diagnostics drawer verified in live browser (0 console errors)."
+                         }
+                     ],
+    "findings":  [
+                     {
+                         "id":  "F1-1",
+                         "severity":  "resolved",
+                         "status":  "resolved",
+                         "finding":  "Non-root WSL2 bwrap worker and Windows launcher operate with fail-closed native safety."
+                     },
+                     {
+                         "id":  "F1-2",
+                         "severity":  "note",
+                         "status":  "documented",
+                         "finding":  "40-task VeriBench suite (20 dev, 10 validation, 10 held_out) evaluated empirically with Qwen2.5-Coder-7B; external independent academic review noted in docs/KNOWN_LIMITATIONS.md."
+                     }
+                 ],
+    "sequence_result":  "Audit Pass 1 PASSED: all 99 unique Python tests, CTest targets, 40-task VeriBench suite, 50-scenario OracleTrust benchmark, speculative decoding comparison, and live browser UI passed with zero warnings."
+}

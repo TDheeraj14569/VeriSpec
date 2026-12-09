@@ -1,0 +1,56 @@
+{
+  "task_id": "VS-V06",
+  "title": "Lower-bound index in sorted vector",
+  "category": "binary_search",
+  "split": "validation",
+  "description": "Given sorted_arr (non-decreasing), return the smallest 0-based index i with sorted_arr[i] >= target, or -1 if every element is smaller than target or sorted_arr is empty.",
+  "specification": {
+    "title": "Lower-bound index in sorted vector",
+    "description": "Given sorted_arr (non-decreasing), return the smallest 0-based index i with sorted_arr[i] >= target, or -1 if every element is smaller than target or sorted_arr is empty.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "first_ge_index",
+    "interface": "int first_ge_index(const std::vector<int>& sorted_arr, int target)",
+    "parameter_types": [
+      "const std::vector<int>&",
+      "int"
+    ],
+    "return_type": "int",
+    "input_domain": "sorted_arr length in [0, 30], sorted non-decreasing; target in [-1000, 1000]",
+    "output_contract": "Returns first index >= target or -1.",
+    "preconditions": [
+      "Assumes caller supplies non-decreasing input."
+    ],
+    "postconditions": [
+      "0 <= result < sorted_arr.size() or result == -1"
+    ],
+    "edge_cases": [
+      "empty vector",
+      "all elements smaller",
+      "duplicate target occurrences"
+    ],
+    "origin": "user",
+    "validation_state": "VALIDATED"
+  },
+  "approved_constraints": [
+    "Return -1 on empty sorted_arr or when all elements < target."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "dup_match",
+      "arguments": [
+        [
+          1,
+          3,
+          3,
+          5
+        ],
+        3
+      ],
+      "expected": 1
+    }
+  ],
+  "complexity_expectations": "O(log n) time, O(1) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Lower-bound index in sorted vector\nGiven sorted_arr (non-decreasing), return the smallest 0-based index i with sorted_arr[i] >= target, or -1 if every element is smaller than target or sorted_arr is empty.\n\nInterface: int first_ge_index(const std::vector<int>& sorted_arr, int target)\nReturn type: int\nConstraints:\n- Return -1 on empty sorted_arr or when all elements < target.\nVisible examples:\n- [[1, 3, 3, 5], 3] -> 1\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 1
+}

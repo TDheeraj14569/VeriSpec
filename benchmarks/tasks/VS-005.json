@@ -1,0 +1,52 @@
+{
+  "task_id": "VS-005",
+  "title": "Clamp a value",
+  "category": "bounds",
+  "split": "development",
+  "description": "Return value limited to the inclusive interval [lower, upper].",
+  "specification": {
+    "title": "Clamp a value",
+    "description": "Return value limited to the inclusive interval [lower, upper].",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "clamp_value",
+    "interface": "int clamp_value(int value, int lower, int upper)",
+    "parameter_types": [
+      "int",
+      "int",
+      "int"
+    ],
+    "return_type": "int",
+    "input_domain": "lower <= upper; all values are in [-100000, 100000].",
+    "output_contract": "Return value limited to the inclusive interval [lower, upper].",
+    "preconditions": [
+      "lower <= upper; all values are in [-100000, 100000]."
+    ],
+    "postconditions": [
+      "Return value limited to the inclusive interval [lower, upper]."
+    ],
+    "edge_cases": [
+      "below",
+      "inside"
+    ],
+    "origin": "imported",
+    "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"
+  },
+  "approved_constraints": [
+    "lower <= upper; all values are in [-100000, 100000]."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "above",
+      "arguments": [
+        8,
+        0,
+        5
+      ],
+      "expected": 5
+    }
+  ],
+  "complexity_expectations": "O(1) time, O(1) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Clamp a value\nReturn value limited to the inclusive interval [lower, upper].\n\nInterface: int clamp_value(int value, int lower, int upper)\nReturn type: int\nConstraints:\n- lower <= upper; all values are in [-100000, 100000].\nVisible examples:\n- [8, 0, 5] -> 5\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 0
+}

@@ -1,0 +1,54 @@
+{
+  "task_id": "VS-023",
+  "title": "First target index",
+  "category": "arrays",
+  "split": "held_out",
+  "description": "Return the first zero-based index of target, or -1 when it is absent.",
+  "specification": {
+    "title": "First target index",
+    "description": "Return the first zero-based index of target, or -1 when it is absent.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "first_index",
+    "interface": "int first_index(std::vector<int> values, int target)",
+    "parameter_types": [
+      "std::vector<int>",
+      "int"
+    ],
+    "return_type": "int",
+    "input_domain": "Vector length is at most 100; values and target are in [-100,100].",
+    "output_contract": "Return the first zero-based index of target, or -1 when it is absent.",
+    "preconditions": [
+      "Vector length is at most 100; values and target are in [-100,100]."
+    ],
+    "postconditions": [
+      "Return the first zero-based index of target, or -1 when it is absent."
+    ],
+    "edge_cases": [
+      "later",
+      "absent"
+    ],
+    "origin": "imported",
+    "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"
+  },
+  "approved_constraints": [
+    "Vector length is at most 100; values and target are in [-100,100]."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "first",
+      "arguments": [
+        [
+          5,
+          4,
+          5
+        ],
+        5
+      ],
+      "expected": 0
+    }
+  ],
+  "complexity_expectations": "O(n) time, O(1) extra space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: First target index\nReturn the first zero-based index of target, or -1 when it is absent.\n\nInterface: int first_index(std::vector<int> values, int target)\nReturn type: int\nConstraints:\n- Vector length is at most 100; values and target are in [-100,100].\nVisible examples:\n- [[5, 4, 5], 5] -> 0\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 0
+}

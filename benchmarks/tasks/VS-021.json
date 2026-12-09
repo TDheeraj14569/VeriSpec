@@ -1,0 +1,51 @@
+{
+  "task_id": "VS-021",
+  "title": "Days in month",
+  "category": "calendar",
+  "split": "held_out",
+  "description": "Return the Gregorian day count for a valid year and month.",
+  "specification": {
+    "title": "Days in month",
+    "description": "Return the Gregorian day count for a valid year and month.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "days_in_month",
+    "interface": "int days_in_month(int year, int month)",
+    "parameter_types": [
+      "int",
+      "int"
+    ],
+    "return_type": "int",
+    "input_domain": "Year is in [1,9999], month is in [1,12]; leap years follow the Gregorian 4/100/400 rule.",
+    "output_contract": "Return the Gregorian day count for a valid year and month.",
+    "preconditions": [
+      "Year is in [1,9999], month is in [1,12]; leap years follow the Gregorian 4/100/400 rule."
+    ],
+    "postconditions": [
+      "Return the Gregorian day count for a valid year and month."
+    ],
+    "edge_cases": [
+      "leap_february",
+      "century_nonleap",
+      "400_year_leap"
+    ],
+    "origin": "imported",
+    "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"
+  },
+  "approved_constraints": [
+    "Year is in [1,9999], month is in [1,12]; leap years follow the Gregorian 4/100/400 rule."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "january",
+      "arguments": [
+        2024,
+        1
+      ],
+      "expected": 31
+    }
+  ],
+  "complexity_expectations": "O(1) time, O(1) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Days in month\nReturn the Gregorian day count for a valid year and month.\n\nInterface: int days_in_month(int year, int month)\nReturn type: int\nConstraints:\n- Year is in [1,9999], month is in [1,12]; leap years follow the Gregorian 4/100/400 rule.\nVisible examples:\n- [2024, 1] -> 31\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 0
+}

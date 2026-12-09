@@ -1,0 +1,49 @@
+{
+  "task_id": "VS-V07",
+  "title": "Run-length run counter",
+  "category": "string_processing",
+  "split": "validation",
+  "description": "Count maximal contiguous runs of identical characters in text. Empty string returns 0.",
+  "specification": {
+    "title": "Run-length run counter",
+    "description": "Count maximal contiguous runs of identical characters in text. Empty string returns 0.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "count_runs",
+    "interface": "int count_runs(const std::string& text)",
+    "parameter_types": [
+      "const std::string&"
+    ],
+    "return_type": "int",
+    "input_domain": "text length in [0, 40]",
+    "output_contract": "Return number of non-empty maximal constant character runs.",
+    "preconditions": [
+      "Case-sensitive character equality."
+    ],
+    "postconditions": [
+      "0 <= result <= text.size()"
+    ],
+    "edge_cases": [
+      "empty string -> 0",
+      "single char -> 1",
+      "'aaabbaa' -> 3"
+    ],
+    "origin": "user",
+    "validation_state": "VALIDATED"
+  },
+  "approved_constraints": [
+    "Case-sensitive; return 0 on empty input."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "mixed",
+      "arguments": [
+        "aaabbaa"
+      ],
+      "expected": 3
+    }
+  ],
+  "complexity_expectations": "O(n) time, O(1) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Run-length run counter\nCount maximal contiguous runs of identical characters in text. Empty string returns 0.\n\nInterface: int count_runs(const std::string& text)\nReturn type: int\nConstraints:\n- Case-sensitive; return 0 on empty input.\nVisible examples:\n- ['aaabbaa'] -> 3\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 1
+}

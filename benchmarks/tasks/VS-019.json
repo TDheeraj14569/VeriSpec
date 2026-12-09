@@ -1,0 +1,48 @@
+{
+  "task_id": "VS-019",
+  "title": "Reverse decimal digits",
+  "category": "digits",
+  "split": "development",
+  "description": "Reverse the decimal digits while preserving the sign; leading zeroes disappear.",
+  "specification": {
+    "title": "Reverse decimal digits",
+    "description": "Reverse the decimal digits while preserving the sign; leading zeroes disappear.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "reverse_digits",
+    "interface": "int reverse_digits(int value)",
+    "parameter_types": [
+      "int"
+    ],
+    "return_type": "int",
+    "input_domain": "Input is in [-100000,100000].",
+    "output_contract": "Reverse the decimal digits while preserving the sign; leading zeroes disappear.",
+    "preconditions": [
+      "Input is in [-100000,100000]."
+    ],
+    "postconditions": [
+      "Reverse the decimal digits while preserving the sign; leading zeroes disappear."
+    ],
+    "edge_cases": [
+      "negative",
+      "zero"
+    ],
+    "origin": "imported",
+    "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"
+  },
+  "approved_constraints": [
+    "Input is in [-100000,100000]."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "positive",
+      "arguments": [
+        123
+      ],
+      "expected": 321
+    }
+  ],
+  "complexity_expectations": "O(d) time for d digits, O(1) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Reverse decimal digits\nReverse the decimal digits while preserving the sign; leading zeroes disappear.\n\nInterface: int reverse_digits(int value)\nReturn type: int\nConstraints:\n- Input is in [-100000,100000].\nVisible examples:\n- [123] -> 321\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 0
+}

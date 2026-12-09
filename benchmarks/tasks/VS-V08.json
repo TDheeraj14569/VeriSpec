@@ -1,0 +1,49 @@
+{
+  "task_id": "VS-V08",
+  "title": "Balanced parentheses validity",
+  "category": "parsing",
+  "split": "validation",
+  "description": "Return true iff every '(' and ')' in expr is properly balanced and nested, ignoring other characters; empty string returns true.",
+  "specification": {
+    "title": "Balanced parentheses validity",
+    "description": "Return true iff every '(' and ')' in expr is properly balanced and nested, ignoring other characters; empty string returns true.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "is_balanced_parens",
+    "interface": "bool is_balanced_parens(const std::string& expr)",
+    "parameter_types": [
+      "const std::string&"
+    ],
+    "return_type": "bool",
+    "input_domain": "expr length in [0, 40]",
+    "output_contract": "Balance depth must never drop below zero and must end at zero.",
+    "preconditions": [
+      "Ignore characters other than '(' and ')'."
+    ],
+    "postconditions": [
+      "Returns true for empty string or expressions without parentheses."
+    ],
+    "edge_cases": [
+      "')(' -> false",
+      "'' -> true",
+      "'a+(b*c)' -> true"
+    ],
+    "origin": "user",
+    "validation_state": "VALIDATED"
+  },
+  "approved_constraints": [
+    "Track open-paren depth; reject negative depth immediately."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "nested",
+      "arguments": [
+        "((a)+b)"
+      ],
+      "expected": true
+    }
+  ],
+  "complexity_expectations": "O(n) time, O(1) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Balanced parentheses validity\nReturn true iff every '(' and ')' in expr is properly balanced and nested, ignoring other characters; empty string returns true.\n\nInterface: bool is_balanced_parens(const std::string& expr)\nReturn type: bool\nConstraints:\n- Track open-paren depth; reject negative depth immediately.\nVisible examples:\n- ['((a)+b)'] -> True\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 1
+}

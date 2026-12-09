@@ -1,0 +1,11 @@
+{
+  "version": 3,
+  "configurePresets": [
+    { "name": "windows-mingw", "generator": "MinGW Makefiles", "binaryDir": "${sourceDir}/build/windows-mingw", "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "VERISPEC_BUILD_AST_LOCK": "ON" } },
+    { "name": "linux", "generator": "Unix Makefiles", "binaryDir": "${sourceDir}/build/linux", "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "VERISPEC_BUILD_AST_LOCK": "ON" } }
+  ],
+  "buildPresets": [
+    { "name": "windows-mingw", "configurePreset": "windows-mingw" },
+    { "name": "linux", "configurePreset": "linux" }
+  ]
+}

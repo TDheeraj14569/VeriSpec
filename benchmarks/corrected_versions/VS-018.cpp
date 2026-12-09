@@ -1,0 +1,9 @@
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <numeric>
+#include <string>
+#include <vector>
+int digit_sum(int value){long long n=std::llabs((long long)value);int total=0;while(n){total+=n%10;n/=10;}return total;}

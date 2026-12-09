@@ -1,0 +1,12 @@
+app:
+  name: VeriSpec
+  version: "0.1.0"
+  host: "127.0.0.1"
+  port: 8000
+  db_path: "./data/verispec.sqlite3"
+  log_level: "INFO"
+  log_dir: "./artifacts/logs"
+
+resources:
+  max_parallel_verification: 1
+  min_available_memory_bytes: 1500000000

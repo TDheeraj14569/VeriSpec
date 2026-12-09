@@ -1,0 +1,50 @@
+{
+  "task_id": "VS-008",
+  "title": "Least common multiple",
+  "category": "number_theory",
+  "split": "development",
+  "description": "Return the nonnegative least common multiple; return zero if either input is zero.",
+  "specification": {
+    "title": "Least common multiple",
+    "description": "Return the nonnegative least common multiple; return zero if either input is zero.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "lcm_value",
+    "interface": "long long lcm_value(int left, int right)",
+    "parameter_types": [
+      "int",
+      "int"
+    ],
+    "return_type": "long long",
+    "input_domain": "Inputs are in [0, 10000].",
+    "output_contract": "Return the nonnegative least common multiple; return zero if either input is zero.",
+    "preconditions": [
+      "Inputs are in [0, 10000]."
+    ],
+    "postconditions": [
+      "Return the nonnegative least common multiple; return zero if either input is zero."
+    ],
+    "edge_cases": [
+      "coprime",
+      "zero"
+    ],
+    "origin": "imported",
+    "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"
+  },
+  "approved_constraints": [
+    "Inputs are in [0, 10000]."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "shared_factor",
+      "arguments": [
+        4,
+        6
+      ],
+      "expected": 12
+    }
+  ],
+  "complexity_expectations": "O(log(min(a,b)) ) time, O(1) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Least common multiple\nReturn the nonnegative least common multiple; return zero if either input is zero.\n\nInterface: long long lcm_value(int left, int right)\nReturn type: long long\nConstraints:\n- Inputs are in [0, 10000].\nVisible examples:\n- [4, 6] -> 12\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 0
+}

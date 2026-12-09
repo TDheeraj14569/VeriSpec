@@ -1,0 +1,50 @@
+{
+  "task_id": "VS-V04",
+  "title": "Valid ASCII non-negative integer parser",
+  "category": "input_parsing",
+  "split": "validation",
+  "description": "Parse an ASCII decimal non-negative integer without leading/trailing whitespace. Return -1 on empty string, non-digit character, or overflow above INT_MAX.",
+  "specification": {
+    "title": "Valid ASCII non-negative integer parser",
+    "description": "Parse an ASCII decimal non-negative integer without leading/trailing whitespace. Return -1 on empty string, non-digit character, or overflow above INT_MAX.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "parse_nonneg_decimal",
+    "interface": "int parse_nonneg_decimal(const std::string& text)",
+    "parameter_types": [
+      "const std::string&"
+    ],
+    "return_type": "int",
+    "input_domain": "text length in [0, 20]",
+    "output_contract": "Return parsed integer value if non-empty all-digit <= 2147483647, otherwise -1.",
+    "preconditions": [
+      "Treat '-' or '+' or spaces as invalid (-1)."
+    ],
+    "postconditions": [
+      "result >= -1"
+    ],
+    "edge_cases": [
+      "empty string -> -1",
+      "'007' -> 7",
+      "'2147483648' -> -1",
+      "'12a' -> -1"
+    ],
+    "origin": "user",
+    "validation_state": "VALIDATED"
+  },
+  "approved_constraints": [
+    "Strict digit-only check, no overflow, -1 on invalid."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "valid",
+      "arguments": [
+        "4209"
+      ],
+      "expected": 4209
+    }
+  ],
+  "complexity_expectations": "O(n) time, O(1) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Valid ASCII non-negative integer parser\nParse an ASCII decimal non-negative integer without leading/trailing whitespace. Return -1 on empty string, non-digit character, or overflow above INT_MAX.\n\nInterface: int parse_nonneg_decimal(const std::string& text)\nReturn type: int\nConstraints:\n- Strict digit-only check, no overflow, -1 on invalid.\nVisible examples:\n- ['4209'] -> 4209\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 1
+}

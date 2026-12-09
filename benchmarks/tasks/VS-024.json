@@ -1,0 +1,52 @@
+{
+  "task_id": "VS-024",
+  "title": "Sum vector values",
+  "category": "arrays",
+  "split": "held_out",
+  "description": "Return the sum of every vector element, using a wide accumulator.",
+  "specification": {
+    "title": "Sum vector values",
+    "description": "Return the sum of every vector element, using a wide accumulator.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "sum_values",
+    "interface": "long long sum_values(std::vector<int> values)",
+    "parameter_types": [
+      "std::vector<int>"
+    ],
+    "return_type": "long long",
+    "input_domain": "Vector length is at most 100; values are in [-100000,100000]; empty sum is zero.",
+    "output_contract": "Return the sum of every vector element, using a wide accumulator.",
+    "preconditions": [
+      "Vector length is at most 100; values are in [-100000,100000]; empty sum is zero."
+    ],
+    "postconditions": [
+      "Return the sum of every vector element, using a wide accumulator."
+    ],
+    "edge_cases": [
+      "negative",
+      "empty"
+    ],
+    "origin": "imported",
+    "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"
+  },
+  "approved_constraints": [
+    "Vector length is at most 100; values are in [-100000,100000]; empty sum is zero."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "ordinary",
+      "arguments": [
+        [
+          1,
+          2,
+          3
+        ]
+      ],
+      "expected": 6
+    }
+  ],
+  "complexity_expectations": "O(n) time, O(1) extra space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Sum vector values\nReturn the sum of every vector element, using a wide accumulator.\n\nInterface: long long sum_values(std::vector<int> values)\nReturn type: long long\nConstraints:\n- Vector length is at most 100; values are in [-100000,100000]; empty sum is zero.\nVisible examples:\n- [[1, 2, 3]] -> 6\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 0
+}

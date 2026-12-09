@@ -1,0 +1,50 @@
+{
+  "task_id": "VS-006",
+  "title": "Absolute difference",
+  "category": "arithmetic",
+  "split": "development",
+  "description": "Return the nonnegative absolute difference between two integers.",
+  "specification": {
+    "title": "Absolute difference",
+    "description": "Return the nonnegative absolute difference between two integers.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "absolute_difference",
+    "interface": "long long absolute_difference(int left, int right)",
+    "parameter_types": [
+      "int",
+      "int"
+    ],
+    "return_type": "long long",
+    "input_domain": "Inputs are in [-1000000, 1000000].",
+    "output_contract": "Return the nonnegative absolute difference between two integers.",
+    "preconditions": [
+      "Inputs are in [-1000000, 1000000]."
+    ],
+    "postconditions": [
+      "Return the nonnegative absolute difference between two integers."
+    ],
+    "edge_cases": [
+      "reverse_order",
+      "opposite_signs"
+    ],
+    "origin": "imported",
+    "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"
+  },
+  "approved_constraints": [
+    "Inputs are in [-1000000, 1000000]."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "positive",
+      "arguments": [
+        9,
+        4
+      ],
+      "expected": 5
+    }
+  ],
+  "complexity_expectations": "O(1) time, O(1) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Absolute difference\nReturn the nonnegative absolute difference between two integers.\n\nInterface: long long absolute_difference(int left, int right)\nReturn type: long long\nConstraints:\n- Inputs are in [-1000000, 1000000].\nVisible examples:\n- [9, 4] -> 5\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 0
+}

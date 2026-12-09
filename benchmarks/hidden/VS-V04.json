@@ -1,0 +1,104 @@
+{
+  "task_id": "VS-V04",
+  "split": "validation",
+  "hidden_cases": [
+    {
+      "case_id": "empty",
+      "arguments": [
+        ""
+      ],
+      "expected": -1
+    },
+    {
+      "case_id": "overflow",
+      "arguments": [
+        "2147483648"
+      ],
+      "expected": -1
+    },
+    {
+      "case_id": "plus_sign",
+      "arguments": [
+        "+42"
+      ],
+      "expected": -1
+    },
+    {
+      "case_id": "int_max",
+      "arguments": [
+        "2147483647"
+      ],
+      "expected": 2147483647
+    }
+  ],
+  "generated_argument_sets": [
+    [
+      "31576 2327a+4"
+    ],
+    [
+      "9267- "
+    ],
+    [
+      "8"
+    ],
+    [
+      ""
+    ],
+    [
+      "+"
+    ],
+    [
+      "32846  74"
+    ],
+    [
+      "9-a6405666444"
+    ],
+    [
+      "0- 819-1063a487"
+    ],
+    [
+      ""
+    ],
+    [
+      "13171522+8a6+"
+    ],
+    [
+      "6752547676-8-89"
+    ],
+    [
+      " 0542 55997585"
+    ],
+    [
+      "92+27-+02  0"
+    ],
+    [
+      "9aa0a7+060 "
+    ],
+    [
+      ""
+    ],
+    [
+      "415++ 64"
+    ],
+    [
+      "--"
+    ],
+    [
+      "6-3288 1a4"
+    ],
+    [
+      "6"
+    ],
+    [
+      "a37 591"
+    ]
+  ],
+  "evidence": [
+    {
+      "node_type": "CONTRACT",
+      "content": "Digits 0-9 only; return -1 on empty, non-digit, sign, or > INT_MAX.",
+      "source": "val_spec_v4",
+      "validation_state": "VALIDATED"
+    }
+  ]
+}

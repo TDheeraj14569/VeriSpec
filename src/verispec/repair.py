@@ -1,0 +1,200 @@
+from __future__ import annotations
+
+import difflib
+import hashlib
+import re
+import time
+from collections.abc import Callable
+from typing import Any
+
+
+FORBIDDEN_UNSAFE_PATTERNS = (
+    (re.compile(r"\bsystem\s*\("), "Calls std::system(), which is disallowed in repaired candidate code."),
+    (re.compile(r"\bpopen\s*\("), "Calls popen(), which is disallowed in repaired candidate code."),
+    (re.compile(r"\bexecv[pe]?\s*\("), "Calls exec*() family, which is disallowed in repaired candidate code."),
+    (re.compile(r"\bgets\s*\("), "Calls unsafe gets()."),
+    (re.compile(r"\b__asm__\b|\basm\s*\("), "Contains inline assembly."),
+)
+
+
+def source_hash(source: str) -> str:
+    return hashlib.sha256(source.encode("utf-8")).hexdigest()
+
+
+def _revision(number: int, source: str, result: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {"revision": number, "source_code": source, "sha256": source_hash(source),
+            "verification": result}
+
+
+def validate_patch_structure(
+    candidate: str,
+    previous: str,
+    *,
+    specification: dict[str, Any] | None = None,
+    ast_validator: Callable[[str], dict[str, Any]] | None = None,
+) -> tuple[bool, dict[str, Any], str | None]:
+    """Validate candidate patch size, diff sanity, unsafe operations, and optional AST signature."""
+    nonempty = bool(candidate.strip())
+    size_ok = len(candidate.encode("utf-8")) <= 100_000
+    changed = candidate != previous
+    if not nonempty or not size_ok:
+        return False, {"nonempty": nonempty, "size_within_limit": size_ok, "changed": changed}, \
+            "Model output did not contain a non-empty source file within the size limit."
+    if not changed:
+        return False, {"nonempty": True, "size_within_limit": True, "changed": False}, \
+            "Candidate is identical to the preceding revision."
+
+    for pattern, reason in FORBIDDEN_UNSAFE_PATTERNS:
+        if pattern.search(candidate):
+            return False, {"nonempty": True, "size_within_limit": True, "unsafe_operation": reason}, \
+                f"Patch rejected: {reason}"
+
+    if specification and specification.get("function_name"):
+        fn_name = str(specification["function_name"])
+        if not re.search(rf"\b{re.escape(fn_name)}\b", candidate):
+            return False, {"nonempty": True, "size_within_limit": True, "missing_target_symbol": fn_name}, \
+                f"Patch rejected: target specification symbol `{fn_name}` was removed."
+
+    ast_summary: dict[str, Any] | None = None
+    if ast_validator is not None:
+        ast_summary = ast_validator(candidate)
+        if ast_summary.get("status") == "SIGNATURE_MISMATCH":
+            return False, {"nonempty": True, "size_within_limit": True, "ast_lock": ast_summary}, \
+                "Patch rejected: AST-Lock detected a function signature mismatch against the approved specification."
+
+    return True, {"nonempty": True, "size_within_limit": True, "changed": True, "ast_lock": ast_summary}, None
+
+
+def bounded_repair(*, specification: dict[str, Any], source: str, max_attempts: int,
+                   test_candidate: Callable[[str], dict[str, Any]],
+                   generate_candidate: Callable[[str, dict[str, Any], int], dict[str, Any]],
+                   minimize_failure: Callable[[dict[str, Any], str], dict[str, Any] | None] | None = None,
+                   ast_validator: Callable[[str], dict[str, Any]] | None = None,
+                   additional_verify: Callable[[str], dict[str, Any]] | None = None,
+                   time_budget_seconds: float | None = None) -> dict[str, Any]:
+    """Generate/test at most three scoped source revisions; never alters specs or repository files."""
+    if not 1 <= max_attempts <= 3:
+        raise ValueError("max_attempts must be between one and three")
+    started = time.perf_counter()
+    current = source
+    current_revision = 0
+    baseline = test_candidate(current)
+    revisions = [_revision(0, current, baseline)]
+    attempts: list[dict[str, Any]] = []
+    if baseline.get("status") == "PASS":
+        return {"status": "NOT_NEEDED", "attempts": attempts, "revisions": revisions,
+                "final_revision": 0, "elapsed_seconds": time.perf_counter() - started,
+                "scope": "The initial implementation passed the supplied test suite."}
+    if baseline.get("status") in {"BLOCKED", "TIMEOUT", "UNSUPPORTED"}:
+        return {"status": "BLOCKED", "attempts": attempts, "revisions": revisions,
+                "final_revision": 0, "initial_failure": baseline,
+                "elapsed_seconds": time.perf_counter() - started,
+                "scope": "Repair did not run because the initial failure could not be evaluated."}
+    if not specification.get("content_hash"):
+        return {"status": "INCONCLUSIVE", "attempts": attempts, "revisions": revisions,
+                "final_revision": 0, "initial_failure": baseline,
+                "elapsed_seconds": time.perf_counter() - started,
+                "scope": "An approved, hashed specification is required for repair."}
+
+    passing_baseline_ids = {
+        str(row.get("case_id"))
+        for row in (baseline.get("case_results") or [])
+        if row.get("status") == "PASS" and row.get("case_id") is not None
+    }
+    failure = baseline
+    if minimize_failure is not None:
+        minimized = minimize_failure(failure, current)
+        if minimized:
+            failure = {**failure, "minimized_counterexample": minimized}
+
+    for attempt_number in range(1, max_attempts + 1):
+        if time_budget_seconds is not None and (time.perf_counter() - started) >= time_budget_seconds:
+            attempts.append({"attempt": attempt_number, "status": "REJECTED",
+                             "reason": "Repair time budget exhausted before generating candidate."})
+            break
+        generated = generate_candidate(current, failure, attempt_number)
+        candidate = generated.get("source_code")
+        candidate_text = candidate if isinstance(candidate, str) else ""
+        valid_struct, structural, reject_reason = validate_patch_structure(
+            candidate_text, current, specification=specification, ast_validator=ast_validator
+        )
+        if not valid_struct:
+            attempts.append({"attempt": attempt_number, "status": "REJECTED",
+                             "reason": reject_reason,
+                             "structural_validation": structural,
+                             "model_metrics": generated.get("model_metrics")})
+            continue
+
+        verification = test_candidate(candidate_text)
+        now_passing_ids = {
+            str(row.get("case_id"))
+            for row in (verification.get("case_results") or [])
+            if row.get("status") == "PASS" and row.get("case_id") is not None
+        }
+        regressed_cases = sorted(passing_baseline_ids - now_passing_ids) if verification.get("case_results") else []
+        extra_checks = additional_verify(candidate_text) if (verification.get("status") == "PASS" and additional_verify) else None
+        extra_failed = bool(extra_checks and extra_checks.get("status") in {"SANITIZER_FINDING", "COMPILE_FAILED", "RUN_FAILED", "FAILED"})
+
+        revision_id = len(revisions)
+        revisions.append(_revision(revision_id, candidate_text, {
+            **verification,
+            **({"additional_verification": extra_checks} if extra_checks is not None else {}),
+        }))
+        patch = "".join(difflib.unified_diff(current.splitlines(keepends=True),
+                                             candidate_text.splitlines(keepends=True),
+                                             fromfile=f"revision-{revision_id - 1}", tofile=f"revision-{revision_id}"))
+
+        accepted = verification.get("status") == "PASS" and not regressed_cases and not extra_failed
+        attempt_status = "ACCEPTED" if accepted else "REJECTED_REGRESSION" if regressed_cases else "FAILED"
+        attempt = {
+            "attempt": attempt_number,
+            "status": attempt_status,
+            "revision": revision_id,
+            "patch": patch,
+            "patch_summary": generated.get("patch_summary"),
+            "regressed_cases": regressed_cases,
+            "structural_validation": structural,
+            "additional_verification": extra_checks,
+            "model_metrics": generated.get("model_metrics"),
+            "test_result": verification,
+        }
+        attempts.append(attempt)
+
+        if accepted:
+            return {"status": "REPAIRED", "attempts": attempts, "revisions": revisions,
+                    "final_revision": revision_id, "final_source_code": candidate_text,
+                    "initial_code_hash": revisions[0]["sha256"], "final_code_hash": source_hash(candidate_text),
+                    "elapsed_seconds": time.perf_counter() - started,
+                    "scope": "The final revision passed the supplied regression tests and configured additional checks; this does not prove general correctness."}
+
+        # Do not advance `current` to a candidate that broke previously passing regression cases or failed to compile.
+        if not regressed_cases and verification.get("status") not in {"COMPILE_FAILED", "BLOCKED", "TIMEOUT"}:
+            current = candidate_text
+            current_revision = revision_id
+            failure = verification
+            if minimize_failure is not None:
+                minimized = minimize_failure(failure, current)
+                if minimized:
+                    failure = {**failure, "minimized_counterexample": minimized}
+        else:
+            failure = {
+                **verification,
+                "regressed_cases": regressed_cases,
+                "previous_failure": failure.get("status"),
+            }
+
+    return {"status": "FAILED", "attempts": attempts, "revisions": revisions,
+            "final_revision": current_revision, "final_source_code": current,
+            "initial_code_hash": revisions[0]["sha256"], "final_code_hash": source_hash(current),
+            "elapsed_seconds": time.perf_counter() - started,
+            "scope": "The configured repair budget was exhausted without satisfying all acceptance criteria."}
+
+
+def rollback_revision(result: dict[str, Any], revision_number: int) -> dict[str, Any]:
+    revisions = result.get("revisions")
+    if not isinstance(revisions, list) or not 0 <= revision_number < len(revisions):
+        raise ValueError("Requested repair revision does not exist.")
+    revision = revisions[revision_number]
+    return {"selected_revision": revision_number, "source_code": revision["source_code"],
+            "sha256": revision["sha256"], "verification": revision.get("verification"),
+            "scope": "Source revision exported for caller review; no project file was modified."}

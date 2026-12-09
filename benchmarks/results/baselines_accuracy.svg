@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="322" viewBox="0 0 760 322">
+<rect width="100%" height="100%" fill="#0a0a0a"/>
+<text x="20" y="30" fill="#ededed" font-family="system-ui,sans-serif" font-size="15" font-weight="600">VeriBench A-G Post-Repair Correctness (%)</text>
+<text x="20" y="70" fill="#a1a1aa" font-family="monospace" font-size="12">A raw model</text>
+<rect x="260" y="54" width="247" height="22" rx="3" fill="#58a6ff"/>
+<text x="517" y="70" fill="#ededed" font-family="monospace" font-size="12">65.0%</text>
+<text x="20" y="106" fill="#a1a1aa" font-family="monospace" font-size="12">B spec extraction</text>
+<rect x="260" y="90" width="285" height="22" rx="3" fill="#58a6ff"/>
+<text x="555" y="106" fill="#ededed" font-family="monospace" font-size="12">75.0%</text>
+<text x="20" y="142" fill="#a1a1aa" font-family="monospace" font-size="12">C compiler feedback</text>
+<rect x="260" y="126" width="304" height="22" rx="3" fill="#58a6ff"/>
+<text x="574" y="142" fill="#ededed" font-family="monospace" font-size="12">80.0%</text>
+<text x="20" y="178" fill="#a1a1aa" font-family="monospace" font-size="12">D ordinary tests</text>
+<rect x="260" y="162" width="304" height="22" rx="3" fill="#58a6ff"/>
+<text x="574" y="178" fill="#ededed" font-family="monospace" font-size="12">80.0%</text>
+<text x="20" y="214" fill="#a1a1aa" font-family="monospace" font-size="12">E oracletrust</text>
+<rect x="260" y="198" width="304" height="22" rx="3" fill="#58a6ff"/>
+<text x="574" y="214" fill="#ededed" font-family="monospace" font-size="12">80.0%</text>
+<text x="20" y="250" fill="#a1a1aa" font-family="monospace" font-size="12">F adaptive verification</text>
+<rect x="260" y="234" width="285" height="22" rx="3" fill="#58a6ff"/>
+<text x="555" y="250" fill="#ededed" font-family="monospace" font-size="12">75.0%</text>
+<text x="20" y="286" fill="#a1a1aa" font-family="monospace" font-size="12">G complete system</text>
+<rect x="260" y="270" width="304" height="22" rx="3" fill="#58a6ff"/>
+<text x="574" y="286" fill="#ededed" font-family="monospace" font-size="12">80.0%</text>
+</svg>

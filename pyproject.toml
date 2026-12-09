@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=69,<81"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "verispec"
+version = "0.1.0"
+description = "Evidence-aware offline code generation and verification"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.115,<1",
+  "uvicorn[standard]>=0.34,<1",
+  "pydantic>=2.10,<3",
+  "psutil>=6,<8",
+  "python-dotenv>=1.2,<2",
+  "PyYAML>=6,<7",
+  "hypothesis==6.170.32",
+  "z3-solver==5.5.0.0",
+]
+
+[project.scripts]
+verispec = "verispec.cli:main"
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<10", "httpx2>=2,<3"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

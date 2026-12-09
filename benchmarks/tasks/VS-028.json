@@ -1,0 +1,57 @@
+{
+  "task_id": "VS-028",
+  "title": "Remove duplicates preserving order",
+  "category": "arrays",
+  "split": "held_out",
+  "description": "Return each distinct value once, in the order of its first occurrence.",
+  "specification": {
+    "title": "Remove duplicates preserving order",
+    "description": "Return each distinct value once, in the order of its first occurrence.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "unique_in_order",
+    "interface": "std::vector<int> unique_in_order(std::vector<int> values)",
+    "parameter_types": [
+      "std::vector<int>"
+    ],
+    "return_type": "std::vector<int>",
+    "input_domain": "Vector length is at most 100; values are in [-100,100].",
+    "output_contract": "Return each distinct value once, in the order of its first occurrence.",
+    "preconditions": [
+      "Vector length is at most 100; values are in [-100,100]."
+    ],
+    "postconditions": [
+      "Return each distinct value once, in the order of its first occurrence."
+    ],
+    "edge_cases": [
+      "order",
+      "empty"
+    ],
+    "origin": "imported",
+    "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"
+  },
+  "approved_constraints": [
+    "Vector length is at most 100; values are in [-100,100]."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "repeat",
+      "arguments": [
+        [
+          1,
+          2,
+          1,
+          3
+        ]
+      ],
+      "expected": [
+        1,
+        2,
+        3
+      ]
+    }
+  ],
+  "complexity_expectations": "O(n^2) time, O(n) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Remove duplicates preserving order\nReturn each distinct value once, in the order of its first occurrence.\n\nInterface: std::vector<int> unique_in_order(std::vector<int> values)\nReturn type: std::vector<int>\nConstraints:\n- Vector length is at most 100; values are in [-100,100].\nVisible examples:\n- [[1, 2, 1, 3]] -> [1, 2, 3]\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 0
+}

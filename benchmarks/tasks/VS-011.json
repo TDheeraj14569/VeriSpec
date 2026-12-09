@@ -1,0 +1,48 @@
+{
+  "task_id": "VS-011",
+  "title": "Perfect square predicate",
+  "category": "number_theory",
+  "split": "development",
+  "description": "Return true exactly when value is the square of an integer.",
+  "specification": {
+    "title": "Perfect square predicate",
+    "description": "Return true exactly when value is the square of an integer.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "is_perfect_square",
+    "interface": "bool is_perfect_square(long long value)",
+    "parameter_types": [
+      "long long"
+    ],
+    "return_type": "bool",
+    "input_domain": "Input is in [0, 1000000000].",
+    "output_contract": "Return true exactly when value is the square of an integer.",
+    "preconditions": [
+      "Input is in [0, 1000000000]."
+    ],
+    "postconditions": [
+      "Return true exactly when value is the square of an integer."
+    ],
+    "edge_cases": [
+      "zero",
+      "between_squares"
+    ],
+    "origin": "imported",
+    "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"
+  },
+  "approved_constraints": [
+    "Input is in [0, 1000000000]."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "square",
+      "arguments": [
+        25
+      ],
+      "expected": true
+    }
+  ],
+  "complexity_expectations": "O(1) time, O(1) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Perfect square predicate\nReturn true exactly when value is the square of an integer.\n\nInterface: bool is_perfect_square(long long value)\nReturn type: bool\nConstraints:\n- Input is in [0, 1000000000].\nVisible examples:\n- [25] -> True\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 0
+}

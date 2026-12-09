@@ -1,0 +1,102 @@
+{
+  "task_id": "VS-014",
+  "split": "development",
+  "hidden_cases": [
+    {
+      "case_id": "one",
+      "arguments": [
+        1
+      ],
+      "expected": 1
+    },
+    {
+      "case_id": "ten",
+      "arguments": [
+        10
+      ],
+      "expected": 55
+    },
+    {
+      "case_id": "upper_bound",
+      "arguments": [
+        45
+      ],
+      "expected": 1134903170
+    }
+  ],
+  "generated_argument_sets": [
+    [
+      1
+    ],
+    [
+      45
+    ],
+    [
+      33
+    ],
+    [
+      3
+    ],
+    [
+      12
+    ],
+    [
+      6
+    ],
+    [
+      33
+    ],
+    [
+      30
+    ],
+    [
+      36
+    ],
+    [
+      44
+    ],
+    [
+      29
+    ],
+    [
+      17
+    ],
+    [
+      0
+    ],
+    [
+      15
+    ],
+    [
+      19
+    ],
+    [
+      29
+    ],
+    [
+      42
+    ],
+    [
+      4
+    ],
+    [
+      25
+    ],
+    [
+      4
+    ],
+    [
+      4
+    ],
+    [
+      25
+    ],
+    [
+      11
+    ],
+    [
+      35
+    ]
+  ],
+  "evidence": []
+}

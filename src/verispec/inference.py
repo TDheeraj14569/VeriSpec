@@ -1,0 +1,599 @@
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+import hashlib
+import http.client
+import json
+import math
+import os
+import socket
+import subprocess
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable
+from uuid import uuid4
+
+from .gguf_meta import inspect_gguf_file
+
+
+class ModelUnavailable(RuntimeError):
+    pass
+
+
+class GenerationCancelled(RuntimeError):
+    pass
+
+
+class InferenceAdapter(ABC):
+    """Abstract local LLM inference runtime interface."""
+
+    @abstractmethod
+    def status(self) -> dict[str, Any]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def load_model(self) -> dict[str, Any]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def unload_model(self) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def get_model_info(self) -> dict[str, Any]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def get_health(self) -> dict[str, Any]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def estimate_context_usage(self, prompt: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def measure_performance(self) -> dict[str, Any] | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def cancel_generation(self, request_id: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def generate(
+        self,
+        prompt: str,
+        *,
+        max_tokens: int = 2048,
+        temperature: float = 0.1,
+        timeout_seconds: int = 180,
+        json_mode: bool = False,
+        request_id: str | None = None,
+        on_chunk: Callable[[str], None] | None = None,
+        stream: bool = False,
+        seed: int | None = None,
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
+
+class LlamaCppAdapter(InferenceAdapter):
+    """Owns a local llama.cpp server process and accepts loopback-only requests."""
+
+    def __init__(self, model_path: str | None = None, server_path: str | None = None,
+                 context_size: int | None = None, threads: int | None = None, port: int | None = None,
+                 gpu_layers: int | None = None, parallel_slots: int | None = None,
+                 batch_size: int | None = None, draft_model_path: str | None = None,
+                 speculative_enabled: bool | None = None, draft_max: int = 8,
+                 draft_min: int = 1, draft_p_min: float = 0.75,
+                 default_temperature: float | None = None):
+        self.model_path = model_path if model_path is not None else os.getenv("VERISPEC_MODEL_PATH", "")
+        self.server_path = server_path if server_path is not None else os.getenv("VERISPEC_LLAMA_SERVER", "")
+        self.context_size = context_size or int(os.getenv("VERISPEC_MODEL_CONTEXT", "8192"))
+        self.threads = threads or int(os.getenv("VERISPEC_MODEL_THREADS", "6"))
+        self.port = port or int(os.getenv("VERISPEC_MODEL_PORT", "8081"))
+        self.gpu_layers = gpu_layers if gpu_layers is not None else int(os.getenv("VERISPEC_MODEL_GPU_LAYERS", "0"))
+        self.parallel_slots = parallel_slots or int(os.getenv("VERISPEC_MODEL_PARALLEL_SLOTS", "1"))
+        self.batch_size = batch_size or int(os.getenv("VERISPEC_MODEL_BATCH_SIZE", "256"))
+        self.default_temperature = (
+            default_temperature if default_temperature is not None
+            else float(os.getenv("VERISPEC_MODEL_TEMPERATURE", "0.1"))
+        )
+        self.draft_model_path = (
+            draft_model_path if draft_model_path is not None
+            else os.getenv("VERISPEC_DRAFT_MODEL_PATH", "")
+        )
+        env_spec = os.getenv("VERISPEC_SPECULATIVE_DECODING", "").strip().lower() in {"1", "true", "yes"}
+        self.speculative_enabled = speculative_enabled if speculative_enabled is not None else env_spec
+        self.draft_max = draft_max
+        self.draft_min = draft_min
+        self.draft_p_min = draft_p_min
+        if not 512 <= self.context_size <= 131_072 or not 1 <= self.threads <= 64:
+            raise ValueError("Model context or thread count is outside configured bounds.")
+        if not 0 <= self.gpu_layers <= 256 or not 1 <= self.parallel_slots <= 4:
+            raise ValueError("Model GPU-layer or parallel-slot configuration is outside configured bounds.")
+        if not math.isfinite(self.default_temperature) or not 0 <= self.default_temperature <= 2:
+            raise ValueError("Default model temperature must be a finite value from zero to two.")
+        self.process: subprocess.Popen | None = None
+        self.base_url = f"http://127.0.0.1:{self.port}"
+        self.started_at: float | None = None
+        self.load_seconds: float | None = None
+        self.model_sha256: str | None = None
+        self.model_gguf: dict[str, Any] | None = None
+        self.draft_gguf: dict[str, Any] | None = None
+        self.peak_rss_bytes: int | None = None
+        self.log_path: str | None = None
+        self._log_handle = None
+        self._active: dict[str, http.client.HTTPConnection] = {}
+        self._cancelled: set[str] = set()
+        self._active_lock = threading.Lock()
+        self._last_metrics: dict[str, Any] | None = None
+        self._last_cancel_latency_seconds: float | None = None
+
+    def _resolved_paths(self) -> tuple[Path, Path]:
+        model = Path(self.model_path).expanduser().resolve() if self.model_path else Path()
+        server = Path(self.server_path).expanduser().resolve() if self.server_path else Path()
+        return model, server
+
+    def _configured_model_identity(self) -> str | None:
+        model, _ = self._resolved_paths()
+        return model.name if self.model_path and model.is_file() else None
+
+    def status(self) -> dict[str, Any]:
+        model, server = self._resolved_paths()
+        running = self.process is not None and self.process.poll() is None
+        if running:
+            try:
+                import psutil
+                rss = int(psutil.Process(self.process.pid).memory_info().rss)
+                self.peak_rss_bytes = max(self.peak_rss_bytes or 0, rss)
+            except (ImportError, OSError):
+                pass
+        with self._active_lock:
+            active_ids = list(self._active)
+        return {"available": running, "runtime": "llama.cpp server",
+                "model_path_configured": bool(self.model_path),
+                "model_file_present": bool(self.model_path and model.is_file()),
+                "model_size_bytes": model.stat().st_size if self.model_path and model.is_file() else None,
+                "model_identity": self._configured_model_identity(),
+                "model_sha256": self.model_sha256,
+                "model_gguf": self.model_gguf,
+                "server_path_configured": bool(self.server_path),
+                "server_file_present": bool(self.server_path and server.is_file()),
+                "endpoint": self.base_url, "pid": self.process.pid if running else None,
+                "context_size": self.context_size, "threads": self.threads,
+                "gpu_layers": self.gpu_layers, "parallel_slots": self.parallel_slots,
+                "batch_size": self.batch_size,
+                "default_temperature": self.default_temperature,
+                "speculative_enabled": self.speculative_enabled,
+                "draft_model_configured": bool(self.draft_model_path),
+                "draft_gguf": self.draft_gguf,
+                "load_seconds": self.load_seconds, "peak_rss_bytes": self.peak_rss_bytes,
+                "active_generation_ids": active_ids,
+                "last_generation_metrics": self._last_metrics,
+                "last_cancel_latency_seconds": self._last_cancel_latency_seconds,
+                "server_log_path": self.log_path}
+
+    def get_model_info(self) -> dict[str, Any]:
+        return {**self.status(), "server_version": self._server_version()}
+
+    def _server_version(self) -> str | None:
+        server = Path(self.server_path).expanduser() if self.server_path else None
+        if not server or not server.is_file():
+            return None
+        try:
+            result = subprocess.run([str(server), "--version"], capture_output=True, text=True,
+                                    timeout=5, shell=False, check=False)
+            lines = (result.stdout or result.stderr).splitlines()
+            return lines[0] if result.returncode == 0 and lines else None
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
+    def _server_help(self) -> str:
+        server = Path(self.server_path).expanduser() if self.server_path else None
+        if not server or not server.is_file():
+            return ""
+        try:
+            result = subprocess.run([str(server), "--help"], capture_output=True, text=True,
+                                    timeout=5, shell=False, check=False)
+            return (result.stdout or "") + "\n" + (result.stderr or "")
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+
+    def _hash_model(self, model: Path) -> str:
+        digest = hashlib.sha256()
+        with model.open("rb") as stream:
+            for block in iter(lambda: stream.read(8 * 1024 * 1024), b""):
+                digest.update(block)
+        return digest.hexdigest()
+
+    def load_model(self) -> dict[str, Any]:
+        if self.process and self.process.poll() is None:
+            return self.status()
+        model, server = self._resolved_paths()
+        if not self.model_path or not model.is_file():
+            raise ModelUnavailable("Configure VERISPEC_MODEL_PATH to an existing local GGUF file.")
+        if not self.server_path or not server.is_file():
+            raise ModelUnavailable("Configure VERISPEC_LLAMA_SERVER to a local llama-server executable.")
+
+        gguf = inspect_gguf_file(model)
+        if not gguf.get("compatible"):
+            raise ModelUnavailable(f"GGUF validation failed: {gguf.get('reason')}")
+        trained_ctx = gguf.get("trained_context_length")
+        if isinstance(trained_ctx, int) and self.context_size > trained_ctx:
+            raise ModelUnavailable(
+                f"Configured context {self.context_size} exceeds model trained context length {trained_ctx}."
+            )
+        self.model_gguf = gguf
+
+        expected_hash = os.getenv("VERISPEC_MODEL_SHA256", "").strip().lower()
+        self.model_sha256 = self._hash_model(model)
+        if expected_hash and self.model_sha256 != expected_hash:
+            raise ModelUnavailable("The configured GGUF SHA-256 does not match the pinned model checksum.")
+
+        draft_path: Path | None = None
+        extra_draft_args: list[str] = []
+        if self.speculative_enabled:
+            if not self.draft_model_path:
+                raise ModelUnavailable("Speculative decoding is enabled but VERISPEC_DRAFT_MODEL_PATH is empty.")
+            draft_path = Path(self.draft_model_path).expanduser().resolve()
+            if not draft_path.is_file():
+                raise ModelUnavailable(f"Configured draft model file does not exist: {draft_path}")
+            draft_gguf = inspect_gguf_file(draft_path)
+            if not draft_gguf.get("compatible"):
+                raise ModelUnavailable(f"Draft GGUF validation failed: {draft_gguf.get('reason')}")
+            if (draft_gguf.get("tokenizer_model") != gguf.get("tokenizer_model") or
+                    draft_gguf.get("tokenizer_pre") != gguf.get("tokenizer_pre")):
+                raise ModelUnavailable("Draft model tokenizer is incompatible with the target GGUF model.")
+            self.draft_gguf = draft_gguf
+            help_text = self._server_help()
+            if "--spec-draft-n-max" in help_text:
+                extra_draft_args = [
+                    "--spec-draft-model", str(draft_path),
+                    "--spec-draft-n-max", str(self.draft_max),
+                    "--spec-draft-n-min", str(self.draft_min),
+                    "--spec-draft-p-min", str(self.draft_p_min),
+                    "--spec-draft-ngl", str(self.gpu_layers),
+                ]
+            else:
+                extra_draft_args = [
+                    "--model-draft", str(draft_path),
+                    "--draft-max", str(self.draft_max),
+                    "--draft-min", str(self.draft_min),
+                    "--draft-p-min", str(self.draft_p_min),
+                    "--gpu-layers-draft", str(self.gpu_layers),
+                ]
+        else:
+            self.draft_gguf = None
+
+        try:
+            import psutil
+            available = int(psutil.virtual_memory().available)
+            total_model_bytes = model.stat().st_size + (draft_path.stat().st_size if draft_path else 0)
+            required = int(total_model_bytes * (0.4 if self.gpu_layers else 1.15) + 1_500_000_000)
+            if available < required:
+                raise ModelUnavailable(
+                    f"Insufficient available system memory: {available} bytes available; approximately {required} bytes required."
+                )
+        except ImportError:
+            pass
+
+        args = [str(server), "--model", str(model), "--host", "127.0.0.1", "--port", str(self.port),
+                "--ctx-size", str(self.context_size), "--threads", str(self.threads),
+                "--n-gpu-layers", str(self.gpu_layers), "--parallel", str(self.parallel_slots),
+                "--batch-size", str(self.batch_size), "--no-webui", *extra_draft_args]
+        log_dir = Path(os.getenv("VERISPEC_LOG_DIR", "./artifacts/logs")).resolve()
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_path = log_dir / "llama-server.log"
+        self._log_handle = log_path.open("ab", buffering=0)
+        self.log_path = str(log_path)
+        started = time.perf_counter()
+        try:
+            creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+            self.process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=self._log_handle,
+                                             stderr=subprocess.STDOUT, shell=False,
+                                             creationflags=creation_flags)
+        except OSError as exc:
+            self._close_log()
+            self.process = None
+            raise ModelUnavailable(f"Local llama-server could not start ({type(exc).__name__}).") from exc
+        deadline = time.monotonic() + int(os.getenv("VERISPEC_MODEL_START_TIMEOUT_SECONDS", "180"))
+        while time.monotonic() < deadline:
+            if self.process.poll() is not None:
+                self.process = None
+                self._close_log()
+                raise ModelUnavailable("llama-server exited during startup; inspect the local llama-server log.")
+            try:
+                connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)
+                connection.request("GET", "/health")
+                response = connection.getresponse()
+                response.read(64_000)
+                connection.close()
+                if response.status == 200:
+                    self.started_at = time.monotonic()
+                    self.load_seconds = time.perf_counter() - started
+                    return self.status()
+            except (OSError, http.client.HTTPException):
+                pass
+            time.sleep(0.25)
+        self.unload_model()
+        raise ModelUnavailable("llama-server did not become healthy within the configured startup limit.")
+
+    def load(self) -> dict[str, Any]:
+        return self.load_model()
+
+    def unload_model(self) -> None:
+        if self.process and self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait(timeout=5)
+        self.process = None
+        self._close_log()
+
+    def unload(self) -> None:
+        self.unload_model()
+
+    def _close_log(self) -> None:
+        if self._log_handle:
+            try:
+                self._log_handle.close()
+            finally:
+                self._log_handle = None
+
+    def get_health(self) -> dict[str, Any]:
+        status = self.status()
+        if not status["available"]:
+            return {"healthy": False, "reason": "llama-server process is not running."}
+        try:
+            connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)
+            connection.request("GET", "/health")
+            response = connection.getresponse()
+            body = response.read(64_000).decode("utf-8", errors="replace")
+            connection.close()
+            return {"healthy": response.status == 200, "status_code": response.status, "body": body[:4000]}
+        except (OSError, http.client.HTTPException) as exc:
+            return {"healthy": False, "reason": type(exc).__name__}
+
+    def count_tokens_exact(self, prompt: str) -> int | None:
+        """Query the local llama-server /tokenize endpoint when loaded."""
+        if not (self.process and self.process.poll() is None):
+            return None
+        try:
+            connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            body = json.dumps({"content": prompt}).encode("utf-8")
+            connection.request("POST", "/tokenize", body=body, headers={"Content-Type": "application/json"})
+            response = connection.getresponse()
+            raw = response.read(2_000_000)
+            connection.close()
+            if response.status == 200:
+                parsed = json.loads(raw)
+                tokens = parsed.get("tokens")
+                if isinstance(tokens, list):
+                    return len(tokens)
+        except (OSError, http.client.HTTPException, json.JSONDecodeError):
+            return None
+        return None
+
+    def estimate_context_usage(self, prompt: str) -> dict[str, Any]:
+        exact = self.count_tokens_exact(prompt)
+        if exact is not None:
+            estimated_tokens = exact
+            method = "llama-server /tokenize endpoint (exact tokenizer count)"
+        else:
+            estimated_tokens = max(1, (len(prompt.encode("utf-8")) + 3) // 4)
+            method = "UTF-8 bytes divided by four; approximate, not tokenizer-measured"
+        return {"estimated_prompt_tokens": estimated_tokens, "context_size": self.context_size,
+                "estimated_total_tokens": estimated_tokens,
+                "available_generation_tokens": max(0, self.context_size - estimated_tokens - 64),
+                "fits_configured_context": estimated_tokens + 64 < self.context_size,
+                "method": method}
+
+    def measure_performance(self) -> dict[str, Any] | None:
+        return dict(self._last_metrics) if self._last_metrics else None
+
+    def cancel_generation(self, request_id: str) -> dict[str, Any]:
+        started = time.perf_counter()
+        with self._active_lock:
+            connection = self._active.get(request_id)
+        if connection is None:
+            return {"cancelled": False, "reason": "No active local generation has that request id."}
+        with self._active_lock:
+            self._cancelled.add(request_id)
+        try:
+            if connection.sock:
+                connection.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        connection.close()
+        self._last_cancel_latency_seconds = time.perf_counter() - started
+        return {"cancelled": True, "request_id": request_id,
+                "cancel_latency_seconds": self._last_cancel_latency_seconds}
+
+    def generate(self, prompt: str, *, max_tokens: int = 2048, temperature: float | None = None,
+                 timeout_seconds: int = 180, json_mode: bool = False,
+                 request_id: str | None = None,
+                 on_chunk: Callable[[str], None] | None = None,
+                 stream: bool = False, seed: int | None = None) -> dict[str, Any]:
+        effective_temp = self.default_temperature if temperature is None else temperature
+        if not (self.process and self.process.poll() is None):
+            raise ModelUnavailable("The configured local model is not loaded.")
+        if len(prompt.encode("utf-8")) > 2_000_000 or not 1 <= max_tokens <= 16_384:
+            raise ModelUnavailable("Prompt or generation token limit exceeds configured bounds.")
+        context = self.estimate_context_usage(prompt)
+        if not context["fits_configured_context"]:
+            raise ModelUnavailable("Prompt exceeds the configured context window.")
+        max_tokens = min(max_tokens, int(context["available_generation_tokens"]))
+        if max_tokens < 1:
+            raise ModelUnavailable("No generation tokens remain within the configured context window.")
+        if not math.isfinite(effective_temp) or not 0 <= effective_temp <= 2:
+            raise ModelUnavailable("Temperature must be a finite value from zero to two.")
+        context["effective_max_tokens"] = max_tokens
+        if stream or on_chunk:
+            return self.generate_stream(prompt, max_tokens=max_tokens, temperature=effective_temp,
+                timeout_seconds=timeout_seconds, json_mode=json_mode, request_id=request_id,
+                on_chunk=on_chunk, seed=seed)
+        identifier = request_id or str(uuid4())
+        payload: dict[str, Any] = {
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": effective_temp,
+            "max_tokens": max_tokens,
+            "stream": False,
+        }
+        if seed is not None:
+            payload["seed"] = int(seed)
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        return self._request_json(payload, timeout_seconds, identifier, context, effective_temp)
+
+    def _request_json(self, payload: dict[str, Any], timeout_seconds: int,
+                      request_id: str, context: dict[str, Any], temperature: float) -> dict[str, Any]:
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout_seconds)
+        body = json.dumps(payload).encode("utf-8")
+        with self._active_lock:
+            self._active[request_id] = connection
+        started = time.perf_counter()
+        try:
+            connection.request("POST", "/v1/chat/completions", body=body,
+                               headers={"Content-Type": "application/json"})
+            response = connection.getresponse()
+            data = response.read(8_000_001)
+            if len(data) > 8_000_000:
+                raise ModelUnavailable("llama.cpp response exceeded the 8 MB limit.")
+            if response.status >= 400:
+                raise ModelUnavailable(f"llama.cpp returned HTTP {response.status}; inspect local runtime diagnostics.")
+            result = json.loads(data)
+        except (OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
+            if isinstance(exc, OSError) and connection.sock is None:
+                raise GenerationCancelled("Local generation was interrupted.") from exc
+            raise ModelUnavailable(f"Local llama.cpp request failed ({type(exc).__name__}).") from exc
+        finally:
+            connection.close()
+            with self._active_lock:
+                self._active.pop(request_id, None)
+        elapsed = time.perf_counter() - started
+        choices = result.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0].get("message", {}).get("content"), str):
+            raise ModelUnavailable("llama.cpp returned a malformed chat-completions response.")
+        usage = result.get("usage", {})
+        completion_tokens = usage.get("completion_tokens")
+        metrics = {"elapsed_seconds": elapsed, "time_to_first_token_seconds": None,
+                   "prompt_tokens": usage.get("prompt_tokens"), "generated_tokens": completion_tokens,
+                   "tokens_per_second": completion_tokens / elapsed if completion_tokens and elapsed else None,
+                   "generated_characters": len(choices[0]["message"]["content"]),
+                   "temperature": temperature,
+                   "speculative_decoding": self.speculative_enabled,
+                   "model": result.get("model") or self._configured_model_identity(),
+                   "model_identity": self._configured_model_identity(), "model_sha256": self.model_sha256,
+                   "context_estimate": context,
+                   "request_id": request_id, "streaming": False}
+        self._last_metrics = metrics
+        return {"text": choices[0]["message"]["content"], **metrics}
+
+    def generate_stream(self, prompt: str, *, max_tokens: int = 2048, temperature: float | None = None,
+                        timeout_seconds: int = 180, json_mode: bool = False,
+                        request_id: str | None = None,
+                        on_chunk: Callable[[str], None] | None = None,
+                        seed: int | None = None) -> dict[str, Any]:
+        effective_temp = self.default_temperature if temperature is None else temperature
+        if not (self.process and self.process.poll() is None):
+            raise ModelUnavailable("The configured local model is not loaded.")
+        if len(prompt.encode("utf-8")) > 2_000_000 or not 1 <= max_tokens <= 16_384:
+            raise ModelUnavailable("Prompt or generation token limit exceeds configured bounds.")
+        if not 1 <= timeout_seconds <= 3600:
+            raise ModelUnavailable("Generation timeout exceeds configured bounds.")
+        identifier = request_id or str(uuid4())
+        context = self.estimate_context_usage(prompt)
+        if not context["fits_configured_context"]:
+            raise ModelUnavailable("Prompt exceeds the configured context window.")
+        max_tokens = min(max_tokens, int(context["available_generation_tokens"]))
+        if max_tokens < 1:
+            raise ModelUnavailable("No generation tokens remain within the configured context window.")
+        if not math.isfinite(effective_temp) or not 0 <= effective_temp <= 2:
+            raise ModelUnavailable("Temperature must be a finite value from zero to two.")
+        context["effective_max_tokens"] = max_tokens
+        payload: dict[str, Any] = {"messages": [{"role": "user", "content": prompt}],
+            "temperature": effective_temp, "max_tokens": max_tokens, "stream": True,
+            "stream_options": {"include_usage": True}}
+        if seed is not None:
+            payload["seed"] = int(seed)
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout_seconds)
+        body = json.dumps(payload).encode("utf-8")
+        with self._active_lock:
+            if identifier in self._active:
+                connection.close()
+                raise ModelUnavailable("Duplicate active local generation request id.")
+            self._active[identifier] = connection
+        started = time.perf_counter()
+        first_token_at: float | None = None
+        chunks: list[str] = []
+        generated_characters = 0
+        usage: dict[str, Any] = {}
+        try:
+            connection.request("POST", "/v1/chat/completions", body=body,
+                               headers={"Content-Type": "application/json"})
+            response = connection.getresponse()
+            if response.status >= 400:
+                error_body = response.read(4000).decode("utf-8", errors="replace")
+                raise ModelUnavailable(f"llama.cpp returned HTTP {response.status}: {error_body[:1000]}")
+            while True:
+                line = response.readline()
+                if not line:
+                    break
+                if not line.startswith(b"data:"):
+                    continue
+                text = line[5:].strip()
+                if text == b"[DONE]":
+                    break
+                try:
+                    event = json.loads(text)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(event.get("usage"), dict):
+                    usage = event["usage"]
+                choices = event.get("choices") or []
+                delta = choices[0].get("delta", {}) if choices else {}
+                fragment = delta.get("content") if isinstance(delta, dict) else None
+                if isinstance(fragment, str) and fragment:
+                    if first_token_at is None:
+                        first_token_at = time.perf_counter()
+                    generated_characters += len(fragment)
+                    if generated_characters > 1_000_000:
+                        raise ModelUnavailable("Streaming response exceeded the 1 MB generation limit.")
+                    chunks.append(fragment)
+                    if on_chunk:
+                        on_chunk(fragment)
+        except (OSError, http.client.HTTPException) as exc:
+            with self._active_lock:
+                cancelled = (identifier in self._cancelled or identifier not in self._active
+                             or not (self.process and self.process.poll() is None))
+            if cancelled:
+                raise GenerationCancelled("Local generation was interrupted.") from exc
+            raise ModelUnavailable(f"Streaming llama.cpp request failed ({type(exc).__name__}).") from exc
+        finally:
+            connection.close()
+            with self._active_lock:
+                self._active.pop(identifier, None)
+                cancelled = identifier in self._cancelled
+                self._cancelled.discard(identifier)
+        if cancelled:
+            raise GenerationCancelled("Local generation was interrupted.")
+        elapsed = time.perf_counter() - started
+        first_token_seconds = first_token_at - started if first_token_at else None
+        text = "".join(chunks)
+        generated_tokens = usage.get("completion_tokens")
+        metrics = {"elapsed_seconds": elapsed, "time_to_first_token_seconds": first_token_seconds,
+                   "prompt_tokens": usage.get("prompt_tokens"), "generated_tokens": generated_tokens,
+                   "tokens_per_second": generated_tokens / elapsed if generated_tokens and elapsed else None,
+                   "generated_characters": len(text),
+                   "temperature": effective_temp,
+                   "speculative_decoding": self.speculative_enabled,
+                   "model": usage.get("model") or self._configured_model_identity(),
+                   "model_identity": self._configured_model_identity(), "model_sha256": self.model_sha256,
+                   "context_estimate": context, "request_id": identifier, "streaming": True}
+        self._last_metrics = metrics
+        return {"text": text, **metrics}

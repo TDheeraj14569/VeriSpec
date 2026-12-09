@@ -1,0 +1,12 @@
+sandbox:
+  require_linux: true
+  require_bubblewrap: true
+  require_systemd_scope: true
+  disallow_root: true
+  network_isolated: true
+  memory_limit_bytes: 2000000000
+  sanitizer_address_space_bytes: 70368744177664
+  compiler_file_size_limit_bytes: 67108864
+  runtime_file_size_limit_bytes: 2000000
+  tasks_max: 64
+  nofile_limit: 64

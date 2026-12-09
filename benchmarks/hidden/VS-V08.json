@@ -1,0 +1,97 @@
+{
+  "task_id": "VS-V08",
+  "split": "validation",
+  "hidden_cases": [
+    {
+      "case_id": "inverted",
+      "arguments": [
+        ")("
+      ],
+      "expected": false
+    },
+    {
+      "case_id": "empty",
+      "arguments": [
+        ""
+      ],
+      "expected": true
+    },
+    {
+      "case_id": "unclosed",
+      "arguments": [
+        "(()"
+      ],
+      "expected": false
+    }
+  ],
+  "generated_argument_sets": [
+    [
+      "+a+aa+a)+a)aa"
+    ],
+    [
+      "++a+a(aa)+"
+    ],
+    [
+      "a(+aa)+a()a)++)(a+(a)()"
+    ],
+    [
+      "a()()+((+a(+a++aa(a()"
+    ],
+    [
+      "a(())a"
+    ],
+    [
+      "(a+)a(a+())(a(++((++"
+    ],
+    [
+      "()+aa))a()+++a+)+(a)))aa"
+    ],
+    [
+      ")+aa(("
+    ],
+    [
+      "++(+)))a(aa)a(("
+    ],
+    [
+      "))a(a)+aa+))"
+    ],
+    [
+      "a()+a+a"
+    ],
+    [
+      ")++a+()))+a((+aa+a+)(("
+    ],
+    [
+      ")()+(+a)+a)(())+"
+    ],
+    [
+      "+a((a(+(+))+())"
+    ],
+    [
+      "a++"
+    ],
+    [
+      ")())a(aa+))(((a)("
+    ],
+    [
+      "(()+a+a)+)"
+    ],
+    [
+      "()+(++)a+a(+)(a"
+    ],
+    [
+      ")((()+a(a(()a)a+((a)(+"
+    ],
+    [
+      "a+((+++)(a(()"
+    ]
+  ],
+  "evidence": [
+    {
+      "node_type": "CONTRACT",
+      "content": "Reject closing ')' when depth == 0; empty is valid (true).",
+      "source": "val_spec_v8",
+      "validation_state": "VALIDATED"
+    }
+  ]
+}

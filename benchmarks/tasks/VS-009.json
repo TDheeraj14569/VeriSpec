@@ -1,0 +1,48 @@
+{
+  "task_id": "VS-009",
+  "title": "Even integer predicate",
+  "category": "number_theory",
+  "split": "development",
+  "description": "Return true exactly when the signed integer is divisible by two.",
+  "specification": {
+    "title": "Even integer predicate",
+    "description": "Return true exactly when the signed integer is divisible by two.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "is_even",
+    "interface": "bool is_even(int value)",
+    "parameter_types": [
+      "int"
+    ],
+    "return_type": "bool",
+    "input_domain": "Input is any signed 32-bit integer.",
+    "output_contract": "Return true exactly when the signed integer is divisible by two.",
+    "preconditions": [
+      "Input is any signed 32-bit integer."
+    ],
+    "postconditions": [
+      "Return true exactly when the signed integer is divisible by two."
+    ],
+    "edge_cases": [
+      "negative_even",
+      "negative_odd"
+    ],
+    "origin": "imported",
+    "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"
+  },
+  "approved_constraints": [
+    "Input is any signed 32-bit integer."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "positive_even",
+      "arguments": [
+        8
+      ],
+      "expected": true
+    }
+  ],
+  "complexity_expectations": "O(1) time, O(1) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Even integer predicate\nReturn true exactly when the signed integer is divisible by two.\n\nInterface: bool is_even(int value)\nReturn type: bool\nConstraints:\n- Input is any signed 32-bit integer.\nVisible examples:\n- [8] -> True\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 0
+}

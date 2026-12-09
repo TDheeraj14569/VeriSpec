@@ -1,0 +1,48 @@
+{
+  "task_id": "VS-020",
+  "title": "Count decimal digits",
+  "category": "digits",
+  "split": "development",
+  "description": "Return the number of base-10 digits, excluding a possible leading sign; zero has one digit.",
+  "specification": {
+    "title": "Count decimal digits",
+    "description": "Return the number of base-10 digits, excluding a possible leading sign; zero has one digit.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "count_digits",
+    "interface": "int count_digits(int value)",
+    "parameter_types": [
+      "int"
+    ],
+    "return_type": "int",
+    "input_domain": "Input is in [-1000000000,1000000000].",
+    "output_contract": "Return the number of base-10 digits, excluding a possible leading sign; zero has one digit.",
+    "preconditions": [
+      "Input is in [-1000000000,1000000000]."
+    ],
+    "postconditions": [
+      "Return the number of base-10 digits, excluding a possible leading sign; zero has one digit."
+    ],
+    "edge_cases": [
+      "zero",
+      "negative"
+    ],
+    "origin": "imported",
+    "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"
+  },
+  "approved_constraints": [
+    "Input is in [-1000000000,1000000000]."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "ordinary",
+      "arguments": [
+        42
+      ],
+      "expected": 2
+    }
+  ],
+  "complexity_expectations": "O(d) time for d digits, O(1) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Count decimal digits\nReturn the number of base-10 digits, excluding a possible leading sign; zero has one digit.\n\nInterface: int count_digits(int value)\nReturn type: int\nConstraints:\n- Input is in [-1000000000,1000000000].\nVisible examples:\n- [42] -> 2\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 0
+}

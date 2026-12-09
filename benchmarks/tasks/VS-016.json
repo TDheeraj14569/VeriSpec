@@ -1,0 +1,50 @@
+{
+  "task_id": "VS-016",
+  "title": "Mathematical floor division",
+  "category": "arithmetic",
+  "split": "development",
+  "description": "Return floor(dividend/divisor), rounding toward negative infinity.",
+  "specification": {
+    "title": "Mathematical floor division",
+    "description": "Return floor(dividend/divisor), rounding toward negative infinity.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "floor_division",
+    "interface": "int floor_division(int dividend, int divisor)",
+    "parameter_types": [
+      "int",
+      "int"
+    ],
+    "return_type": "int",
+    "input_domain": "Divisor is nonzero; both inputs are in [-100000,100000].",
+    "output_contract": "Return floor(dividend/divisor), rounding toward negative infinity.",
+    "preconditions": [
+      "Divisor is nonzero; both inputs are in [-100000,100000]."
+    ],
+    "postconditions": [
+      "Return floor(dividend/divisor), rounding toward negative infinity."
+    ],
+    "edge_cases": [
+      "negative_remainder",
+      "negative_divisor"
+    ],
+    "origin": "imported",
+    "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"
+  },
+  "approved_constraints": [
+    "Divisor is nonzero; both inputs are in [-100000,100000]."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "exact",
+      "arguments": [
+        8,
+        2
+      ],
+      "expected": 4
+    }
+  ],
+  "complexity_expectations": "O(1) time, O(1) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Mathematical floor division\nReturn floor(dividend/divisor), rounding toward negative infinity.\n\nInterface: int floor_division(int dividend, int divisor)\nReturn type: int\nConstraints:\n- Divisor is nonzero; both inputs are in [-100000,100000].\nVisible examples:\n- [8, 2] -> 4\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 0
+}

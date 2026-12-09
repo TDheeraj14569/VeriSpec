@@ -1,0 +1,130 @@
+import { AlertTriangle, CheckCircle2, FileCheck2, HelpCircle, XCircle } from 'lucide-react';
+import type { ProofReceiptData } from '../types';
+
+interface ProofReceiptPanelProps {
+  receipt: ProofReceiptData | null;
+  recentReceipts: Array<{ id: string; status: string; created_at: string }>;
+  onSelectReceipt: (id: string) => void;
+}
+
+function badgeClass(status?: string | null): string {
+  const s = (status || '').toUpperCase();
+  if (s === 'PASSED' || s === 'PASS' || s === 'VERIFIED' || s === 'VERIFIED_FOR_SPECIFIED_PROPERTY') return 'ok';
+  if (s === 'FAILED' || s === 'BLOCKED' || s === 'RUN_FAILED' || s === 'COMPILE_FAILED') return 'bad';
+  if (s === 'INCONCLUSIVE' || s === 'COMPILE_ONLY' || s === 'TIMEOUT' || s === 'PARTIALLY_VERIFIED') return 'warn';
+  return 'accent';
+}
+
+export function ProofReceiptPanel({ receipt, recentReceipts, onSelectReceipt }: ProofReceiptPanelProps) {
+  if (!receipt) {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div className="card">
+          <div className="card-head">
+            <span><FileCheck2 size={12} style={{ marginRight: 5 }} />ProofReceipt</span>
+            <span className="pill">NOT_RUN</span>
+          </div>
+          <div className="card-body" style={{ color: 'var(--text-secondary)', fontSize: 11 }}>
+            Run a verification pipeline, sandbox compile, or repair job to produce a cryptographically hashed ProofReceipt.
+          </div>
+        </div>
+
+        {recentReceipts.length > 0 && (
+          <div className="card">
+            <div className="card-head"><span>Recent Persisted Receipts</span></div>
+            <div className="card-body">
+              {recentReceipts.slice(0, 8).map((r) => (
+                <div key={r.id} className="kv-line" style={{ alignItems: 'center' }}>
+                  <button type="button" className="btn btn-sm" onClick={() => onSelectReceipt(r.id)}>
+                    {r.id.slice(0, 8)}
+                  </button>
+                  <span className={`pill ${badgeClass(r.status)}`}>{r.status}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const cls = badgeClass(receipt.status);
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div className="card">
+        <div className="card-head">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            {cls === 'ok' ? <CheckCircle2 size={13} color="var(--ok)" /> :
+             cls === 'bad' ? <XCircle size={13} color="var(--bad)" /> :
+             cls === 'warn' ? <AlertTriangle size={13} color="var(--warn)" /> :
+             <HelpCircle size={13} color="var(--accent)" />}
+            ProofReceipt · {receipt.receipt_id.slice(0, 8)}
+          </span>
+          <span className={`pill ${cls}`}>{receipt.status}</span>
+        </div>
+        <div className="card-body">
+          <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{receipt.scope}</div>
+          {receipt.reason && (
+            <div style={{ fontSize: 11, color: 'var(--warn)' }}>{receipt.reason}</div>
+          )}
+          <div className="kv-line">
+            <span className="kv-key">Compilation</span>
+            <span className={`pill ${badgeClass(receipt.compilation_status)}`}>
+              {receipt.compilation_status || 'NOT_RUN'}
+            </span>
+          </div>
+          <div className="kv-line">
+            <span className="kv-key">Model</span>
+            <span className="kv-val mono">{receipt.model_identity || 'unavailable'}</span>
+          </div>
+          <div className="kv-line">
+            <span className="kv-key">Spec SHA-256</span>
+            <span className="kv-val mono">{receipt.specification_hash ? receipt.specification_hash.slice(0, 16) : 'none'}</span>
+          </div>
+          <div className="kv-line">
+            <span className="kv-key">Initial / Final Code</span>
+            <span className="kv-val mono">
+              {receipt.initial_code_hash ? receipt.initial_code_hash.slice(0, 10) : '-'} / {receipt.final_code_hash ? receipt.final_code_hash.slice(0, 10) : '-'}
+            </span>
+          </div>
+          <div className="kv-line">
+            <span className="kv-key">Exec Time / Peak RSS</span>
+            <span className="kv-val mono">
+              {typeof receipt.execution_time === 'number' ? `${receipt.execution_time.toFixed(2)}s` : '-'}
+              {receipt.peak_memory_bytes ? ` · ${(receipt.peak_memory_bytes / 1048576).toFixed(1)} MiB` : ''}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-head"><span>Checks Executed vs Skipped</span></div>
+        <div className="card-body">
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+            {(receipt.executed_checks || []).map((c) => (
+              <span key={c} className="pill ok">{c}</span>
+            ))}
+            {(receipt.executed_checks || []).length === 0 && <span className="pill">none</span>}
+          </div>
+          {(receipt.skipped_checks || []).length > 0 && (
+            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>
+              Skipped: {receipt.skipped_checks?.join(', ')}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {receipt.test_provenance && (
+        <div className="card">
+          <div className="card-head"><span>Oracle Provenance &amp; Known Limitations</span></div>
+          <div className="card-body" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+            <div>{receipt.test_provenance}</div>
+            {(receipt.known_limitations || []).map((lim, i) => (
+              <div key={i} style={{ color: 'var(--text-muted)' }}>• {lim}</div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

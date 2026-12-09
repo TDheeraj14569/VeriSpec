@@ -1,0 +1,18 @@
+model:
+  runtime: "llama.cpp"
+  host: "127.0.0.1"
+  port: 8081
+  context_size: 8192
+  threads: 6
+  gpu_layers: 0
+  parallel_slots: 1
+  batch_size: 256
+  temperature: 0.1
+  max_tokens: 4096
+  start_timeout_seconds: 180
+  speculative_decoding:
+    enabled: false
+    draft_model_path: ""
+    draft_max: 8
+    draft_min: 1
+    draft_p_min: 0.75

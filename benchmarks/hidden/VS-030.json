@@ -1,0 +1,102 @@
+{
+  "task_id": "VS-030",
+  "split": "held_out",
+  "hidden_cases": [
+    {
+      "case_id": "uppercase",
+      "arguments": [
+        "AEIOU"
+      ],
+      "expected": 5
+    },
+    {
+      "case_id": "mixed",
+      "arguments": [
+        "A-bE"
+      ],
+      "expected": 2
+    },
+    {
+      "case_id": "none",
+      "arguments": [
+        "xyz"
+      ],
+      "expected": 0
+    }
+  ],
+  "generated_argument_sets": [
+    [
+      "B1"
+    ],
+    [
+      "DBc!!DeCA! 1BAe2 "
+    ],
+    [
+      "1e2b101B!B"
+    ],
+    [
+      "2!"
+    ],
+    [
+      "Dc1"
+    ],
+    [
+      " DDe !abeE0dB3Db2"
+    ],
+    [
+      "e3 De"
+    ],
+    [
+      "0DeDEad2c0c2BEAceEd"
+    ],
+    [
+      "A2bd!ED0ED"
+    ],
+    [
+      "DEBc20eeDcBCB"
+    ],
+    [
+      "30DA "
+    ],
+    [
+      "C23a 031!!cDe 3Ed3b"
+    ],
+    [
+      "aA10e3"
+    ],
+    [
+      "CBcE30 1"
+    ],
+    [
+      "EaB3A"
+    ],
+    [
+      "E0AcAeCCbBbd"
+    ],
+    [
+      "2Ab"
+    ],
+    [
+      "C e"
+    ],
+    [
+      "13BE0CBabA1332A1"
+    ],
+    [
+      " dc3ce"
+    ],
+    [
+      "bCae0A!Bbbe01"
+    ],
+    [
+      " AbCD1bb2ac"
+    ],
+    [
+      "Cd2!E"
+    ],
+    [
+      "2B2"
+    ]
+  ],
+  "evidence": []
+}

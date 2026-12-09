@@ -1,0 +1,56 @@
+{
+  "task_id": "VS-V10",
+  "title": "Maximum mode frequency",
+  "category": "frequency_counting",
+  "split": "validation",
+  "description": "Return the highest occurrence count of any single integer in arr. Empty arr returns 0.",
+  "specification": {
+    "title": "Maximum mode frequency",
+    "description": "Return the highest occurrence count of any single integer in arr. Empty arr returns 0.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "max_frequency",
+    "interface": "int max_frequency(const std::vector<int>& arr)",
+    "parameter_types": [
+      "const std::vector<int>&"
+    ],
+    "return_type": "int",
+    "input_domain": "arr length in [0, 30], elements in [-100, 100]",
+    "output_contract": "Return 0 if arr is empty, else max frequency >= 1.",
+    "preconditions": [
+      "Handle arbitrary ordering and negative numbers."
+    ],
+    "postconditions": [
+      "0 <= result <= arr.size()"
+    ],
+    "edge_cases": [
+      "empty -> 0",
+      "ties -> still returns max count",
+      "all unique -> 1"
+    ],
+    "origin": "user",
+    "validation_state": "VALIDATED"
+  },
+  "approved_constraints": [
+    "Return 0 for empty input."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "mode",
+      "arguments": [
+        [
+          4,
+          -1,
+          4,
+          2,
+          4,
+          -1
+        ]
+      ],
+      "expected": 3
+    }
+  ],
+  "complexity_expectations": "O(n) average time, O(n) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Maximum mode frequency\nReturn the highest occurrence count of any single integer in arr. Empty arr returns 0.\n\nInterface: int max_frequency(const std::vector<int>& arr)\nReturn type: int\nConstraints:\n- Return 0 for empty input.\nVisible examples:\n- [[4, -1, 4, 2, 4, -1]] -> 3\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 1
+}

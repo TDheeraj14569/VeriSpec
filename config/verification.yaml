@@ -1,0 +1,10 @@
+verification:
+  cpp_standard: "C++17"
+  default_time_budget_seconds: 600
+  max_repair_attempts: 3
+  ast_lock_timeout_seconds: 10
+  repograph_max_files: 2000
+  proofcraft_timeout_ms: 1000
+  fuzz_default_duration_seconds: 30
+  mutation_default_limit: 25
+  minimization_default_budget: 80

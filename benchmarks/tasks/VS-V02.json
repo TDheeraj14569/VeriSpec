@@ -1,0 +1,56 @@
+{
+  "task_id": "VS-V02",
+  "title": "Bounds-checked array prefix sum",
+  "category": "bounds_safety",
+  "split": "validation",
+  "description": "Sum the first clamp(k, 0, arr.size()) elements of arr using 64-bit accumulation.",
+  "specification": {
+    "title": "Bounds-checked array prefix sum",
+    "description": "Sum the first clamp(k, 0, arr.size()) elements of arr using 64-bit accumulation.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "prefix_sum_k",
+    "interface": "long long prefix_sum_k(const std::vector<int>& arr, int k)",
+    "parameter_types": [
+      "const std::vector<int>&",
+      "int"
+    ],
+    "return_type": "long long",
+    "input_domain": "arr length in [0, 20], elements in [-100000, 100000], k in [-5, 30]",
+    "output_contract": "If k <= 0 or arr is empty return 0; if k >= arr.size() sum all elements in 64-bit long long.",
+    "preconditions": [
+      "No out-of-bounds vector indexing on any k."
+    ],
+    "postconditions": [
+      "Returns 0 when k <= 0 or arr is empty."
+    ],
+    "edge_cases": [
+      "arr empty",
+      "k < 0",
+      "k > arr.size()"
+    ],
+    "origin": "user",
+    "validation_state": "VALIDATED"
+  },
+  "approved_constraints": [
+    "Return 0 if k <= 0.",
+    "Accumulate in long long."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "normal",
+      "arguments": [
+        [
+          3,
+          4,
+          5
+        ],
+        2
+      ],
+      "expected": 7
+    }
+  ],
+  "complexity_expectations": "O(min(n, k)) time, O(1) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Bounds-checked array prefix sum\nSum the first clamp(k, 0, arr.size()) elements of arr using 64-bit accumulation.\n\nInterface: long long prefix_sum_k(const std::vector<int>& arr, int k)\nReturn type: long long\nConstraints:\n- Return 0 if k <= 0.\n- Accumulate in long long.\nVisible examples:\n- [[3, 4, 5], 2] -> 7\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 1
+}

@@ -1,0 +1,97 @@
+{
+  "task_id": "VS-V07",
+  "split": "validation",
+  "hidden_cases": [
+    {
+      "case_id": "empty",
+      "arguments": [
+        ""
+      ],
+      "expected": 0
+    },
+    {
+      "case_id": "case_diff",
+      "arguments": [
+        "aA"
+      ],
+      "expected": 2
+    },
+    {
+      "case_id": "single",
+      "arguments": [
+        "x"
+      ],
+      "expected": 1
+    }
+  ],
+  "generated_argument_sets": [
+    [
+      "bbBbB"
+    ],
+    [
+      "0a1baba0B1ABBa1aAa0abBA111b1Aa"
+    ],
+    [
+      "0B101BBb01110AaBbAAA1BbbbbB0a"
+    ],
+    [
+      "B0aBA1"
+    ],
+    [
+      "aba0A0AB1b1abBB0BaaB00bAab00AA"
+    ],
+    [
+      "B00B0011a"
+    ],
+    [
+      "B0bBAaaABBA000b1Baa1A0b"
+    ],
+    [
+      "aA0A00AbBAa1bBabbbAab0a11B"
+    ],
+    [
+      "AAa11ABBBAA"
+    ],
+    [
+      "abaBabABBB0AAB1AbabAAB0A1A"
+    ],
+    [
+      "AaBbaA0a0bb"
+    ],
+    [
+      "bA10aBAAa"
+    ],
+    [
+      "abab1AB01BA0a"
+    ],
+    [
+      "a0ab0bAa01AbaaA"
+    ],
+    [
+      "1Bb1"
+    ],
+    [
+      "AbbB1BBbAbB0A01Ba10A"
+    ],
+    [
+      "aaaa"
+    ],
+    [
+      "0BaabaAaAAabaAbB"
+    ],
+    [
+      "b"
+    ],
+    [
+      "Ab1abA00bb1aBbA1B101b1"
+    ]
+  ],
+  "evidence": [
+    {
+      "node_type": "CONTRACT",
+      "content": "Empty string returns 0; case-sensitive contiguous run count.",
+      "source": "val_spec_v7",
+      "validation_state": "VALIDATED"
+    }
+  ]
+}

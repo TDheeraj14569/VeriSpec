@@ -1,0 +1,112 @@
+from __future__ import annotations
+
+import ast
+from typing import Any, Mapping
+
+
+class ExpressionError(ValueError):
+    pass
+
+
+_BINOPS = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*"}
+_CMPOPS = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}
+
+
+def parse_restricted_expression(expression: str, allowed_names: set[str]) -> ast.Expression:
+    if not expression or len(expression) > 1024:
+        raise ExpressionError("Expression must contain 1 to 1024 characters.")
+    try:
+        parsed = ast.parse(expression, mode="eval")
+    except SyntaxError as exc:
+        raise ExpressionError("Expression syntax is invalid.") from exc
+    nodes = list(ast.walk(parsed))
+    if len(nodes) > 128:
+        raise ExpressionError("Expression exceeds the 128-node limit.")
+    for node in nodes:
+        if isinstance(node, ast.Name) and node.id not in allowed_names:
+            raise ExpressionError(f"Unknown symbol: {node.id}")
+        if isinstance(node, ast.Constant) and not (isinstance(node.value, bool) or
+                                                    isinstance(node.value, int) and abs(node.value) <= 2**63 - 1):
+            raise ExpressionError("Only Boolean and signed 64-bit integer constants are supported.")
+        if isinstance(node, ast.BinOp) and type(node.op) not in _BINOPS:
+            raise ExpressionError("Only addition, subtraction, and multiplication are supported.")
+        if isinstance(node, ast.UnaryOp) and not isinstance(node.op, (ast.Not, ast.USub, ast.UAdd)):
+            raise ExpressionError("Only Boolean not and unary plus/minus are supported.")
+        if isinstance(node, ast.Compare) and any(type(op) not in _CMPOPS for op in node.ops):
+            raise ExpressionError("Only equality and ordered comparisons are supported.")
+        if isinstance(node, ast.BoolOp) and not isinstance(node.op, (ast.And, ast.Or)):
+            raise ExpressionError("Unsupported Boolean operator.")
+        if isinstance(node, (ast.Call, ast.Attribute, ast.Subscript, ast.Lambda, ast.IfExp, ast.NamedExpr)):
+            raise ExpressionError(f"Unsupported expression construct: {type(node).__name__}.")
+        if not isinstance(node, (ast.Expression, ast.Load, ast.Name, ast.Constant, ast.BinOp,
+                                 ast.Add, ast.Sub, ast.Mult, ast.UnaryOp, ast.Not, ast.USub, ast.UAdd,
+                                 ast.Compare, ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE,
+                                 ast.BoolOp, ast.And, ast.Or, ast.operator, ast.unaryop,
+                                 ast.cmpop, ast.boolop)):
+            raise ExpressionError(f"Unsupported expression construct: {type(node).__name__}.")
+    return parsed
+
+
+def _cpp(node: ast.AST) -> str:
+    if isinstance(node, ast.Expression):
+        return _cpp(node.body)
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Constant):
+        return "true" if node.value is True else "false" if node.value is False else str(node.value)
+    if isinstance(node, ast.BinOp):
+        return f"({_cpp(node.left)} {_BINOPS[type(node.op)]} {_cpp(node.right)})"
+    if isinstance(node, ast.UnaryOp):
+        op = "!" if isinstance(node.op, ast.Not) else "-" if isinstance(node.op, ast.USub) else "+"
+        return f"({op}{_cpp(node.operand)})"
+    if isinstance(node, ast.Compare):
+        terms = []
+        left = node.left
+        for op, right in zip(node.ops, node.comparators):
+            terms.append(f"({_cpp(left)} {_CMPOPS[type(op)]} {_cpp(right)})")
+            left = right
+        return "(" + " && ".join(terms) + ")"
+    if isinstance(node, ast.BoolOp):
+        op = " && " if isinstance(node.op, ast.And) else " || "
+        return "(" + op.join(_cpp(value) for value in node.values) + ")"
+    raise ExpressionError(f"Unsupported expression node: {type(node).__name__}.")
+
+
+def to_cpp_expression(expression: str, allowed_names: set[str]) -> str:
+    return _cpp(parse_restricted_expression(expression, allowed_names))
+
+
+def to_z3_expression(expression: str, variables: Mapping[str, Any]) -> Any:
+    parsed = parse_restricted_expression(expression, set(variables))
+    import z3
+
+    def build(node: ast.AST) -> Any:
+        if isinstance(node, ast.Expression):
+            return build(node.body)
+        if isinstance(node, ast.Name):
+            return variables[node.id]
+        if isinstance(node, ast.Constant):
+            return z3.BoolVal(node.value) if isinstance(node.value, bool) else z3.IntVal(node.value)
+        if isinstance(node, ast.BinOp):
+            left, right = build(node.left), build(node.right)
+            return left + right if isinstance(node.op, ast.Add) else left - right if isinstance(node.op, ast.Sub) else left * right
+        if isinstance(node, ast.UnaryOp):
+            value = build(node.operand)
+            return z3.Not(value) if isinstance(node.op, ast.Not) else -value if isinstance(node.op, ast.USub) else value
+        if isinstance(node, ast.Compare):
+            pairs = []
+            left = node.left
+            for op, right in zip(node.ops, node.comparators):
+                lhs, rhs = build(left), build(right)
+                pair = (lhs == rhs if isinstance(op, ast.Eq) else lhs != rhs if isinstance(op, ast.NotEq) else
+                        lhs < rhs if isinstance(op, ast.Lt) else lhs <= rhs if isinstance(op, ast.LtE) else
+                        lhs > rhs if isinstance(op, ast.Gt) else lhs >= rhs)
+                pairs.append(pair)
+                left = right
+            return z3.And(*pairs)
+        if isinstance(node, ast.BoolOp):
+            parts = [build(value) for value in node.values]
+            return z3.And(*parts) if isinstance(node.op, ast.And) else z3.Or(*parts)
+        raise ExpressionError(f"Unsupported expression node: {type(node).__name__}.")
+
+    return build(parsed)

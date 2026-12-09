@@ -1,0 +1,377 @@
+from __future__ import annotations
+
+import os
+import platform
+import shutil
+import hashlib
+import json
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+from pathlib import Path
+from uuid import uuid4
+
+import psutil
+
+from fastapi.testclient import TestClient
+
+from verispec.api import create_app
+from verispec.sandbox import find_cpp_compiler, run_libfuzzer, verify_cpp, verify_cpp_sanitized
+from verispec.testoracle import run_generated_property_suite, run_rapidcheck_suite, run_unit_suite
+from verispec.veribench_tasks import get_development_task, evaluate_development_task
+
+
+LINUX_SANDBOX_READY = (
+    platform.system() == "Linux"
+    and shutil.which("bwrap") is not None
+    and shutil.which("systemd-run") is not None
+    and find_cpp_compiler() is not None
+    and os.geteuid() != 0
+)
+
+
+@unittest.skipUnless(LINUX_SANDBOX_READY, "requires a non-root Linux worker, bubblewrap, and a C++ compiler")
+class LinuxSandboxIntegrationTests(unittest.TestCase):
+    def test_unit_runner_accepts_generated_program_with_its_own_main(self):
+        specification = {"function_name": "add_values", "parameter_types": ["int", "int"],
+                         "return_type": "int"}
+        source = """#include <iostream>
+int add_values(int left, int right) { return left + right; }
+int main() { return 77; }
+"""
+        cases = [
+            {"case_id": "zero", "arguments": [0, 0], "expected": 0},
+            {"case_id": "positive", "arguments": [1, 2], "expected": 3},
+            {"case_id": "negative", "arguments": [-8, 5], "expected": -3},
+            {"case_id": "lower-and-upper", "arguments": [-1000000, 1000000], "expected": 0},
+            {"case_id": "both-lower", "arguments": [-1000000, -1000000], "expected": -2000000},
+            {"case_id": "both-upper", "arguments": [1000000, 1000000], "expected": 2000000},
+        ]
+        result = run_unit_suite(specification, source, cases, timeout_seconds=30)
+        self.assertEqual(result["status"], "PASS", result)
+        self.assertEqual(result["passed_cases"], len(cases), result)
+        self.assertEqual(result["failed_cases"], 0, result)
+
+    def test_property_runner_accepts_generated_program_with_its_own_main(self):
+        specification = {"function_name": "add_values", "parameter_types": ["int", "int"],
+                         "return_type": "int"}
+        source = """#include <iostream>
+int add_values(int left, int right) { return left + right; }
+int main() { return 77; }
+"""
+        result = run_generated_property_suite(
+            specification, source,
+            [{"minimum": -1000000, "maximum": 1000000}, {"minimum": -1000000, "maximum": 1000000}],
+            "result == arg0 + arg1", examples=40, seed=11, timeout_seconds=30)
+        self.assertEqual(result["status"], "PASS", result)
+        self.assertEqual(result["passed_examples"], 40, result)
+
+    def test_job_artifact_replay_runs_persisted_program_in_bubblewrap(self):
+        with tempfile.TemporaryDirectory(prefix="verispec-replay-test-") as directory:
+            app = create_app(Path(directory) / "replay.sqlite3")
+            with TestClient(app) as client:
+                created = client.post("/api/v1/specifications", json={
+                    "title": "replay smoke", "description": "Return a fixed zero from the program.",
+                    "output_contract": "The standalone program exits with status zero.",
+                })
+                self.assertEqual(created.status_code, 201, created.text)
+                specification = created.json()["specification"]
+                approved = client.post(f"/api/v1/specifications/{specification['specification_id']}/validate", json={
+                    "reviewer": "Linux integration test", "review_note": "Reviewed the exact smoke-test behavior."})
+                self.assertEqual(approved.status_code, 200, approved.text)
+
+                job_id = str(uuid4())
+                receipt_id = str(uuid4())
+                source = "int main() { return 0; }"
+                source_hash = hashlib.sha256(source.encode("utf-8")).hexdigest()
+                original_check = {"status": "PASS", "exit_code": 0}
+                original_receipt = {"receipt_id": receipt_id, "task_id": job_id,
+                    "status": "PARTIALLY_VERIFIED", "specification_hash": specification["content_hash"],
+                    "final_code_hash": source_hash, "compile_and_run": original_check}
+                request = {"request": "Run a zero-exit program.", "language": "C++", "language_standard": "C++17",
+                           "time_budget_seconds": 30, "evidence_ids": []}
+                result = {"specification": specification, "source_code": source,
+                          "verification": original_check, "receipt": original_receipt}
+                database = app.state.database
+                with database.connect() as connection:
+                    connection.execute("INSERT INTO jobs(id,state,request_json,result_json,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                        (job_id, "COMPLETED", json.dumps(request), json.dumps(result), "2026-12-08T00:00:00+00:00", "2026-12-08T00:00:00+00:00"))
+                    connection.execute("INSERT INTO receipts VALUES(?,?,?,?,?)",
+                        (receipt_id, job_id, original_receipt["status"], json.dumps(original_receipt), "2026-12-08T00:00:00+00:00"))
+
+                replayed = client.post(f"/api/v1/jobs/{job_id}/replay")
+                self.assertEqual(replayed.status_code, 201, replayed.text)
+                replay = replayed.json()
+                self.assertEqual(replay["compile_and_run"]["status"], "PASS", replay)
+                self.assertTrue(replay["status_match"])
+                self.assertEqual(client.get(f"/api/v1/replays/{replay['replay_id']}").json(), replay)
+
+    def test_full_candidate_program_and_macros_are_isolated_from_oracle_harness(self):
+        task = get_development_task("VS-001")
+        candidate = (
+            "#include <iostream>\n"
+            "int add_values(int left, int right) { return left + right; }\n"
+            "int main() { return 99; }\n"
+            "#define checked candidate_translation_unit_macro\n"
+        )
+        result = evaluate_development_task(task, candidate, timeout_seconds=30)
+        self.assertEqual(result["status"], "PASS", result)
+        self.assertEqual(result["attempted_case_count"], 27)
+        self.assertIn("compile separately", result["translation_unit_isolation"])
+
+    def test_cpp_compiles_and_runs_inside_bubblewrap(self):
+        configured_compiler = shutil.which("clang++") or shutil.which("g++")
+        self.assertIsNotNone(configured_compiler)
+        with patch.dict(os.environ, {"VERISPEC_CPP_COMPILER": configured_compiler}):
+            result = verify_cpp('#include <iostream>\nint main(){std::cout << "sandbox-ok\\n";}')
+        self.assertEqual(result["status"], "PASS", result)
+        self.assertEqual(result["stdout"], "sandbox-ok\n")
+        self.assertEqual(result["compiler"], str(Path(configured_compiler).absolute()))
+
+    def test_compiler_error_is_not_reported_as_success(self):
+        result = verify_cpp("int main( { return 0; }")
+        self.assertEqual(result["status"], "COMPILE_FAILED", result)
+
+    def test_workspace_mounts_network_and_system_mounts_are_confined(self):
+        source = r"""
+#include <fcntl.h>
+#include <net/if.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
+int main() {
+  if (access("/mnt", F_OK) == 0) return 1;
+  if (access("/etc/passwd", R_OK) == 0) return 2;
+  struct statvfs system_mount {};
+  if (statvfs("/usr", &system_mount) != 0 || !(system_mount.f_flag & ST_RDONLY)) return 3;
+  int file = open("/work/sandbox-write-probe", O_CREAT | O_EXCL | O_WRONLY, 0600);
+  if (file < 0) return 4;
+  close(file);
+  if (unlink("/work/sandbox-write-probe") != 0) return 5;
+  struct if_nameindex *interfaces = if_nameindex();
+  if (!interfaces) return 6;
+  for (struct if_nameindex *item = interfaces; item->if_index != 0; ++item) {
+    if (item->if_name && item->if_name[0] && __builtin_strcmp(item->if_name, "lo") != 0) {
+      if_freenameindex(interfaces);
+      return 7;
+    }
+  }
+  if_freenameindex(interfaces);
+  return 0;
+}
+"""
+        result = verify_cpp(source)
+        self.assertEqual(result["status"], "PASS", result)
+
+    def test_outbound_network_connection_is_unavailable_inside_sandbox(self):
+        source = r"""
+#include <arpa/inet.h>
+#include <cerrno>
+#include <sys/socket.h>
+#include <unistd.h>
+int main() {
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) return 10;
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_port = htons(53);
+  if (inet_pton(AF_INET, "1.1.1.1", &address.sin_addr) != 1) return 11;
+  int result = connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address));
+  int error = errno;
+  close(fd);
+  return result == -1 && (error == ENETUNREACH || error == EHOSTUNREACH) ? 0 : 12;
+}
+"""
+        result = verify_cpp(source)
+        self.assertEqual(result["status"], "PASS", result)
+
+    def test_address_space_limit_rejects_oversized_mapping(self):
+        source = r"""
+#include <cerrno>
+#include <sys/mman.h>
+int main() {
+  constexpr unsigned long long size = 3ULL * 1024ULL * 1024ULL * 1024ULL;
+  void *memory = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (memory == MAP_FAILED) return errno == ENOMEM ? 0 : 2;
+  munmap(memory, size);
+  return 1;
+}
+"""
+        result = verify_cpp(source)
+        self.assertEqual(result["status"], "PASS", result)
+
+    def test_systemd_scope_enforces_a_resident_memory_cap(self):
+        command = [
+            shutil.which("systemd-run"), "--user", "--scope", "--quiet",
+            "--property=MemoryMax=134217728", "--property=MemorySwapMax=0",
+            "--property=TasksMax=64", "--",
+            sys.executable, "-c",
+            "data=bytearray(201326592); "
+            "[data.__setitem__(i, 1) for i in range(0, len(data), 4096)]; "
+            "print('memory-cap-bypassed')",
+        ]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=15, check=False)
+        self.assertNotIn("memory-cap-bypassed", result.stdout, result)
+        self.assertNotEqual(result.returncode, 0, result)
+
+    def test_process_limit_is_reached_and_children_are_reaped(self):
+        source = r"""
+#include <cerrno>
+#include <csignal>
+#include <sys/wait.h>
+#include <unistd.h>
+int main() {
+  pid_t children[128];
+  int count = 0;
+  while (count < 128) {
+    pid_t child = fork();
+    if (child == 0) { for (;;) pause(); }
+    if (child < 0) break;
+    children[count++] = child;
+  }
+  const int fork_error = errno;
+  int reaped = 0;
+  for (int i = 0; i < count; ++i) kill(children[i], SIGKILL);
+  for (int i = 0; i < count; ++i) {
+    if (waitpid(children[i], nullptr, 0) == children[i]) ++reaped;
+  }
+  return count > 0 && count < 128 && fork_error == EAGAIN && reaped == count ? 0 : 1;
+}
+"""
+        result = verify_cpp(source)
+        self.assertEqual(result["status"], "PASS", result)
+
+    def test_runtime_file_growth_is_bounded(self):
+        source = r"""
+#include <cerrno>
+#include <csignal>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+int main() {
+  signal(SIGXFSZ, SIG_IGN);
+  const int file = open("/work/file-size-probe", O_CREAT | O_TRUNC | O_WRONLY, 0600);
+  if (file < 0) return 1;
+  char block[65536]{};
+  for (int i = 0; i < 64; ++i) {
+    if (write(file, block, sizeof(block)) < 0 && errno != EFBIG) return 2;
+  }
+  struct stat info {};
+  if (fstat(file, &info) != 0) return 3;
+  close(file);
+  return info.st_size <= 2000000 ? 0 : 4;
+}
+"""
+        result = verify_cpp(source)
+        self.assertEqual(result["status"], "PASS", result)
+
+    def test_stdout_and_stderr_capture_are_bounded(self):
+        source = r"""
+#include <cerrno>
+#include <csignal>
+#include <unistd.h>
+bool fill_until_file_limit(int descriptor) {
+  signal(SIGXFSZ, SIG_IGN);
+  char block[65536]{};
+  for (int i = 0; i < 64; ++i) {
+    const ssize_t written = write(descriptor, block, sizeof(block));
+    if (written < 0) return errno == EFBIG;
+    if (written == 0) return false;
+  }
+  return false;
+}
+int main() {
+  if (!fill_until_file_limit(STDOUT_FILENO)) return 1;
+  if (!fill_until_file_limit(STDERR_FILENO)) return 2;
+  return 0;
+}
+"""
+        result = verify_cpp(source)
+        self.assertEqual(result["status"], "PASS", result)
+        for stream in ("stdout", "stderr"):
+            captured = result[stream]
+            self.assertLessEqual(len(captured.encode("utf-8")), 1_000_100, result)
+            self.assertTrue(captured.endswith("\n[output truncated]"), result)
+
+    def test_wall_timeout_kills_bubblewrap_child_tree(self):
+        source = r"""
+#include <sys/prctl.h>
+#include <unistd.h>
+int main() {
+  pid_t child = fork();
+  if (child == 0) {
+    prctl(PR_SET_NAME, "vs-sandbox-child", 0, 0, 0);
+    sleep(20);
+    _exit(0);
+  }
+  sleep(20);
+  return 0;
+}
+"""
+        result = verify_cpp(source, timeout_seconds=5, run_seconds=1)
+        self.assertEqual(result["status"], "TIMEOUT", result)
+        deadline = time.monotonic() + 1.5
+        survivors = []
+        while time.monotonic() < deadline:
+            survivors = [
+                process for process in psutil.process_iter(["name"])
+                if process.info.get("name") == "vs-sandbox-child"
+            ]
+            if not survivors:
+                break
+            time.sleep(0.05)
+        for process in survivors:
+            try:
+                process.kill()
+                process.wait(timeout=1)
+            except (psutil.NoSuchProcess, psutil.TimeoutExpired):
+                pass
+        self.assertFalse(survivors, "sandbox child remained after its parent timed out")
+
+    def test_address_sanitizer_reports_a_controlled_heap_violation(self):
+        source = "__attribute__((noinline)) void write_value(int *p, volatile int i){p[i]=7;} int main(){int *p=new int[1]; volatile int i=1; write_value(p,i); delete[] p; return 0;}"
+        result = verify_cpp_sanitized(source, "address")
+        self.assertEqual(result["status"], "SANITIZER_FINDING", result)
+        self.assertIn("AddressSanitizer", result["stderr"])
+
+    def test_libfuzzer_persists_a_seeded_crash_artifact(self):
+        source = r"""
+#include <cstddef>
+extern "C" int LLVMFuzzerTestOneInput(const unsigned char *data, std::size_t size) {
+  if (size >= 3 && data[0] == 'V' && data[1] == 'S' && data[2] == '!') __builtin_trap();
+  return 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="verispec-fuzz-test-") as directory:
+            result = run_libfuzzer(source, duration_seconds=1, max_input_length=16,
+                                   seed_inputs=[b"VS!"], timeout_seconds=30,
+                                   artifact_dir=directory)
+            self.assertEqual(result["status"], "CRASH_FOUND", result)
+            self.assertEqual(result["seed_count"], 1)
+            self.assertEqual(len(result["crash_artifacts"]), 1)
+            artifact = Path(result["crash_artifacts"][0]["path"])
+            self.assertTrue(artifact.is_file())
+            self.assertEqual(result["crash_artifacts"][0]["sha256"],
+                             hashlib.sha256(artifact.read_bytes()).hexdigest())
+
+    def test_rapidcheck_property_pass_and_native_shrinking_inside_bubblewrap(self):
+        spec = {
+            "function_name": "clamp_nonneg",
+            "parameter_types": ["int"],
+            "return_type": "int",
+        }
+        good = "int clamp_nonneg(int x) { return x < 0 ? 0 : x; }"
+        res_ok = run_rapidcheck_suite(spec, good, "result >= 0", max_success=50, seed=123)
+        self.assertEqual(res_ok["status"], "PASS", res_ok)
+
+        bad = "int clamp_nonneg(int x) { return x; }"
+        res_fail = run_rapidcheck_suite(spec, bad, "result >= 0", max_success=50, seed=123)
+        self.assertEqual(res_fail["status"], "FAILED", res_fail)
+        self.assertIn("Falsifiable", res_fail["execution"]["stderr"])
+        self.assertIn("(-1)", res_fail.get("shrunk_counterexample") or "")
+
+
+if __name__ == "__main__":
+    unittest.main()

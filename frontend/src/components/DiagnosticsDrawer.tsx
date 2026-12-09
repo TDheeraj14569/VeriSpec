@@ -1,0 +1,346 @@
+import { ChevronDown, ChevronUp, Terminal } from 'lucide-react';
+import type { ProofReceiptData, SystemInfo } from '../types';
+
+export type DrawerTab = 'compiler' | 'tests' | 'proofcraft' | 'veribench' | 'telemetry';
+
+interface DiagnosticsDrawerProps {
+  expanded: boolean;
+  onToggleExpand: () => void;
+  tab: DrawerTab;
+  onSelectTab: (tab: DrawerTab) => void;
+  receipt: ProofReceiptData | null;
+  system: SystemInfo | null;
+  unitResult: any;
+  sanitizerResult: any;
+  rapidcheckResult: any;
+  mutationResult: any;
+  proofcraftResult: any;
+  veribenchReport: any;
+  oracletrustEval: any;
+  onRunRapidCheck: () => void;
+  onRunSanitizer: (mode: 'address' | 'undefined' | 'thread') => void;
+  onRunMutation: () => void;
+  onRunProofCraft: () => void;
+  onRunOracleTrustEval: () => void;
+  busyAction: string | null;
+}
+
+export function DiagnosticsDrawer({
+  expanded,
+  onToggleExpand,
+  tab,
+  onSelectTab,
+  receipt,
+  system,
+  unitResult,
+  sanitizerResult,
+  rapidcheckResult,
+  mutationResult,
+  proofcraftResult,
+  veribenchReport,
+  oracletrustEval,
+  onRunRapidCheck,
+  onRunSanitizer,
+  onRunMutation,
+  onRunProofCraft,
+  onRunOracleTrustEval,
+  busyAction,
+}: DiagnosticsDrawerProps) {
+  const compilerText =
+    receipt?.warnings_and_errors ||
+    receipt?.compile_and_run?.stderr ||
+    receipt?.compile_and_run?.stdout ||
+    receipt?.compile_and_run?.reason ||
+    'No compiler or sandbox output recorded yet.';
+
+  const tokInfo = receipt?.token_count;
+  const latInfo = receipt?.inference_latency;
+
+  return (
+    <section className={`drawer ${expanded ? 'expanded' : 'collapsed'}`} aria-label="Verification Diagnostics Drawer">
+      <div className="drawer-bar" onClick={onToggleExpand}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 12 }}>
+            <Terminal size={13} color="var(--accent)" />
+            Diagnostics &amp; Benchmarks
+          </span>
+          <div className="tab-bar" onClick={(e) => e.stopPropagation()}>
+            {([
+              ['compiler', 'Compiler & Sandbox'],
+              ['tests', 'TestOracle & Sanitizers'],
+              ['proofcraft', 'ProofCraft Z3'],
+              ['veribench', 'VeriBench & Baselines'],
+              ['telemetry', 'Hardware & Telemetry'],
+            ] as [DrawerTab, string][]).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                className={`tab-btn ${tab === key ? 'active' : ''}`}
+                onClick={() => {
+                  onSelectTab(key);
+                  if (!expanded) onToggleExpand();
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {latInfo?.tokens_per_second && (
+            <span className="pill accent mono">
+              {latInfo.tokens_per_second.toFixed(1)} tok/s · {tokInfo?.generated_tokens ?? 0} tok
+            </span>
+          )}
+          {receipt?.execution_time ? (
+            <span className="pill mono">{receipt.execution_time.toFixed(2)}s sandbox</span>
+          ) : null}
+          {expanded ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
+        </div>
+      </div>
+
+      {expanded && (
+        <div className="drawer-content">
+          {tab === 'compiler' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <span className="pill">Status: {receipt?.compile_and_run?.status || 'NOT_RUN'}</span>
+                <span className="pill mono">Compiler: {receipt?.compiler_version || system?.sandbox?.compiler || 'not detected'}</span>
+                {(receipt?.compiler_flags || []).length > 0 && (
+                  <span className="pill mono">{receipt?.compiler_flags?.join(' ')}</span>
+                )}
+              </div>
+              <pre className="log-pre">{compilerText}</pre>
+            </div>
+          )}
+
+          {tab === 'tests' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                <button type="button" className="btn btn-sm btn-primary" disabled={busyAction !== null} onClick={onRunRapidCheck}>
+                  Run RapidCheck C++17
+                </button>
+                <button type="button" className="btn btn-sm" disabled={busyAction !== null} onClick={() => onRunSanitizer('address')}>
+                  ASan Check
+                </button>
+                <button type="button" className="btn btn-sm" disabled={busyAction !== null} onClick={() => onRunSanitizer('undefined')}>
+                  UBSan Check
+                </button>
+                <button type="button" className="btn btn-sm" disabled={busyAction !== null} onClick={() => onRunSanitizer('thread')}>
+                  TSan Check
+                </button>
+                <button type="button" className="btn btn-sm btn-violet" disabled={busyAction !== null} onClick={onRunMutation}>
+                  6-Op Mutation Score
+                </button>
+              </div>
+              <div className="row-3">
+                <div className="card">
+                  <div className="card-head"><span>Unit &amp; RapidCheck</span></div>
+                  <div className="card-body">
+                    <div className="kv-line">
+                      <span className="kv-key">Unit Suite</span>
+                      <span className="kv-val mono">{unitResult?.status || 'NOT_RUN'}</span>
+                    </div>
+                    <div className="kv-line">
+                      <span className="kv-key">RapidCheck</span>
+                      <span className="kv-val mono">{rapidcheckResult?.status || 'NOT_RUN'}</span>
+                    </div>
+                    {rapidcheckResult?.shrunk_counterexample && (
+                      <div style={{ fontSize: 11, color: 'var(--bad)' }} className="mono">
+                        Shrunk: {rapidcheckResult.shrunk_counterexample}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <div className="card">
+                  <div className="card-head"><span>Sanitizers</span></div>
+                  <div className="card-body">
+                    <div className="kv-line">
+                      <span className="kv-key">Last Sanitizer</span>
+                      <span className="kv-val mono">{sanitizerResult?.status || 'NOT_RUN'}</span>
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--text-secondary)' }} className="mono">
+                      {(sanitizerResult?.stderr || sanitizerResult?.reason || 'Select ASan/UBSan/TSan above.').slice(0, 160)}
+                    </div>
+                  </div>
+                </div>
+                <div className="card">
+                  <div className="card-head"><span>Mutation Testing</span></div>
+                  <div className="card-body">
+                    <div className="kv-line">
+                      <span className="kv-key">Killed / Survived</span>
+                      <span className="kv-val mono">
+                        {mutationResult ? `${mutationResult.killed}/${mutationResult.survived}` : 'NOT_RUN'}
+                      </span>
+                    </div>
+                    <div className="kv-line">
+                      <span className="kv-key">Mutation Score</span>
+                      <span className="kv-val mono">
+                        {typeof mutationResult?.mutation_score === 'number'
+                          ? `${(mutationResult.mutation_score * 100).toFixed(1)}%`
+                          : '-'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {tab === 'proofcraft' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <button type="button" className="btn btn-sm btn-primary" disabled={busyAction !== null} onClick={onRunProofCraft}>
+                  Check Formal Property with Z3
+                </button>
+                {proofcraftResult && (
+                  <span className={`pill ${proofcraftResult.status === 'VERIFIED_FOR_SPECIFIED_PROPERTY' ? 'ok' : 'warn'}`}>
+                    {proofcraftResult.status}
+                  </span>
+                )}
+                {proofcraftResult?.solver_version && (
+                  <span className="pill mono">Z3 v{proofcraftResult.solver_version}</span>
+                )}
+              </div>
+              <pre className="log-pre">
+                {proofcraftResult
+                  ? JSON.stringify(
+                      {
+                        property: proofcraftResult.formal_property,
+                        status: proofcraftResult.status,
+                        counterexample: proofcraftResult.counterexample,
+                        smt2: proofcraftResult.intermediate_representation?.smt2,
+                        scope: proofcraftResult.scope,
+                      },
+                      null,
+                      2,
+                    )
+                  : 'Run ProofCraft to inspect SMT-LIB2 intermediate representation, solver version, and counterexamples.'}
+              </pre>
+            </div>
+          )}
+
+          {tab === 'veribench' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <button type="button" className="btn btn-sm btn-primary" disabled={busyAction !== null} onClick={onRunOracleTrustEval}>
+                  Run OracleTrust 50-Scenario Eval
+                </button>
+                {veribenchReport?.task_count && (
+                  <span className="pill ok">Saved VeriBench Run: {veribenchReport.task_count} tasks ({(veribenchReport.splits || []).join(', ')})</span>
+                )}
+              </div>
+              {veribenchReport?.configurations && (
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Configuration</th>
+                      <th>Compile%</th>
+                      <th>1st Hidden%</th>
+                      <th>Post-Repair%</th>
+                      <th>False Accept%</th>
+                      <th>Fault Prec/Rec</th>
+                      <th>Med Lat</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {veribenchReport.configurations.map((c: any) => (
+                      <tr key={c.configuration}>
+                        <td className="mono">{c.configuration}</td>
+                        <td className="mono">{(c.first_attempt_compilation_rate * 100).toFixed(1)}%</td>
+                        <td className="mono">{(c.first_attempt_hidden_test_correctness * 100).toFixed(1)}%</td>
+                        <td className="mono" style={{ color: 'var(--accent)', fontWeight: 600 }}>
+                          {(c.post_repair_correctness * 100).toFixed(1)}%
+                        </td>
+                        <td className="mono">{(c.false_acceptance_rate * 100).toFixed(1)}%</td>
+                        <td className="mono">
+                          {c.fault_contaminating_test_detection_precision} / {c.fault_contaminating_test_detection_recall}
+                        </td>
+                        <td className="mono">{c.median_latency_seconds}s</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+              {oracletrustEval?.baselines && (
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>OracleTrust Baseline (50 Scenarios)</th>
+                      <th>Exact Accuracy</th>
+                      <th>Fault F1</th>
+                      <th>False Acceptance</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {oracletrustEval.baselines.map((b: any) => (
+                      <tr key={b.baseline}>
+                        <td className="mono">{b.baseline}</td>
+                        <td className="mono">{(b.exact_accuracy * 100).toFixed(1)}%</td>
+                        <td className="mono">{b.fault_contamination_detection?.f1}</td>
+                        <td className="mono">{(b.false_acceptance_rate * 100).toFixed(1)}%</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          )}
+
+          {tab === 'telemetry' && (
+            <div className="row-3">
+              <div className="card">
+                <div className="card-head"><span>Compute &amp; RAM</span></div>
+                <div className="card-body">
+                  <div className="kv-line">
+                    <span className="kv-key">CPU</span>
+                    <span className="kv-val">{system?.hardware?.cpu?.model_name || system?.platform || '-'}</span>
+                  </div>
+                  <div className="kv-line">
+                    <span className="kv-key">Available RAM</span>
+                    <span className="kv-val mono">
+                      {system?.hardware?.memory?.available_bytes
+                        ? `${(system.hardware.memory.available_bytes / 1073741824).toFixed(2)} GiB`
+                        : '-'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <div className="card">
+                <div className="card-head"><span>Inference Telemetry</span></div>
+                <div className="card-body">
+                  <div className="kv-line">
+                    <span className="kv-key">Prompt / Generated</span>
+                    <span className="kv-val mono">
+                      {tokInfo?.prompt_tokens ?? '-'} / {tokInfo?.generated_tokens ?? '-'} tok
+                    </span>
+                  </div>
+                  <div className="kv-line">
+                    <span className="kv-key">TTFT / Speed</span>
+                    <span className="kv-val mono">
+                      {latInfo?.time_to_first_token_seconds ? `${latInfo.time_to_first_token_seconds.toFixed(2)}s` : '-'}
+                      {' · '}
+                      {latInfo?.tokens_per_second ? `${latInfo.tokens_per_second.toFixed(1)} t/s` : '-'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <div className="card">
+                <div className="card-head"><span>Acceleration Backends</span></div>
+                <div className="card-body">
+                  <div className="kv-line">
+                    <span className="kv-key">Devices</span>
+                    <span className="kv-val">
+                      {(system?.hardware?.gpu_and_acceleration?.llama_server_devices || ['CPU baseline']).join(', ')}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

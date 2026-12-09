@@ -1,0 +1,49 @@
+{
+  "task_id": "VS-014",
+  "title": "Fibonacci number",
+  "category": "sequences",
+  "split": "development",
+  "description": "Return F(index) for F(0)=0 and F(1)=1.",
+  "specification": {
+    "title": "Fibonacci number",
+    "description": "Return F(index) for F(0)=0 and F(1)=1.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "fibonacci_value",
+    "interface": "long long fibonacci_value(int index)",
+    "parameter_types": [
+      "int"
+    ],
+    "return_type": "long long",
+    "input_domain": "Index is in [0, 45].",
+    "output_contract": "Return F(index) for F(0)=0 and F(1)=1.",
+    "preconditions": [
+      "Index is in [0, 45]."
+    ],
+    "postconditions": [
+      "Return F(index) for F(0)=0 and F(1)=1."
+    ],
+    "edge_cases": [
+      "one",
+      "ten",
+      "upper_bound"
+    ],
+    "origin": "imported",
+    "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"
+  },
+  "approved_constraints": [
+    "Index is in [0, 45]."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "zero",
+      "arguments": [
+        0
+      ],
+      "expected": 0
+    }
+  ],
+  "complexity_expectations": "O(n) time, O(1) space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Fibonacci number\nReturn F(index) for F(0)=0 and F(1)=1.\n\nInterface: long long fibonacci_value(int index)\nReturn type: long long\nConstraints:\n- Index is in [0, 45].\nVisible examples:\n- [0] -> 0\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 0
+}

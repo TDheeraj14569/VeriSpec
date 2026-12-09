@@ -1,0 +1,49 @@
+{
+  "task_id": "VS-030",
+  "title": "Count ASCII vowels",
+  "category": "strings",
+  "split": "held_out",
+  "description": "Count ASCII vowels a, e, i, o, u without regard to letter case.",
+  "specification": {
+    "title": "Count ASCII vowels",
+    "description": "Count ASCII vowels a, e, i, o, u without regard to letter case.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "count_ascii_vowels",
+    "interface": "int count_ascii_vowels(std::string text)",
+    "parameter_types": [
+      "std::string"
+    ],
+    "return_type": "int",
+    "input_domain": "Input length is at most 200 and contains ASCII bytes only.",
+    "output_contract": "Count ASCII vowels a, e, i, o, u without regard to letter case.",
+    "preconditions": [
+      "Input length is at most 200 and contains ASCII bytes only."
+    ],
+    "postconditions": [
+      "Count ASCII vowels a, e, i, o, u without regard to letter case."
+    ],
+    "edge_cases": [
+      "uppercase",
+      "mixed",
+      "none"
+    ],
+    "origin": "imported",
+    "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"
+  },
+  "approved_constraints": [
+    "Input length is at most 200 and contains ASCII bytes only."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "lowercase",
+      "arguments": [
+        "verispec"
+      ],
+      "expected": 3
+    }
+  ],
+  "complexity_expectations": "O(n) time, O(1) extra space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Count ASCII vowels\nCount ASCII vowels a, e, i, o, u without regard to letter case.\n\nInterface: int count_ascii_vowels(std::string text)\nReturn type: int\nConstraints:\n- Input length is at most 200 and contains ASCII bytes only.\nVisible examples:\n- ['verispec'] -> 3\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 0
+}

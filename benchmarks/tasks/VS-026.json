@@ -1,0 +1,52 @@
+{
+  "task_id": "VS-026",
+  "title": "Maximum nonempty subarray sum",
+  "category": "arrays",
+  "split": "held_out",
+  "description": "Return the largest sum among all nonempty contiguous subarrays.",
+  "specification": {
+    "title": "Maximum nonempty subarray sum",
+    "description": "Return the largest sum among all nonempty contiguous subarrays.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "maximum_subarray_sum",
+    "interface": "long long maximum_subarray_sum(std::vector<int> values)",
+    "parameter_types": [
+      "std::vector<int>"
+    ],
+    "return_type": "long long",
+    "input_domain": "Vector length is in [1,100]; values are in [-1000,1000].",
+    "output_contract": "Return the largest sum among all nonempty contiguous subarrays.",
+    "preconditions": [
+      "Vector length is in [1,100]; values are in [-1000,1000]."
+    ],
+    "postconditions": [
+      "Return the largest sum among all nonempty contiguous subarrays."
+    ],
+    "edge_cases": [
+      "all_negative",
+      "single"
+    ],
+    "origin": "imported",
+    "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"
+  },
+  "approved_constraints": [
+    "Vector length is in [1,100]; values are in [-1000,1000]."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "mixed",
+      "arguments": [
+        [
+          1,
+          -2,
+          3
+        ]
+      ],
+      "expected": 3
+    }
+  ],
+  "complexity_expectations": "O(n) time, O(1) extra space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Maximum nonempty subarray sum\nReturn the largest sum among all nonempty contiguous subarrays.\n\nInterface: long long maximum_subarray_sum(std::vector<int> values)\nReturn type: long long\nConstraints:\n- Vector length is in [1,100]; values are in [-1000,1000].\nVisible examples:\n- [[1, -2, 3]] -> 3\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 0
+}

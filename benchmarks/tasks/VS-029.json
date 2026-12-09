@@ -1,0 +1,49 @@
+{
+  "task_id": "VS-029",
+  "title": "Case-sensitive ASCII palindrome",
+  "category": "strings",
+  "split": "held_out",
+  "description": "Return true when the ASCII byte sequence reads identically forward and backward; comparison is case-sensitive.",
+  "specification": {
+    "title": "Case-sensitive ASCII palindrome",
+    "description": "Return true when the ASCII byte sequence reads identically forward and backward; comparison is case-sensitive.",
+    "language": "C++",
+    "language_standard": "C++17",
+    "function_name": "is_ascii_palindrome",
+    "interface": "bool is_ascii_palindrome(std::string text)",
+    "parameter_types": [
+      "std::string"
+    ],
+    "return_type": "bool",
+    "input_domain": "Input length is at most 200 and contains ASCII bytes only.",
+    "output_contract": "Return true when the ASCII byte sequence reads identically forward and backward; comparison is case-sensitive.",
+    "preconditions": [
+      "Input length is at most 200 and contains ASCII bytes only."
+    ],
+    "postconditions": [
+      "Return true when the ASCII byte sequence reads identically forward and backward; comparison is case-sensitive."
+    ],
+    "edge_cases": [
+      "empty",
+      "case_sensitive",
+      "not_palindrome"
+    ],
+    "origin": "imported",
+    "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"
+  },
+  "approved_constraints": [
+    "Input length is at most 200 and contains ASCII bytes only."
+  ],
+  "visible_examples": [
+    {
+      "case_id": "mirror",
+      "arguments": [
+        "abba"
+      ],
+      "expected": true
+    }
+  ],
+  "complexity_expectations": "O(n) time, O(1) extra space",
+  "generation_prompt": "Implement this C++17 function.\n\nTask: Case-sensitive ASCII palindrome\nReturn true when the ASCII byte sequence reads identically forward and backward; comparison is case-sensitive.\n\nInterface: bool is_ascii_palindrome(std::string text)\nReturn type: bool\nConstraints:\n- Input length is at most 200 and contains ASCII bytes only.\nVisible examples:\n- ['abba'] -> True\nReturn a complete function implementation. Do not assume behavior beyond this contract.",
+  "evidence_count": 0
+}

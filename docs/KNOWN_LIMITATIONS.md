@@ -1,0 +1,22 @@
+# Documented Scope & Known Limitations
+
+VeriSpec intentionally prioritizes empirical honesty over marketing overclaims:
+
+1. **Windows Host vs Linux Sandbox**:
+   - Windows hosts can run API orchestration, frontend UI, hardware detection, `llama.cpp` Vulkan GPU inference, Clang JSON AST checks, Z3 ProofCraft, and RepoGraph indexing.
+   - Untrusted C++17 compilation, ASan/UBSan/TSan, RapidCheck, libFuzzer, Mutation testing, and artifact replay are **fail-closed** on Windows unless dispatched into WSL2 Ubuntu with verified `bubblewrap` and `systemd-run` user-scope support (`verify_cpp` returns `BLOCKED`).
+2. **OracleTrust Natural-Language Paraphrase Boundaries**:
+   - Rule-based structural extraction in `oracletrust_engine.py` catches formal polarity contradictions, disjoint domain intervals, and conflicting `fn(args) == expected` assertions cleanly (verified across `oracletrust_eval.py`).
+   - Indirect natural-language paraphrases (`OT-HARD-01..OT-HARD-05`) are documented non-lexical limits unless connected by explicit `CONTRADICTS` / `INVALIDATES` edges.
+3. **AST-Lock & RepoGraph**:
+   - Without `compile_commands.json` or full external project headers, Clang parses with conservative `-std=c++17` defaults.
+   - RepoGraph's native/regex fallback (`verispec-indexer`) is explicitly labeled `reduced_lexical` / `reduced_lexical_native` and never claims full C++ overload resolution.
+   - Full dynamic token-level semantic logit masking during decoding is out of scope.
+4. **Mutation Testing (LLVM 21 Compatibility)**:
+   - Upstream Mull does not support Clang/LLVM 21 on Ubuntu 26.04; VeriSpec provides an explicit 6-operator fallback mutator (`testoracle.py`) and notes that surviving mutants do not rule out equivalent mutants or missing oracle assertions.
+5. **ProofCraft (Z3)**:
+   - Formal checks prove ONLY specified mathematical integer and bounded array-index constraints (`0 <= idx < len`) under explicit assumptions; passing a Z3 check never implies arbitrary C++ memory safety or functional correctness.
+6. **Speculative Decoding**:
+   - Empirically measured at `1.0475x` (`12.50 vs 11.94 tok/s`) on Ryzen 7 8840HS / Radeon 780M Vulkan (`Qwen2.5-Coder-7B` + `0.5B` draft); disabled by default (`config/model.yaml`).
+7. **Sandbox Threat Model Boundary**:
+   - User-namespace sandboxing (`bwrap` + `systemd-run`) strongly mitigates accidental & common hostile C++ abuses (network calls, fork bombs, output bombs, RAM exhaustion, parent FS writes), but host kernel/CPU side-channel exploits require disposable VM isolation (`docs/SECURITY_THREAT_MODEL.md`).

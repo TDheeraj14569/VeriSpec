@@ -1,0 +1,13 @@
+configuration,task_count,first_attempt_compilation_rate,first_attempt_hidden_test_correctness,post_repair_correctness,repair_success_rate,regression_introduction_rate,fault_contaminating_test_detection_precision,fault_contaminating_test_detection_recall,false_positive_rate,false_negative_rate,false_acceptance_rate,mean_mutation_score,oracle_disagreement_rate,median_latency_seconds,p95_latency_seconds,tokens_per_second,mean_verification_overhead_seconds,peak_ram_bytes
+A_raw_model,20,0.75,0.65,0.65,0.0,0.0,0.0,0.0,0.0,1.0,0.1,,0.4,11.7018,16.6358,11.3171,3.4946,4359536640
+B_spec_extraction,20,0.85,0.75,0.75,0.0,0.0,0.0,0.0,0.0,1.0,0.1,0.8554,0.4,26.8744,34.1157,11.2191,17.6194,4359536640
+C_compiler_feedback,20,0.85,0.75,0.8,0.3333,0.0,0.0,0.0,0.0,1.0,0.1,0.8554,0.4,27.3445,34.5993,11.118,18.4842,4385599488
+D_ordinary_tests,20,0.85,0.75,0.8,0.2,0.0,0.0,0.0,0.0,1.0,0.05,0.8554,0.4,27.594,34.5993,11.117,19.0188,4517945344
+E_oracletrust,20,0.85,0.75,0.8,0.2,0.0,1.0,1.0,0.0,0.0,0.0,0.8554,0.0,27.425,34.5993,11.2529,18.5778,4517945344
+F_adaptive_verification,20,0.85,0.75,0.75,0.0,0.0,1.0,1.0,0.0,0.0,0.0,0.8554,0.0,26.8744,34.1157,11.2191,17.6194,4517945344
+G_complete_system,20,0.85,0.75,0.8,0.2,0.0,1.0,1.0,0.0,0.0,0.0,0.8554,0.0,27.4258,34.5993,11.1573,19.0193,4543787008
+ablation_no_oracletrust,20,0.85,0.75,0.8,0.2,0.0,0.0,0.0,0.0,1.0,0.05,0.8554,0.4,27.594,34.5993,11.2886,19.1215,4586196992
+ablation_no_ast_lock,20,0.85,0.75,0.8,0.2,0.0,1.0,1.0,0.0,0.0,0.0,0.8554,0.0,27.425,34.5993,11.2529,18.6894,4586196992
+ablation_no_testoracle,20,0.85,0.75,0.8,0.2,0.0,1.0,1.0,0.0,0.0,0.1,0.8554,0.0,27.3445,34.5993,11.118,18.6451,4586196992
+ablation_no_adaptive_verification,20,0.85,0.75,0.8,0.2,0.0,1.0,1.0,0.0,0.0,0.0,0.8554,0.0,27.4258,34.5993,11.1573,18.8895,4586196992
+ablation_no_repair,20,0.85,0.75,0.75,0.0,0.0,1.0,1.0,0.0,0.0,0.0,0.8554,0.0,26.8744,34.1157,11.2191,17.6194,4586196992
