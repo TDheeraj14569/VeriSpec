@@ -1,9 +1,9 @@
 {
     "pass":  1,
     "title":  "Functional, logical, and integration audit",
-    "timestamp":  "2026-12-10T00:50:32+05:30",
+    "timestamp":  "2026-12-10T00:59:02+05:30",
     "source_hash":  {
-                        "value":  "f5eb1ea1ec2ee96372ec9ed8786baef3776d8b349747015b0340e86edf3085c4",
+                        "value":  "919d50d9c35b450dfdfee1e0209c270c643a661d866139c43b3db33d0445bc75",
                         "algorithm":  "SHA-256",
                         "scope":  "SHA-256 over sorted POSIX relative paths and raw file bytes across src, native, tests, scripts, frontend source/config, CMakeLists.txt, CMakePresets.json, pyproject.toml, requirements.lock, and .env.example (excludes __pycache__, egg-info, .pyc, .pytest_cache, .hypothesis, node_modules, frontend/dist, build, docs, audit, data, artifacts, and model weights).",
                         "file_count":  85

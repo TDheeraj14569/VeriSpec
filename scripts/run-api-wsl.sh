@@ -27,12 +27,22 @@ fi
 if [[ -n "${VERISPEC_MODEL_PATH:-}" && -f "${VERISPEC_MODEL_PATH}" ]]; then
   model_path="$(realpath "${VERISPEC_MODEL_PATH}")"
 else
-  mapfile -t model_files < <(find "$repo_root/models" -maxdepth 1 -type f -name '*.gguf' -print | sort)
-  if [[ "${#model_files[@]}" -ne 1 ]]; then
-    echo "Set VERISPEC_MODEL_PATH to one local GGUF file; found ${#model_files[@]} model files in models/." >&2
-    exit 2
+  dotenv_model=""
+  if [[ -f .env ]]; then
+    dotenv_model="$(sed -n 's/^VERISPEC_MODEL_PATH=//p' .env | head -n 1 | tr -d '\r"' | tr '\\' '/')"
   fi
-  model_path="${model_files[0]}"
+  if [[ -n "$dotenv_model" && -f "$dotenv_model" ]]; then
+    model_path="$(realpath "$dotenv_model")"
+  elif [[ -f "$repo_root/models/Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf" ]]; then
+    model_path="$(realpath "$repo_root/models/Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf")"
+  else
+    mapfile -t model_files < <(find "$repo_root/models" -maxdepth 1 -type f -name '*.gguf' -print | sort)
+    if [[ "${#model_files[@]}" -ne 1 ]]; then
+      echo "Set VERISPEC_MODEL_PATH to one local GGUF file; found ${#model_files[@]} model files in models/." >&2
+      exit 2
+    fi
+    model_path="${model_files[0]}"
+  fi
 fi
 
 server_path="${VERISPEC_LLAMA_SERVER:-/usr/bin/llama-server}"

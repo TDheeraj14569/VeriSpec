@@ -72,10 +72,10 @@ After unzipping into a working directory `<VERISPEC_ROOT>`:
    ```bash
    sha256sum -c ZIP_SHA256SUMS.txt
    ```
-2. **Verify deterministic `source_hash` matches `audit/pass_1_functional.json` (`f5eb1ea1ec2ee96372ec9ed8786baef3776d8b349747015b0340e86edf3085c4` over `85` source/config/build files):**
+2. **Verify deterministic `source_hash` matches `audit/pass_1_functional.json` (`919d50d9c35b450dfdfee1e0209c270c643a661d866139c43b3db33d0445bc75` over `85` source/config/build files):**
    - Run the quick inline Python verifier or on Windows run:
      ```powershell
-     Get-Content .\audit\pass_1_functional.json | Select-String "f5eb1ea1ec2ee96372ec9ed8786baef3776d8b349747015b0340e86edf3085c4"
+     Get-Content .\audit\pass_1_functional.json | Select-String "919d50d9c35b450dfdfee1e0209c270c643a661d866139c43b3db33d0445bc75"
      ```
 3. **Inspect audit records & empirical evidence:**
    - Read `audit/pass_1_functional.json`, `audit/pass_2_security.json`, `audit/pass_3_release.json`, `docs/RELEASE_CHECKLIST.md`, `artifacts/veribench/veribench_summary.csv`, `artifacts/veribench/oracletrust_baselines.csv`, and `artifacts/veribench/speculative_benchmark.json`.
