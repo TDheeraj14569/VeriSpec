@@ -29,7 +29,7 @@ jobs:
       - name: Install C++17 & LLVM/Clang LibTooling toolchains
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build clang llvm-dev libclang-dev
+          sudo apt-get install -y cmake ninja-build clang llvm-dev libclang-dev libclang-cpp-dev libzstd-dev zlib1g-dev libxml2-dev libedit-dev libffi-dev libcurl4-openssl-dev
 
       - name: Install pinned Python packages
         run: |
@@ -40,9 +40,15 @@ jobs:
 
       - name: Build native C++17 indexer & LibTooling AST-Lock (CTest)
         run: |
-          cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release -DVERISPEC_BUILD_AST_LOCK=ON
-          cmake --build build/linux --parallel "$(nproc)"
-          ctest --test-dir build/linux --output-on-failure
+          set -o pipefail
+          {
+            cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release -DVERISPEC_BUILD_AST_LOCK=ON
+            cmake --build build/linux --parallel "$(nproc)"
+            ctest --test-dir build/linux --output-on-failure
+          } 2>&1 | tee /tmp/linux_native_build.log || {
+            tail -n 30 /tmp/linux_native_build.log | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          }
 
       - name: Syntax & static security checks
         run: |
