@@ -169,23 +169,22 @@ print("Verified 0 external CDN URLs in frontend/dist.")
 
 # 5. Optional Linux / WSL2 full sandbox, CTest, and 40-task VeriBench validation
 if ($IncludeWslChecks) {
-  $pySetup = if ($WslPython) { "PY='$WslPython'" } else { @'
-PY="${VERISPEC_PYTHON:-}"
-if [ -z "$PY" ] && [ -x "$HOME/.venvs/verispec/bin/python" ]; then PY="$HOME/.venvs/verispec/bin/python";
-elif [ -z "$PY" ] && [ -x ".venv/bin/python" ]; then PY=".venv/bin/python";
-elif [ -z "$PY" ]; then PY="$(command -v python3)"; fi
-'@ }
+  $pyPick = if ($WslPython) {
+    "PY='$WslPython'"
+  } else {
+    'PY="${VERISPEC_PYTHON:-}"; if [ -z "$PY" ] && [ -x "$HOME/.venvs/verispec/bin/python" ]; then PY="$HOME/.venvs/verispec/bin/python"; elif [ -z "$PY" ] && [ -x ".venv/bin/python" ]; then PY=".venv/bin/python"; elif [ -z "$PY" ]; then PY="$(command -v python3)"; fi'
+  }
   $checks.Add((Invoke-LoggedCheck -Name 'wsl_pytest_full_suite' -Action {
-    ($pySetup + "`nPYTHON_DOTENV_DISABLED=1 `"`$PY`" -m pytest -q tests`n").Replace("`r`n", "`n") |
-      & wsl --distribution Ubuntu --cd $root --exec bash -s
+    $cmd = "$pyPick && PYTHON_DOTENV_DISABLED=1 `"`$PY`" -m pytest -q tests"
+    & wsl --distribution Ubuntu --cd $root --exec bash -c $cmd
   }))
   $checks.Add((Invoke-LoggedCheck -Name 'wsl_veribench_40_task_validation' -Action {
-    ($pySetup + "`nPYTHON_DOTENV_DISABLED=1 `"`$PY`" -m verispec.benchmark_validation`n").Replace("`r`n", "`n") |
-      & wsl --distribution Ubuntu --cd $root --exec bash -s
+    $cmd = "$pyPick && PYTHON_DOTENV_DISABLED=1 `"`$PY`" -m verispec.benchmark_validation"
+    & wsl --distribution Ubuntu --cd $root --exec bash -c $cmd
   }))
   $checks.Add((Invoke-LoggedCheck -Name 'wsl_cmake_ctest_native' -Action {
-    "cmake --build build/linux -j4 && ctest --test-dir build/linux --output-on-failure`n" |
-      & wsl --distribution Ubuntu --cd $root --exec bash -s
+    $cmd = "cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release -DVERISPEC_BUILD_AST_LOCK=ON && cmake --build build/linux -j4 && ctest --test-dir build/linux --output-on-failure"
+    & wsl --distribution Ubuntu --cd $root --exec bash -c $cmd
   }))
 }
 
