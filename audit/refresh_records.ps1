@@ -174,17 +174,19 @@ if ($IncludeWslChecks) {
   } else {
     'PY="${VERISPEC_PYTHON:-}"; if [ -z "$PY" ] && [ -x "$HOME/.venvs/verispec/bin/python" ]; then PY="$HOME/.venvs/verispec/bin/python"; elif [ -z "$PY" ] && [ -x ".venv/bin/python" ]; then PY=".venv/bin/python"; elif [ -z "$PY" ]; then PY="$(command -v python3)"; fi'
   }
+  function Invoke-WslScript([string]$ScriptText) {
+    $lf = $ScriptText.Replace("`r`n", "`n")
+    $b64 = [Convert]::ToBase64String([System.Text.UTF8Encoding]::new($false).GetBytes($lf))
+    & wsl --distribution Ubuntu --cd $root --exec bash -c "echo $b64 | base64 -d | bash -euo pipefail"
+  }
   $checks.Add((Invoke-LoggedCheck -Name 'wsl_pytest_full_suite' -Action {
-    $cmd = "$pyPick && PYTHON_DOTENV_DISABLED=1 `"`$PY`" -m pytest -q tests"
-    & wsl --distribution Ubuntu --cd $root --exec bash -c $cmd
+    Invoke-WslScript "$pyPick`nPYTHON_DOTENV_DISABLED=1 `"`$PY`" -m pytest -q tests`n"
   }))
   $checks.Add((Invoke-LoggedCheck -Name 'wsl_veribench_40_task_validation' -Action {
-    $cmd = "$pyPick && PYTHON_DOTENV_DISABLED=1 `"`$PY`" -m verispec.benchmark_validation"
-    & wsl --distribution Ubuntu --cd $root --exec bash -c $cmd
+    Invoke-WslScript "$pyPick`nPYTHON_DOTENV_DISABLED=1 `"`$PY`" -m verispec.benchmark_validation`n"
   }))
   $checks.Add((Invoke-LoggedCheck -Name 'wsl_cmake_ctest_native' -Action {
-    $cmd = "cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release -DVERISPEC_BUILD_AST_LOCK=ON && cmake --build build/linux -j4 && ctest --test-dir build/linux --output-on-failure"
-    & wsl --distribution Ubuntu --cd $root --exec bash -c $cmd
+    Invoke-WslScript "cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release -DVERISPEC_BUILD_AST_LOCK=ON && cmake --build build/linux -j4 && ctest --test-dir build/linux --output-on-failure`n"
   }))
 }
 
