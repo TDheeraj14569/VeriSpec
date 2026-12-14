@@ -15,6 +15,7 @@ jobs:
   linux-backend-and-native:
     name: Linux Backend, VeriBench & Native C++17 (CTest)
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -28,8 +29,8 @@ jobs:
 
       - name: Install C++17, LLVM/Clang LibTooling & Bubblewrap toolchains
         run: |
-          sudo apt-get update
-          sudo apt-get install -y bubblewrap cmake ninja-build clang llvm-dev libclang-dev libclang-cpp-dev libzstd-dev zlib1g-dev libxml2-dev libedit-dev libffi-dev libcurl4-openssl-dev
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::ForceIPv4=true update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::ForceIPv4=true bubblewrap cmake ninja-build clang llvm-dev libclang-dev libclang-cpp-dev libzstd-dev zlib1g-dev libxml2-dev libedit-dev libffi-dev libcurl4-openssl-dev
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
       - name: Install pinned Python packages
