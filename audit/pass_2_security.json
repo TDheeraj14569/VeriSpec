@@ -3,35 +3,35 @@
     "audit_name":  "security_static_and_isolation",
     "status":  "PASSED",
     "metadata":  {
-                     "audit_timestamp":  "2026-12-14T19:29:26.5317578+05:30",
-                     "git_commit":  "320a298eafc4335b00e4bbfd3d4c86a7dc898074",
+                     "audit_timestamp":  "2026-12-14T20:02:09.4249843+05:30",
+                     "git_commit":  "0df6c08201581463847cb987c88f0865612c9f66",
                      "git_dirty":  false,
-                     "source_hash":  "28ad34e80c9f3b3faf7df359a793d7d635e9a5ba5b9156984b0fc06a30c65d45",
+                     "source_hash":  "21a5e433c433c64c09a6e56f4c569e384ada12f821364d21c250b151c7574c16",
                      "source_hash_scope":  "SHA-256 over sorted POSIX relative paths and raw bytes across src, native, tests, scripts, frontend source/config, config, benchmarks, .github, CMakeLists.txt, CMakePresets.json, pyproject.toml, requirements.lock, and .env.example.",
-                     "file_count_hashed":  258,
+                     "file_count_hashed":  259,
                      "wsl_checks_executed":  true
                  },
     "checks":  [
                    {
                        "check":  "static_security_leak_and_palette_audit",
-                       "exit_code":  0,
-                       "status":  "PASSED",
-                       "duration_seconds":  0.167,
-                       "output_tail":  "Verified 30 Python modules, 0 leaks, 0 forbidden UI tokens."
+                       "exit_code":  1,
+                       "status":  "FAILED",
+                       "duration_seconds":  0.187,
+                       "output_tail":  "Traceback (most recent call last):\n  File \"\u003cstdin\u003e\", line 17, in \u003cmodule\u003e\nAssertionError: Forbidden stale brand/class tokens in: [\u0027frontend\\\\src\\\\styles.css\u0027]"
                    },
                    {
                        "check":  "frontend_offline_bundle_check",
                        "exit_code":  0,
                        "status":  "PASSED",
-                       "duration_seconds":  0.493,
+                       "duration_seconds":  0.455,
                        "output_tail":  "Verified 0 external CDN URLs in frontend/dist."
                    },
                    {
                        "check":  "wsl_pytest_full_suite",
                        "exit_code":  0,
                        "status":  "PASSED",
-                       "duration_seconds":  178.779,
-                       "output_tail":  "...................................................................s.... [ 61%]\n..............................................                           [100%]\n117 passed, 1 skipped in 169.50s (0:02:49)"
+                       "duration_seconds":  181.224,
+                       "output_tail":  "...................................................................s.... [ 61%]\n..............................................                           [100%]\n117 passed, 1 skipped in 172.13s (0:02:52)"
                    }
                ]
 }
