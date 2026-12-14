@@ -192,7 +192,7 @@ if ($IncludeWslChecks) {
   }))
 }
 
-$anyFailed = ($checks | Where-Object { $_.exit_code -ne 0 }).Count -gt 0
+$anyFailed = @($checks | Where-Object { $_.exit_code -ne 0 }).Count -gt 0
 $overallStatus = if ($anyFailed) { 'FAILED' } elseif ($IncludeWslChecks) { 'PASSED' } else { 'HOST_PASSED_WSL_NOT_RUN' }
 
 $winUnitOutput = ($checks | Where-Object { $_.check -eq 'windows_python_unittest' }).output_tail

@@ -1,5 +1,5 @@
 /* ==========================================================================
-   VeriSpec Design System — EchoTrace-Paletted Dark / Light Verification Studio
+   VeriSpec Design System — Luminous Obsidian & Sky-Blue/Violet Verification Studio
    Obsidian (#0a0a0a / #111111) · Electric Sky Blue (#58a6ff) · Electric Violet (#8b5cf6)
    Light Ice (#f8fafc / #ffffff) · Royal Blue (#2563eb) · Royal Violet (#7c3aed)
    ========================================================================== */
@@ -182,7 +182,7 @@ textarea.mono,
   background: transparent;
 }
 
-/* ---------- Header Bar (EchoTrace Luminous Glass) ---------- */
+/* ---------- Header Bar (Luminous Glass) ---------- */
 .topbar {
   position: sticky;
   top: 0;
@@ -653,7 +653,7 @@ textarea.mono,
   gap: 8px;
 }
 
-/* ---------- Highlighted EchoTrace Stat Cards ---------- */
+/* ---------- Highlighted Gradient Stat Cards ---------- */
 .stat-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
