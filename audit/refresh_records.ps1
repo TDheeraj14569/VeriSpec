@@ -82,7 +82,9 @@ function Invoke-LoggedCheck {
     $sw.Stop()
   }
   $lines = @($text -split "`r?`n")
-  $tail = if ($lines.Count -gt 25) { ($lines[-25..-1] -join "`n") } else { $text }
+  $wslRoot = '/mnt/' + $root.Substring(0, 1).ToLowerInvariant() + $root.Substring(2).Replace('\', '/')
+  $tailRaw = if ($lines.Count -gt 25) { ($lines[-25..-1] -join "`n") } else { $text }
+  $tail = $tailRaw.Replace($root, '<WORKSPACE_ROOT>').Replace($root.Replace('\', '/'), '<WORKSPACE_ROOT>').Replace($wslRoot, '<WORKSPACE_ROOT>')
   return [pscustomobject]@{
     check = $Name
     exit_code = $exitCode
