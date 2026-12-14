@@ -37,8 +37,9 @@ def main() -> int:
         model_path=str(model_path),
         server_path=server_path,
         context_size=min(int(os.getenv("VERISPEC_MODEL_CONTEXT", "4096")), 4096),
+        threads=int(os.getenv("VERISPEC_MODEL_THREADS", "8")),
         gpu_layers=int(os.getenv("VERISPEC_MODEL_GPU_LAYERS", "0")),
-        port=18085,
+        port=int(os.getenv("VERISPEC_MODEL_PORT", "18085")),
         default_temperature=0.0,
     )
     adapter.load_model()
@@ -56,7 +57,10 @@ def main() -> int:
             "configurations": report["configurations"],
             "oracletrust_baselines": report["oracletrust_evaluation"]["baselines"],
             "strataroute_strategies": [
-                {k: row[k] for k in ("strategy", "defects_detected", "detection_rate", "total_estimated_cost_seconds")}
+                {
+                    k: row.get(k)
+                    for k in ("strategy", "defects_detected", "detection_rate", "actual_wall_seconds", "estimated_total_seconds")
+                }
                 for row in report["strataroute_evaluation"]["strategies"]
             ],
         }, indent=2))

@@ -1,9 +1,11 @@
-# OracleTrust design
+# OracleTrust Design (Consolidated Summary)
 
-OracleTrust stores evidence provenance separately from claims. Evidence kinds follow the VeriSpec specification: requirements, documentation, test assertions, observations, model inferences, bug reports, implementation versions, reference behavior, and contracts. Relationships are explicit `SUPPORTS`, `CONTRADICTS`, `DERIVED_FROM`, `OBSERVED_ON`, `TESTS_VERSION`, `ASSUMES`, `REFINES`, or `INVALIDATES` edges.
+OracleTrust is VeriSpec's principal research contribution: a deterministic, contextual evidence-provenance and test-oracle auditing engine stored in local SQLite (`evidence_nodes` + `evidence_relationships`) and implemented in `src/verispec/oracletrust.py`, `src/verispec/oracletrust_engine.py`, and `src/verispec/oracletrust_eval.py`.
 
-Current implementation persists nodes and edges in SQLite and reports provenance, content hashes, validation state, and explicit contradiction edges. The analyzer does not use an LLM or infer semantic conflicts from similar text. This avoids treating lexical similarity, repeated claims, or model agreement as authority.
+Rather than trusting existing tests, runtime observations, or LLM guesses as ground truth, OracleTrust:
+- Evaluates 9 typed evidence nodes (`CONTRACT`, `REQUIREMENT`, `DOCUMENTATION`, `REFERENCE_BEHAVIOUR`, `BUG_REPORT`, `TEST_ASSERTION`, `IMPLEMENTATION_VERSION`, `OBSERVATION`, `MODEL_INFERENCE`) and 8 directed relationships (`SUPPORTS`, `CONTRADICTS`, `DERIVED_FROM`, `OBSERVED_ON`, `TESTS_VERSION`, `ASSUMES`, `REFINES`, `INVALIDATES`).
+- Preserves authority precedence: validated high-authority human contracts are not silently downgraded when contradicted only by unverified `MODEL_INFERENCE` hypotheses (`HIGH_AUTHORITY_PRESERVED_LOW_REJECTED`).
+- Enforces cycle-safe transitive invalidation/staleness propagation, subject/specification scoping, per-ambiguity resolution tracking, and source-reference validation.
+- Classifies fault-contamination experiments (`CONFIRMED_FAULT_ENFORCING`, `SUSPECTED_FAULT_ENFORCING`, `CONFLICTING`, `UNVERIFIED`, `NOT_FAULT_ENFORCING_IN_TESTED_CASE`) over sandboxed buggy vs independently corrected variants.
 
-`classify_fault_contamination` implements the buggy/corrected version table. It checks compilation, test outcomes, relevant behavior exercise, and whether the corrected contract is independently reviewed. A `PASS`/`FAIL` difference without that contract yields at most `SUSPECTED_FAULT_ENFORCING`.
-
-Current research status: deterministic classifier and seven-case unit microbenchmark implemented. There is no labeled corpus, precision/recall evaluation, evidence authority calibration, or empirically validated NLP contradiction model. See [algorithm](ORACLETRUST_ALGORITHM.md) and [evidence model](EVIDENCE_MODEL.md).
+For the full formal specification, decision tables, complexity analysis, 50-scenario evaluation, and documented failure boundaries, see the canonical document: [ORACLETRUST_ALGORITHM.md](ORACLETRUST_ALGORITHM.md) and [EVIDENCE_MODEL.md](EVIDENCE_MODEL.md).

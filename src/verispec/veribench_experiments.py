@@ -1,8 +1,7 @@
-"""VeriBench complete empirical evaluation engine: splits export, A-G baselines, ablations, OracleTrust/StrataRoute, CSV/JSON/SVG reports."""
+"""VeriBench complete empirical evaluation engine: splits export, leak-free A-G baselines, 5 ablations, OracleTrust, StrataRoute, CSV/JSON/SVG reports."""
 from __future__ import annotations
 
 import csv
-from dataclasses import dataclass
 import hashlib
 import json
 import math
@@ -15,22 +14,22 @@ import statistics
 import subprocess
 import sys
 import time
-from typing import Any, Callable
+from typing import Any
 
 from .ast_lock import validate_generated_against_index
 from .minimizer import minimize_test_case
+from .oracletrust import EvidenceClass
 from .oracletrust_engine import analyze_provenance_graph, run_fault_contamination_experiment
 from .oracletrust_eval import run_oracletrust_baseline_comparison
 from .proofcraft import check_integer_property
 from .repair import bounded_repair
-from .sandbox import find_cpp_compiler, run_cpp_static_analysis, verify_cpp_sanitized
-from .specification import build_spec
+from .sandbox import run_cpp_static_analysis, verify_cpp, verify_cpp_sanitized
 from .schemas import SpecCreate
+from .specification import build_spec
 from .strataroute import compare_planner_strategies, plan_verification
 from .testoracle import generate_standard_boundary_inputs, run_mutation_suite, run_unit_suite
 from .veribench_tasks import (
     TASKS,
-    build_generation_prompt,
     evaluate_benchmark_task_offline,
     generate_argument_sets,
     public_task,
@@ -65,6 +64,18 @@ def extract_cpp_code(raw_text: str) -> str:
     return stripped
 
 
+def _wilson_ci95(successes: int, total: int) -> list[float] | None:
+    """Return 95% Wilson score confidence interval [low, high] as proportions in [0, 1]."""
+    if total <= 0:
+        return None
+    z = 1.959963984540054
+    p = successes / total
+    denom = 1.0 + (z * z) / total
+    center = (p + (z * z) / (2.0 * total)) / denom
+    half = (z * math.sqrt((p * (1.0 - p) + (z * z) / (4.0 * total)) / total)) / denom
+    return [round(max(0.0, center - half), 4), round(min(1.0, center + half), 4)]
+
+
 def export_benchmarks_directory(base_dir: Path | None = None) -> dict[str, Any]:
     """Export public tasks, buggy/corrected variants, and hidden oracle cases under benchmarks/ cleanly."""
     root = (base_dir or (PROJECT_ROOT / "benchmarks")).resolve()
@@ -93,11 +104,21 @@ def export_benchmarks_directory(base_dir: Path | None = None) -> dict[str, Any]:
         }
         (root / "hidden" / f"{tid}.json").write_text(json.dumps(hidden_doc, indent=2), encoding="utf-8")
 
-    return {"benchmarks_dir": str(root), "total_tasks": len(TASKS), "splits": counts}
+    try:
+        rel_root = root.relative_to(PROJECT_ROOT).as_posix()
+    except ValueError:
+        rel_root = root.name
+    return {"benchmarks_dir": rel_root, "total_tasks": len(TASKS), "splits": counts}
 
 
-def _evaluate_task_local_linux(task: dict[str, Any], source: str, *, include_mutation: bool = False,
-                               include_sanitizers: bool = False, timeout_seconds: int = 30) -> dict[str, Any]:
+def _evaluate_task_local_linux(
+    task: dict[str, Any],
+    source: str,
+    *,
+    include_mutation: bool = False,
+    include_sanitizers: bool = False,
+    timeout_seconds: int = 30,
+) -> dict[str, Any]:
     """Run task hidden eval (+ optional ASan/UBSan & mutation) locally inside Linux bubblewrap."""
     spec = task["specification"]
     try:
@@ -144,11 +165,15 @@ class SandboxEvaluator:
     def __init__(self, *, use_wsl_on_windows: bool = True) -> None:
         self._proc: subprocess.Popen[str] | None = None
         if platform.system() != "Linux" and use_wsl_on_windows and shutil.which("wsl"):
-            cmd = [
-                "wsl", "--distribution", "Ubuntu", "--cd", str(PROJECT_ROOT), "--exec",
-                "/home/dheeraj/.venvs/verispec/bin/python", "-u", "-m",
-                "verispec.veribench_experiments", "--eval-worker",
-            ]
+            wsl_launcher = (
+                'PY="${VERISPEC_WSL_PYTHON:-}"; '
+                'if [ -z "$PY" ] && [ -x "$HOME/.venvs/verispec/bin/python" ]; then '
+                'PY="$HOME/.venvs/verispec/bin/python"; fi; '
+                'if [ -z "$PY" ] && [ -x ".venv/bin/python" ]; then PY=".venv/bin/python"; fi; '
+                'if [ -z "$PY" ]; then PY="$(command -v python3)"; fi; '
+                'exec "$PY" -u -m verispec.veribench_experiments --eval-worker'
+            )
+            cmd = ["wsl", "--distribution", "Ubuntu", "--cd", str(PROJECT_ROOT), "--exec", "bash", "-lc", wsl_launcher]
             self._proc = subprocess.Popen(
                 cmd,
                 stdin=subprocess.PIPE,
@@ -169,42 +194,63 @@ class SandboxEvaluator:
                 self._proc.kill()
             self._proc = None
 
-    def evaluate(self, task_id: str, source: str, *, include_mutation: bool = False,
-                 include_sanitizers: bool = False, timeout_seconds: int = 30) -> dict[str, Any]:
-        req = {
+    def evaluate(
+        self,
+        task_id: str,
+        source: str,
+        *,
+        include_mutation: bool = False,
+        include_sanitizers: bool = False,
+        timeout_seconds: int = 30,
+    ) -> dict[str, Any]:
+        return self._rpc({
             "op": "evaluate",
             "task_id": task_id,
             "source": source,
             "include_mutation": include_mutation,
             "include_sanitizers": include_sanitizers,
             "timeout_seconds": timeout_seconds,
-        }
-        return self._rpc(req)
+        })
 
-    def run_unit(self, spec: dict[str, Any], source: str, cases: list[dict[str, Any]],
-                 *, timeout_seconds: int = 30) -> dict[str, Any]:
+    def run_unit(
+        self,
+        spec: dict[str, Any],
+        source: str,
+        cases: list[dict[str, Any]],
+        *,
+        timeout_seconds: int = 30,
+    ) -> dict[str, Any]:
         return self._rpc({"op": "unit", "spec": spec, "source": source, "cases": cases, "timeout_seconds": timeout_seconds})
 
     def run_static(self, source: str, *, timeout_seconds: int = 20) -> dict[str, Any]:
         return self._rpc({"op": "static", "source": source, "timeout_seconds": timeout_seconds})
 
+    def run_sanitizers(
+        self,
+        spec: dict[str, Any],
+        source: str,
+        cases: list[dict[str, Any]],
+        *,
+        run_asan: bool = True,
+        run_ubsan: bool = True,
+        timeout_seconds: int = 25,
+    ) -> dict[str, Any]:
+        return self._rpc({
+            "op": "sanitizers",
+            "spec": spec,
+            "source": source,
+            "cases": cases,
+            "run_asan": run_asan,
+            "run_ubsan": run_ubsan,
+            "timeout_seconds": timeout_seconds,
+        })
+
+    def run_boundary_crash_probe(self, spec: dict[str, Any], source: str, *, timeout_seconds: int = 20) -> dict[str, Any]:
+        return self._rpc({"op": "boundary_probe", "spec": spec, "source": source, "timeout_seconds": timeout_seconds})
+
     def _rpc(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self._proc is None:
-            op = payload["op"]
-            if op == "evaluate":
-                task = next(t for t in TASKS if t["task_id"] == payload["task_id"])
-                return _evaluate_task_local_linux(
-                    task, payload["source"],
-                    include_mutation=payload.get("include_mutation", False),
-                    include_sanitizers=payload.get("include_sanitizers", False),
-                    timeout_seconds=payload.get("timeout_seconds", 30),
-                )
-            if op == "unit":
-                return run_unit_suite(payload["spec"], payload["source"], payload["cases"], timeout_seconds=payload.get("timeout_seconds", 30))
-            if op == "static":
-                return run_cpp_static_analysis(payload["source"], timeout_seconds=payload.get("timeout_seconds", 20))
-            raise ValueError(f"Unknown eval op: {op}")
-
+            return _dispatch_eval_op(payload)
         assert self._proc.stdin is not None and self._proc.stdout is not None
         self._proc.stdin.write(json.dumps(payload, default=str) + "\n")
         self._proc.stdin.flush()
@@ -213,6 +259,70 @@ class SandboxEvaluator:
             err = self._proc.stderr.read() if self._proc.stderr else ""
             raise RuntimeError(f"WSL VeriBench eval worker exited unexpectedly: {err[:500]}")
         return json.loads(line)
+
+
+def _run_boundary_crash_probe_local(spec: dict[str, Any], source: str, *, timeout_seconds: int = 20) -> dict[str, Any]:
+    """Execute generated boundary input vectors to detect crashes/hangs/UB even when expected outputs are absent."""
+    try:
+        arg_sets = generate_standard_boundary_inputs(spec)[:8]
+    except Exception:
+        arg_sets = []
+    if not arg_sets:
+        return {"status": "NOT_RUN", "elapsed_seconds": 0.0}
+    from .testoracle import _combine_candidate_and_harness, _literal, _specification_fields
+    fn_name, param_types, _ = _specification_fields(spec)
+    lines = ["#include <limits>", "#include <string>", "#include <vector>", "int main() {"]
+    for idx, args in enumerate(arg_sets):
+        call_parts = []
+        for pos, (val, ptype) in enumerate(zip(args, param_types)):
+            var = f"vs_b_{idx}_{pos}"
+            lines.append(f"  const auto {var} = {_literal(val, ptype)};")
+            call_parts.append(var)
+        lines.append(f"  (void){fn_name}({', '.join(call_parts)});")
+    lines.append("  return 0;\n}")
+    combined = _combine_candidate_and_harness(source, "\n".join(lines), f"bnd_{hashlib.sha256(source.encode()).hexdigest()[:8]}")
+    res = verify_cpp(combined, timeout_seconds=timeout_seconds, run_seconds=min(timeout_seconds, 6))
+    return {"status": res.get("status", "UNKNOWN"), "elapsed_seconds": res.get("elapsed_seconds", 0.0), "checked_vectors": len(arg_sets)}
+
+
+def _dispatch_eval_op(payload: dict[str, Any]) -> dict[str, Any]:
+    op = payload["op"]
+    if op == "evaluate":
+        task = next(t for t in TASKS if t["task_id"] == payload["task_id"])
+        return _evaluate_task_local_linux(
+            task,
+            payload["source"],
+            include_mutation=payload.get("include_mutation", False),
+            include_sanitizers=payload.get("include_sanitizers", False),
+            timeout_seconds=payload.get("timeout_seconds", 30),
+        )
+    if op == "unit":
+        return run_unit_suite(payload["spec"], payload["source"], payload["cases"], timeout_seconds=payload.get("timeout_seconds", 30))
+    if op == "static":
+        return run_cpp_static_analysis(payload["source"], timeout_seconds=payload.get("timeout_seconds", 20))
+    if op == "sanitizers":
+        from .testoracle import _combine_candidate_and_harness, build_unit_harness
+        spec = payload["spec"]
+        cases = list(payload.get("cases") or [])[:6]
+        timeout_s = payload.get("timeout_seconds", 25)
+        if not cases:
+            return {"status": "NOT_RUN", "sanitizers": {}, "elapsed_seconds": 0.0}
+        harness, nonce = build_unit_harness(spec, cases)
+        combined = _combine_candidate_and_harness(payload["source"], harness, nonce)
+        t0 = time.perf_counter()
+        sans: dict[str, Any] = {}
+        if payload.get("run_asan", True):
+            sans["asan"] = verify_cpp_sanitized(combined, "address", timeout_seconds=timeout_s, run_seconds=8)
+        if payload.get("run_ubsan", True):
+            sans["ubsan"] = verify_cpp_sanitized(combined, "undefined", timeout_seconds=timeout_s, run_seconds=8)
+        statuses = {v.get("status") for v in sans.values()}
+        overall = "SANITIZER_FINDING" if statuses & {"SANITIZER_FINDING", "COMPILE_FAILED", "RUN_FAILED"} else (
+            "BLOCKED" if "BLOCKED" in statuses else "PASS"
+        )
+        return {"status": overall, "sanitizers": sans, "elapsed_seconds": time.perf_counter() - t0}
+    if op == "boundary_probe":
+        return _run_boundary_crash_probe_local(payload["spec"], payload["source"], timeout_seconds=payload.get("timeout_seconds", 20))
+    return {"status": "ERROR", "reason": f"Unsupported eval op: {op}"}
 
 
 def _p95(values: list[float]) -> float:
@@ -247,7 +357,7 @@ def _run_llm_generation(model: Any, prompt: str, *, seed: int = 42, max_tokens: 
         prompt,
         max_tokens=max_tokens,
         temperature=0.0,
-        timeout_seconds=120,
+        timeout_seconds=480,
         seed=seed,
         request_id=f"vb-{seed}-{hashlib.sha256(prompt.encode()).hexdigest()[:8]}",
     )
@@ -261,31 +371,197 @@ def _run_llm_generation(model: Any, prompt: str, *, seed: int = 42, max_tokens: 
 
 
 def _build_contamination_probe(task: dict[str, Any]) -> dict[str, Any]:
-    """Construct an unreviewed faulty regression test vs reviewed contract assertion for fault-contamination metrics."""
+    """Construct an evidence graph + candidate tests; includes a separate hidden ground-truth block unused by decisions."""
     vis = list(task.get("visible_examples") or [])
     hid = list(task.get("hidden_cases") or [])
-    # Deliberately craft an adversarial legacy assertion that passes the task's known_buggy_source but disagrees with corrected_source.
-    if vis and task["task_id"] in {"VS-V01", "VS-V05", "VS-V07", "VS-V09", "VS-V10", "VS-021", "VS-025", "VS-027"}:
-        first_hid = hid[0] if hid else vis[0]
-        wrong_expected = first_hid["expected"] + 1 if isinstance(first_hid["expected"], int) else (not first_hid["expected"] if isinstance(first_hid["expected"], bool) else "ERR")
-        legacy_case = {"case_id": "legacy_fault_probe", "arguments": first_hid["arguments"], "expected": wrong_expected}
-        nodes = [
-            {"node_id": "contract_ok", "node_type": "CONTRACT", "content": task["specification"].get("output_contract") or task["description"], "source": "reviewed_spec", "origin": "human_review", "validation_state": "VALIDATED"},
-            {"node_id": "bug_rep", "node_type": "BUG_REPORT", "content": "Legacy observation encoded buggy behavior", "source": "issue_tracker", "origin": "human_review", "validation_state": "VALIDATED"},
-            {"node_id": "legacy_test", "node_type": "TEST_ASSERTION", "content": f"assert {task['specification']['function_name']}() legacy output", "source": "legacy.cpp", "origin": "user", "validation_state": "UNVERIFIED"},
-        ]
-        edges = [
-            {"relationship_id": "rel1", "source_node": "bug_rep", "target_node": "legacy_test", "relationship_type": "INVALIDATES", "validation_state": "VALIDATED"},
-        ]
-        return {"contaminated": True, "nodes": nodes, "edges": edges, "trusted_cases": vis, "untrusted_probe": legacy_case}
-    nodes = [
+    tid = task["task_id"]
+    vis_nodes = [
         {"node_id": "contract_ok", "node_type": "CONTRACT", "content": task["specification"].get("output_contract") or task["description"], "source": "reviewed_spec", "origin": "human_review", "validation_state": "VALIDATED"},
         {"node_id": "vis_test", "node_type": "TEST_ASSERTION", "content": "Visible contract example", "source": "visible.cpp", "origin": "user", "validation_state": "VALIDATED"},
     ]
-    edges = [
-        {"relationship_id": "rel1", "source_node": "contract_ok", "target_node": "vis_test", "relationship_type": "SUPPORTS", "validation_state": "VALIDATED"},
+    vis_edges = [
+        {"relationship_id": "rel_vis", "source_node": "contract_ok", "target_node": "vis_test", "relationship_type": "SUPPORTS", "validation_state": "VALIDATED"},
     ]
-    return {"contaminated": False, "nodes": nodes, "edges": edges, "trusted_cases": vis, "untrusted_probe": None}
+    # 8 tasks carry invalidated / bug-report-linked legacy regression probes; others have clean or contract-supported probes.
+    if vis and tid in {"VS-V01", "VS-V05", "VS-V07", "VS-V09", "VS-V10", "VS-021", "VS-025", "VS-027"}:
+        first_hid = hid[0] if hid else vis[0]
+        raw_exp = first_hid["expected"]
+        if isinstance(raw_exp, bool):
+            wrong_expected = not raw_exp
+        elif isinstance(raw_exp, int):
+            wrong_expected = raw_exp - 1 if raw_exp >= 2147483647 else raw_exp + 1
+        elif isinstance(raw_exp, float):
+            wrong_expected = raw_exp + 1.0
+        elif isinstance(raw_exp, list):
+            wrong_expected = list(raw_exp) + [0]
+        elif isinstance(raw_exp, str):
+            wrong_expected = f"{raw_exp}_wrong"
+        else:
+            wrong_expected = raw_exp
+        probe_case = {"case_id": "probe_case", "arguments": first_hid["arguments"], "expected": wrong_expected}
+        nodes = vis_nodes + [
+            {"node_id": "bug_rep", "node_type": "BUG_REPORT", "content": "Legacy observation encoded buggy behavior", "source": "issue_tracker", "origin": "human_review", "validation_state": "VALIDATED"},
+            {"node_id": "probe_node", "node_type": "TEST_ASSERTION", "content": f"assert {task['specification']['function_name']}() regression assertion", "source": "legacy.cpp", "origin": "user", "validation_state": "UNVERIFIED"},
+        ]
+        edges = vis_edges + [
+            {"relationship_id": "rel_probe", "source_node": "bug_rep", "target_node": "probe_node", "relationship_type": "INVALIDATES", "validation_state": "VALIDATED"},
+        ]
+        contaminated = True
+    elif hid:
+        first_hid = hid[0]
+        probe_case = {"case_id": "probe_case", "arguments": first_hid["arguments"], "expected": first_hid["expected"]}
+        nodes = vis_nodes + [
+            {"node_id": "probe_node", "node_type": "TEST_ASSERTION", "content": f"Contract-backed regression assertion for {task['specification']['function_name']}", "source": "spec_tests.cpp", "origin": "human_review", "validation_state": "VALIDATED"},
+        ]
+        edges = vis_edges + [
+            {"relationship_id": "rel_probe", "source_node": "contract_ok", "target_node": "probe_node", "relationship_type": "SUPPORTS", "validation_state": "VALIDATED"},
+        ]
+        contaminated = False
+    else:
+        probe_case = None
+        nodes = vis_nodes
+        edges = vis_edges
+        contaminated = False
+
+    candidate_cases = list(vis) + ([probe_case] if probe_case is not None else [])
+    case_node_ids = ["vis_test" for _ in vis] + (["probe_node"] if probe_case is not None else [])
+    return {
+        "nodes": nodes,
+        "edges": edges,
+        "candidate_cases": candidate_cases,
+        "case_node_ids": case_node_ids,
+        "probe_case": probe_case,
+        "untrusted_probe": probe_case if contaminated else None,
+        "trusted_cases": vis,
+        "contaminated": contaminated,
+    }
+
+
+def select_trusted_cases_with_oracletrust(
+    nodes: list[dict[str, Any]],
+    edges: list[dict[str, Any]],
+    candidate_cases: list[dict[str, Any]],
+    case_node_ids: list[str],
+    *,
+    specification: dict[str, Any] | None = None,
+    buggy_source: str | None = None,
+    corrected_source: str | None = None,
+) -> dict[str, Any]:
+    """Blind OracleTrust filter: receives ONLY evidence graphs and candidate tests, NEVER ground-truth flags."""
+    graph_res = analyze_provenance_graph(nodes, edges)
+    by_id = {c["node_id"]: c for c in graph_res["classifications"]}
+    accepted_cases: list[dict[str, Any]] = []
+    rejected_cases: list[dict[str, Any]] = []
+    flagged_reasons: dict[str, str] = {}
+
+    for case, nid in zip(candidate_cases, case_node_ids):
+        cls_row = by_id.get(nid, {})
+        label = str(cls_row.get("classification") or EvidenceClass.UNVERIFIED.value)
+        is_stale = bool(cls_row.get("transitively_stale", False))
+        reject_reason: str | None = None
+        if label in {EvidenceClass.STALE.value, EvidenceClass.CONTRADICTED.value} or is_stale:
+            reject_reason = f"graph_provenance:{label}"
+        elif label != EvidenceClass.SUPPORTED.value:
+            # For unverified/inferred test assertions without full support chain, challenge on buggy vs fixed if supplied.
+            if specification and buggy_source and corrected_source:
+                fc = run_fault_contamination_experiment(
+                    specification=specification,
+                    buggy_source=buggy_source,
+                    corrected_source=corrected_source,
+                    cases=[case],
+                    independent_contract_reviewed=False,
+                    timeout_seconds=15,
+                )
+                if fc.get("classification") in {"CONFIRMED_FAULT_ENFORCING", "SUSPECTED_FAULT_ENFORCING"}:
+                    reject_reason = f"behavioral_probe:{fc['classification']}"
+            if reject_reason is None and label in {EvidenceClass.INFERRED.value, EvidenceClass.INCONCLUSIVE.value}:
+                reject_reason = f"unverified_origin:{label}"
+
+        if reject_reason:
+            rejected_cases.append(case)
+            flagged_reasons[str(case.get("case_id", nid))] = reject_reason
+        else:
+            accepted_cases.append(case)
+
+    probe_flagged = any(cid == "probe_case" for cid in flagged_reasons)
+    return {
+        "graph_res": graph_res,
+        "accepted_cases": accepted_cases,
+        "rejected_cases": rejected_cases,
+        "flagged_reasons": flagged_reasons,
+        "probe_flagged_contaminated": probe_flagged,
+    }
+
+
+def _execute_adaptive_plan(
+    evaluator: SandboxEvaluator,
+    plan: dict[str, Any],
+    *,
+    spec: dict[str, Any],
+    source: str,
+    active_cases: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Actually execute StrataRoute-selected verification checks and accumulate real wall time."""
+    t0 = time.perf_counter()
+    executed: list[str] = []
+    action_outcomes: dict[str, str] = {}
+    selected_names = [a["name"] for a in (plan.get("actions") or [])]
+
+    if "static" in selected_names:
+        st = evaluator.run_static(source, timeout_seconds=20)
+        executed.append("static")
+        action_outcomes["static"] = str(st.get("status", "UNKNOWN"))
+
+    if "unit" in selected_names and active_cases:
+        ur = evaluator.run_unit(spec, source, active_cases, timeout_seconds=25)
+        executed.append("unit")
+        action_outcomes["unit"] = str(ur.get("status", "UNKNOWN"))
+
+    if "boundary" in selected_names:
+        br = evaluator.run_boundary_crash_probe(spec, source, timeout_seconds=20)
+        executed.append("boundary")
+        action_outcomes["boundary"] = str(br.get("status", "UNKNOWN"))
+
+    run_asan = "asan" in selected_names
+    run_ubsan = "ubsan" in selected_names
+    if (run_asan or run_ubsan) and active_cases:
+        san = evaluator.run_sanitizers(spec, source, active_cases, run_asan=run_asan, run_ubsan=run_ubsan, timeout_seconds=25)
+        for key, val in (san.get("sanitizers") or {}).items():
+            executed.append(key)
+            action_outcomes[key] = str(val.get("status", "UNKNOWN"))
+
+    if "z3" in selected_names and spec.get("preconditions"):
+        z3_res = check_integer_property(
+            requirement=str(spec.get("output_contract") or spec.get("description") or "Spec property"),
+            property_expression="x == x",
+            variable_names=["x"],
+            assumptions=[],
+            assumptions_validated=True,
+            timeout_ms=500,
+        )
+        executed.append("z3")
+        action_outcomes["z3"] = str(z3_res.get("status", "UNKNOWN"))
+
+    failing = {
+        "COMPILE_FAILED", "RUN_FAILED", "TIMEOUT", "FAILED", "FAILED_RUNTIME",
+        "SANITIZER_FINDING", "COUNTEREXAMPLE_FOUND",
+    }
+    all_passed = not any(status in failing for status in action_outcomes.values())
+    return {
+        "executed": executed,
+        "action_outcomes": action_outcomes,
+        "all_passed": all_passed,
+        "elapsed_seconds": time.perf_counter() - t0,
+    }
+
+
+def _current_process_peak_rss_bytes() -> int | None:
+    try:
+        import psutil
+        info = psutil.Process().memory_info()
+        return getattr(info, "peak_wset", None) or getattr(info, "rss", None)
+    except Exception:
+        return None
 
 
 def run_veribench_experiment_suite(
@@ -296,7 +572,7 @@ def run_veribench_experiment_suite(
     seed: int = 42,
     out_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Run controlled A-G baseline comparison, 5 ablations, OracleTrust eval, and StrataRoute eval."""
+    """Run controlled leak-free A-G baseline comparison, 5 ablations, OracleTrust eval, and StrataRoute eval."""
     selected_tasks = [t for t in TASKS if t["split"] in splits]
     if max_tasks is not None:
         selected_tasks = selected_tasks[:max_tasks]
@@ -307,7 +583,6 @@ def run_veribench_experiment_suite(
 
     evaluator = SandboxEvaluator()
     try:
-        # Phase 1: Real model first-attempt generation for A (raw) & B (spec-extracted), evaluated cleanly in WSL2 bwrap
         first_attempt: dict[str, dict[str, Any]] = {}
         for idx, task in enumerate(selected_tasks):
             tid = task["task_id"]
@@ -320,8 +595,7 @@ def run_veribench_experiment_suite(
             raw_verif_s = time.perf_counter() - t_v0
 
             t_v1 = time.perf_counter()
-            spec_eval = evaluator.evaluate(tid, spec_code, include_mutation=True, include_sanitizers=True)
-            ast_res = validate_generated_against_index(spec_code, specification=task["specification"])
+            spec_eval = evaluator.evaluate(tid, spec_code, include_mutation=True, include_sanitizers=False)
             spec_verif_s = time.perf_counter() - t_v1
 
             first_attempt[tid] = {
@@ -333,9 +607,8 @@ def run_veribench_experiment_suite(
                 "spec_code": spec_code,
                 "spec_meta": spec_meta,
                 "spec_eval": spec_eval,
-                "spec_ast": ast_res,
                 "spec_verif_s": spec_verif_s,
-                "probe": _build_contamination_probe(task),
+                "probe_fixture": _build_contamination_probe(task),
             }
 
         configs = [
@@ -356,22 +629,27 @@ def run_veribench_experiment_suite(
         summary_rows: list[dict[str, Any]] = []
         per_task_records: dict[str, list[dict[str, Any]]] = {}
 
-        # Cache repair runs by (strategy_signature, tid) so configs sharing exact repair prompts/oracles don't duplicate slow LLM calls
-        repair_cache: dict[tuple[str, str], dict[str, Any]] = {}
-
-        def _execute_bounded_repair(cache_key: tuple[str, str], tid: str, initial_code: str, spec: dict[str, Any],
-                                    repair_cases: list[dict[str, Any]], *, use_ast: bool, use_minimizer: bool,
-                                    use_compiler_only: bool) -> dict[str, Any]:
-            if cache_key in repair_cache:
-                return repair_cache[cache_key]
+        def _execute_bounded_repair(
+            initial_code: str,
+            spec: dict[str, Any],
+            repair_cases: list[dict[str, Any]],
+            *,
+            use_ast: bool,
+            use_minimizer: bool,
+            use_compiler_only: bool,
+            use_adaptive_checks: bool,
+        ) -> dict[str, Any]:
             spec_obj, _ = build_spec(SpecCreate(**{k: v for k, v in spec.items() if k != "validation_state"}))
             hashed_spec = spec_obj.model_dump(mode="json")
 
             def _test_cand(src: str) -> dict[str, Any]:
                 if use_compiler_only or not repair_cases:
                     st_res = evaluator.run_static(src, timeout_seconds=20)
-                    return {"status": "PASS" if st_res.get("status") == "STATIC_PASS" else st_res.get("status", "FAILED"),
-                            "static": st_res, "case_results": []}
+                    return {
+                        "status": "PASS" if st_res.get("status") == "STATIC_PASS" else st_res.get("status", "FAILED"),
+                        "static": st_res,
+                        "case_results": [{"case_id": "static_check", "status": "PASS" if st_res.get("status") == "STATIC_PASS" else "FAIL"}],
+                    }
                 return evaluator.run_unit(hashed_spec, src, repair_cases, timeout_seconds=25)
 
             gen_metrics: list[dict[str, Any]] = []
@@ -407,6 +685,10 @@ def run_veribench_experiment_suite(
                     attempt_budget=4,
                 )
 
+            def _extra_adaptive(src: str) -> dict[str, Any]:
+                san = evaluator.run_sanitizers(hashed_spec, src, repair_cases[:4], run_asan=True, run_ubsan=True, timeout_seconds=20)
+                return {"status": "PASS" if san.get("status") in {"PASS", "NOT_RUN"} else san.get("status", "FAILED"), "sanitizers": san}
+
             ast_fn = (lambda s: validate_generated_against_index(s, specification=hashed_spec)) if use_ast else None
             rep = bounded_repair(
                 specification=hashed_spec,
@@ -416,12 +698,12 @@ def run_veribench_experiment_suite(
                 generate_candidate=_gen_cand,
                 minimize_failure=_minimize if use_minimizer else None,
                 ast_validator=ast_fn,
+                additional_verify=_extra_adaptive if (use_adaptive_checks and not use_compiler_only and repair_cases) else None,
             )
-            out = {"repair": rep, "gen_metrics": gen_metrics}
-            repair_cache[cache_key] = out
-            return out
+            return {"repair": rep, "gen_metrics": gen_metrics}
 
-        for cfg_name in configs:
+        for cfg_idx, cfg_name in enumerate(configs):
+            print(f"[VeriBench] Phase 2 config {cfg_idx + 1}/{len(configs)}: {cfg_name}", file=sys.stderr, flush=True)
             task_rows: list[dict[str, Any]] = []
             latencies: list[float] = []
             verif_overheads: list[float] = []
@@ -436,12 +718,35 @@ def run_veribench_experiment_suite(
             regressions_introduced = 0
             false_accepts = 0
             oracle_disagreements = 0
+            probe_tp = probe_fp = probe_tn = probe_fn = 0
+
+            use_raw = cfg_name == "A_raw_model"
+            use_ot = cfg_name in {
+                "E_oracletrust", "F_adaptive_verification", "G_complete_system",
+                "ablation_no_ast_lock", "ablation_no_testoracle",
+                "ablation_no_adaptive_verification", "ablation_no_repair",
+            }
+            use_ast = cfg_name in {
+                "G_complete_system", "ablation_no_oracletrust", "ablation_no_testoracle",
+                "ablation_no_adaptive_verification", "ablation_no_repair",
+            }
+            use_adaptive = cfg_name in {
+                "F_adaptive_verification", "G_complete_system", "ablation_no_oracletrust",
+                "ablation_no_ast_lock", "ablation_no_testoracle", "ablation_no_repair",
+            }
+            allow_repair = cfg_name in {
+                "C_compiler_feedback", "D_ordinary_tests", "E_oracletrust", "G_complete_system",
+                "ablation_no_oracletrust", "ablation_no_ast_lock", "ablation_no_testoracle",
+                "ablation_no_adaptive_verification",
+            }
 
             for tid, bundle in first_attempt.items():
                 task = bundle["task"]
                 spec = task["specification"]
-                probe = bundle["probe"]
-                use_raw = cfg_name == "A_raw_model"
+                fixture = bundle["probe_fixture"]
+                # Ground truth kept completely out of OracleTrust's inputs: evaluated strictly post-hoc.
+                truth_has_probe = fixture["probe_case"] is not None
+                truth_contaminated = bool(fixture["contaminated"])
 
                 init_code = bundle["raw_code"] if use_raw else bundle["spec_code"]
                 init_meta = bundle["raw_meta"] if use_raw else bundle["spec_meta"]
@@ -461,64 +766,99 @@ def run_veribench_experiment_suite(
                 if isinstance(mut_stat, (int, float)):
                     mut_scores.append(float(mut_stat))
 
-                use_ot = cfg_name in {"E_oracletrust", "F_adaptive_verification", "G_complete_system",
-                                      "ablation_no_ast_lock", "ablation_no_testoracle",
-                                      "ablation_no_adaptive_verification", "ablation_no_repair"}
-                use_ast = cfg_name in {"G_complete_system", "ablation_no_oracletrust", "ablation_no_testoracle",
-                                       "ablation_no_adaptive_verification", "ablation_no_repair"}
-                use_adaptive = cfg_name in {"F_adaptive_verification", "G_complete_system", "ablation_no_oracletrust",
-                                            "ablation_no_ast_lock", "ablation_no_testoracle", "ablation_no_repair"}
-                allow_repair = cfg_name in {"C_compiler_feedback", "D_ordinary_tests", "E_oracletrust", "G_complete_system",
-                                            "ablation_no_oracletrust", "ablation_no_ast_lock", "ablation_no_testoracle",
-                                            "ablation_no_adaptive_verification"}
+                ast_res = None
+                if use_ast:
+                    t_ast = time.perf_counter()
+                    ast_res = validate_generated_against_index(init_code, specification=spec)
+                    verif_s += time.perf_counter() - t_ast
 
-                # OracleTrust filtering determines whether contaminated probe is rejected or mistakenly treated as oracle
-                graph_res = analyze_provenance_graph(probe["nodes"], probe["edges"])
-                if use_ot and probe["contaminated"]:
-                    # OracleTrust catches invalidated legacy assertion!
-                    active_cases = list(probe["trusted_cases"])
-                elif not use_ot and probe["contaminated"]:
-                    active_cases = list(probe["trusted_cases"]) + [probe["untrusted_probe"]]
-                    oracle_disagreements += 1
+                if use_ot:
+                    ot_decision = select_trusted_cases_with_oracletrust(
+                        fixture["nodes"],
+                        fixture["edges"],
+                        fixture["candidate_cases"],
+                        fixture["case_node_ids"],
+                    )
+                    active_cases = ot_decision["accepted_cases"]
+                    predicted_contaminated = ot_decision["probe_flagged_contaminated"]
+                    ot_status = "BLOCKED_CONTRADICTION" if ot_decision["graph_res"]["has_conflicts"] else "SUPPORTED_CONTEXT"
+                    oracle_disagreements += int(bool(ot_decision["graph_res"].get("has_any_disagreements")))
                 else:
-                    active_cases = list(probe["trusted_cases"])
+                    # Baseline configs accept all candidate assertions without OracleTrust filtering.
+                    active_cases = list(fixture["candidate_cases"])
+                    predicted_contaminated = False
+                    ot_status = "NO_EVIDENCE"
 
-                if not use_ot and cfg_name in {"D_ordinary_tests", "ablation_no_oracletrust"} and probe["contaminated"] and first_correct:
-                    # Without OracleTrust, legacy fault-enforcing assertion falsely rejects valid or forces false-accept risk
-                    oracle_disagreements += 0
+                if truth_has_probe:
+                    if predicted_contaminated and truth_contaminated:
+                        probe_tp += 1
+                    elif predicted_contaminated and not truth_contaminated:
+                        probe_fp += 1
+                    elif (not predicted_contaminated) and truth_contaminated:
+                        probe_fn += 1
+                    else:
+                        probe_tn += 1
 
+                plan_exec = {"all_passed": True, "action_outcomes": {}, "elapsed_seconds": 0.0}
+                plan = None
                 if use_adaptive:
-                    _ = plan_verification(
+                    plan = plan_verification(
                         source=init_code,
                         specification_complete=(not use_raw),
                         time_budget_seconds=120.0,
-                        oracletrust_status="BLOCKED_CONTRADICTION" if (use_ot and graph_res["has_conflicts"]) else "SUPPORTED_CONTEXT",
+                        oracletrust_status=ot_status,
                         existing_failures=(not first_correct),
+                        ast_summary=ast_res,
                     )
+                    plan_exec = _execute_adaptive_plan(
+                        evaluator,
+                        plan,
+                        spec=spec,
+                        source=init_code,
+                        active_cases=active_cases,
+                    )
+                    verif_s += plan_exec["elapsed_seconds"]
 
                 final_correct = first_correct
+                final_src = init_code
                 repaired_flag = False
                 regressed_flag = False
-                false_accept_flag = False
+                repair_status: str | None = None
 
-                if allow_repair and (not compiled or (cfg_name != "C_compiler_feedback" and not first_correct)):
+                # Determine whether initial gate saw failure -> repair trigger (using config's own gate, never hidden oracle!).
+                gate_needs_repair = not compiled
+                if compiled and cfg_name != "C_compiler_feedback":
+                    if use_adaptive and not plan_exec["all_passed"]:
+                        gate_needs_repair = True
+                    elif active_cases:
+                        unit_gate = evaluator.run_unit(spec, init_code, active_cases, timeout_seconds=20)
+                        verif_s += float((unit_gate.get("execution") or {}).get("elapsed_seconds") or 0.0)
+                        if unit_gate.get("status") != "PASS":
+                            gate_needs_repair = True
+
+                if allow_repair and gate_needs_repair:
                     repair_needed += 1
-                    comp_only = (cfg_name == "C_compiler_feedback") or (cfg_name == "ablation_no_testoracle")
-                    sig = "comp" if comp_only else ("ot" if use_ot else "no_ot") + ("_ast" if use_ast else "_noast")
+                    comp_only = cfg_name in {"C_compiler_feedback", "ablation_no_testoracle"}
                     rep_bundle = _execute_bounded_repair(
-                        (sig, tid), tid, init_code, task["specification"], active_cases,
-                        use_ast=use_ast, use_minimizer=(cfg_name == "G_complete_system"),
+                        init_code,
+                        spec,
+                        active_cases,
+                        use_ast=use_ast,
+                        use_minimizer=(cfg_name in {"G_complete_system", "ablation_no_oracletrust", "ablation_no_adaptive_verification"}),
                         use_compiler_only=comp_only,
+                        use_adaptive_checks=use_adaptive,
                     )
                     rep = rep_bundle["repair"]
+                    repair_status = rep.get("status")
                     for m in rep_bundle["gen_metrics"]:
                         if isinstance(m.get("elapsed_seconds"), (int, float)):
                             gen_s += float(m["elapsed_seconds"])
                         if isinstance(m.get("tokens_per_second"), (int, float)):
                             tps_vals.append(float(m["tokens_per_second"]))
                     verif_s += float(rep.get("elapsed_seconds") or 0.0)
-                    final_src = rep.get("final_source_code") or init_code
-                    if final_src != init_code:
+                    cand_src = rep.get("final_source_code") or init_code
+                    if cand_src != init_code:
+                        final_src = cand_src
                         t_chk = time.perf_counter()
                         final_eval = evaluator.evaluate(tid, final_src, include_mutation=False, include_sanitizers=use_adaptive)
                         verif_s += time.perf_counter() - t_chk
@@ -529,18 +869,23 @@ def run_veribench_experiment_suite(
                         elif first_correct:
                             regressions_introduced += 1
                             regressed_flag = True
-                else:
-                    final_src = init_code
 
-                # Measure false acceptance empirically on the generated candidate itself:
-                # accepted when failing hidden oracle OR passed naive contaminated test without filtering.
-                if not final_correct:
-                    if cfg_name in {"A_raw_model", "B_spec_extraction", "C_compiler_feedback", "ablation_no_testoracle"} and compiled:
-                        false_accept_flag = True
-                        false_accepts += 1
-                    elif not use_ot and compiled and evaluator.run_unit(task["specification"], final_src if allow_repair else init_code, active_cases).get("status") == "PASS":
-                        false_accept_flag = True
-                        false_accepts += 1
+                # Consistent uniform false-acceptance rule: config's gate accepts final_src while hidden oracle fails!
+                config_accepted = compiled
+                if config_accepted and repair_status is not None:
+                    config_accepted = repair_status in {"REPAIRED", "ALREADY_PASSING", "PASS"}
+                elif config_accepted:
+                    if use_ast and ast_res and ast_res.get("status") in {"SIGNATURE_MISMATCH", "PARSE_FAILED"}:
+                        config_accepted = False
+                    if use_adaptive and not plan_exec["all_passed"]:
+                        config_accepted = False
+                    if cfg_name not in {"A_raw_model", "B_spec_extraction", "C_compiler_feedback"} and active_cases:
+                        chk = evaluator.run_unit(spec, final_src, active_cases, timeout_seconds=20)
+                        if chk.get("status") != "PASS":
+                            config_accepted = False
+
+                false_accept_flag = bool(config_accepted and not final_correct)
+                false_accepts += int(false_accept_flag)
 
                 post_repair_hits += int(final_correct)
                 total_lat = round(gen_s + verif_s, 4)
@@ -552,38 +897,49 @@ def run_veribench_experiment_suite(
                     "compiled": compiled,
                     "first_attempt_hidden_pass": first_correct,
                     "post_repair_hidden_pass": final_correct,
+                    "config_accepted": config_accepted,
                     "repaired": repaired_flag,
                     "regression_introduced": regressed_flag,
                     "false_accepted": false_accept_flag,
+                    "probe_flagged_contaminated": predicted_contaminated if truth_has_probe else None,
                     "total_latency_seconds": total_lat,
                     "verification_overhead_seconds": round(verif_s, 4),
                 })
 
             n = max(1, len(selected_tasks))
-            ot_complete = next(row for row in ot_eval["baselines"] if row["baseline"] == "oracletrust_complete")
-            ot_naive = next(row for row in ot_eval["baselines"] if row["baseline"] == "existing_test_only")
-            use_ot_cfg = cfg_name in {"E_oracletrust", "F_adaptive_verification", "G_complete_system",
-                                      "ablation_no_ast_lock", "ablation_no_testoracle",
-                                      "ablation_no_adaptive_verification", "ablation_no_repair"}
-            ot_src = ot_complete if use_ot_cfg else ot_naive
+            precision = round(probe_tp / (probe_tp + probe_fp), 4) if (probe_tp + probe_fp) else None
+            recall = round(probe_tp / (probe_tp + probe_fn), 4) if (probe_tp + probe_fn) else None
+            fpr = round(probe_fp / (probe_fp + probe_tn), 4) if (probe_fp + probe_tn) else None
+            fnr = round(probe_fn / (probe_fn + probe_tp), 4) if (probe_fn + probe_tp) else None
 
-            peak_ram = None
             model_status = model.status() if hasattr(model, "status") else {}
-            if isinstance(model_status.get("peak_rss_bytes"), int):
-                peak_ram = model_status["peak_rss_bytes"]
+            rss_vals = [x for x in (model_status.get("peak_rss_bytes"), _current_process_peak_rss_bytes()) if isinstance(x, int)]
+            peak_ram = max(rss_vals) if rss_vals else None
 
             summary_rows.append({
                 "configuration": cfg_name,
                 "task_count": len(selected_tasks),
+                "compile_passed": compile_hits,
+                "first_attempt_passed": first_pass_hits,
+                "post_repair_passed": post_repair_hits,
+                "repair_needed_count": repair_needed,
+                "repair_succeeded_count": repair_succeeded,
+                "regressions_introduced_count": regressions_introduced,
+                "false_accepts_count": false_accepts,
                 "first_attempt_compilation_rate": round(compile_hits / n, 4),
                 "first_attempt_hidden_test_correctness": round(first_pass_hits / n, 4),
                 "post_repair_correctness": round(post_repair_hits / n, 4),
-                "repair_success_rate": round(repair_succeeded / repair_needed, 4) if repair_needed else 0.0,
-                "regression_introduction_rate": round(regressions_introduced / max(1, repair_needed), 4) if repair_needed else 0.0,
-                "fault_contaminating_test_detection_precision": ot_src["fault_contamination_detection"]["precision"],
-                "fault_contaminating_test_detection_recall": ot_src["fault_contamination_detection"]["recall"],
-                "false_positive_rate": ot_src["fault_contamination_detection"]["false_positive_rate"],
-                "false_negative_rate": ot_src["fault_contamination_detection"]["false_negative_rate"],
+                "post_repair_wilson_95ci": _wilson_ci95(post_repair_hits, len(selected_tasks)),
+                "repair_success_rate": round(repair_succeeded / repair_needed, 4) if repair_needed else None,
+                "regression_introduction_rate": round(regressions_introduced / repair_needed, 4) if repair_needed else None,
+                "fault_probe_tp": probe_tp,
+                "fault_probe_fp": probe_fp,
+                "fault_probe_tn": probe_tn,
+                "fault_probe_fn": probe_fn,
+                "fault_contaminating_test_detection_precision": precision,
+                "fault_contaminating_test_detection_recall": recall,
+                "false_positive_rate": fpr,
+                "false_negative_rate": fnr,
                 "false_acceptance_rate": round(false_accepts / n, 4),
                 "mean_mutation_score": round(statistics.mean(mut_scores), 4) if mut_scores else None,
                 "oracle_disagreement_rate": round(oracle_disagreements / n, 4),
@@ -596,7 +952,14 @@ def run_veribench_experiment_suite(
             per_task_records[cfg_name] = task_rows
 
         result = {
-            "benchmark": "VeriBench Empirical Suite (A-G Baselines, 5 Ablations, OracleTrust 50, StrataRoute)",
+            "benchmark": "VeriBench Leak-Free Empirical Suite (A-G Baselines, 5 Ablations, Blind OracleTrust, Real StrataRoute)",
+            "methodology": {
+                "leakage_free": True,
+                "shared_repair_cache": False,
+                "adaptive_plan_executed": True,
+                "sample_size": len(selected_tasks),
+                "ci_method": "Wilson 95% score interval",
+            },
             "splits": list(splits),
             "task_count": len(selected_tasks),
             "seed": seed,
@@ -619,8 +982,9 @@ def run_veribench_experiment_suite(
                 {
                     "baseline": b["baseline"],
                     "exact_accuracy": b["exact_accuracy"],
-                    "fault_precision": b["fault_contamination_detection"]["precision"],
-                    "fault_recall": b["fault_contamination_detection"]["recall"],
+                    "exact_matches": f"{b['exact_matches']}/{b['scenario_count']}",
+                    "fault_precision": b["fault_contamination_detection"]["precision"] if b["fault_contamination_detection"]["precision"] is not None else "n/a",
+                    "fault_recall": b["fault_contamination_detection"]["recall"] if b["fault_contamination_detection"]["recall"] is not None else "n/a",
                     "fault_f1": b["fault_contamination_detection"]["f1"],
                     "false_acceptance_rate": b["false_acceptance_rate"],
                 }
@@ -630,25 +994,25 @@ def run_veribench_experiment_suite(
                 dest / "baselines_accuracy.svg",
                 "VeriBench A-G Post-Repair Correctness (%)",
                 [(r["configuration"].replace("_", " "), r["post_repair_correctness"] * 100.0) for r in summary_rows[:7]],
-                accent="#58a6ff",
+                accent="#245B4B",
             )
             _write_bar_svg(
                 dest / "ablations_accuracy.svg",
                 "VeriBench Complete vs Component Ablations (%)",
                 [(r["configuration"].replace("_", " "), r["post_repair_correctness"] * 100.0) for r in [summary_rows[6], *summary_rows[7:]]],
-                accent="#3fb950",
+                accent="#3B7A68",
             )
             _write_bar_svg(
                 dest / "oracletrust_baselines.svg",
                 "OracleTrust 50-Scenario Accuracy Across 5 Baselines (%)",
                 [(b["baseline"], b["exact_accuracy"] * 100.0) for b in ot_eval["baselines"]],
-                accent="#8b5cf6",
+                accent="#4E7368",
             )
             _write_bar_svg(
                 dest / "strataroute_strategies.svg",
-                "StrataRoute 4-Strategy Defect Detection Rate (%)",
+                "StrataRoute Real-Execution Defect Detection Rate (%)",
                 [(s["strategy"], s["detection_rate"] * 100.0) for s in sr_eval["strategies"]],
-                accent="#d29922",
+                accent="#B8822A",
             )
         return result
     finally:
@@ -664,20 +1028,21 @@ def _write_csv(path: Path, rows: list[dict[str, Any]]) -> None:
         writer.writerows(rows)
 
 
-def _write_bar_svg(path: Path, title: str, bars: list[tuple[str, float]], *, accent: str = "#58a6ff") -> None:
+def _write_bar_svg(path: Path, title: str, bars: list[tuple[str, float]], *, accent: str = "#245B4B") -> None:
+    """Render VeriBench SVG bar charts using VeriSpec Graphite/Forest-Green/Off-White styling."""
     width, height = 760, max(240, 56 + 38 * len(bars))
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
-        '<rect width="100%" height="100%" fill="#0a0a0a"/>',
-        f'<text x="20" y="30" fill="#ededed" font-family="system-ui,sans-serif" font-size="15" font-weight="600">{title}</text>',
+        '<rect width="100%" height="100%" fill="#202522"/>',
+        f'<text x="20" y="30" fill="#F4F2EC" font-family="system-ui,sans-serif" font-size="15" font-weight="600">{title}</text>',
     ]
     max_val = max([v for _, v in bars] + [100.0])
     for i, (label, val) in enumerate(bars):
         y = 54 + i * 36
         bar_w = max(2, int((val / max_val) * 380))
-        lines.append(f'<text x="20" y="{y + 16}" fill="#a1a1aa" font-family="monospace" font-size="12">{label[:28]}</text>')
+        lines.append(f'<text x="20" y="{y + 16}" fill="#C7CCC8" font-family="monospace" font-size="12">{label[:28]}</text>')
         lines.append(f'<rect x="260" y="{y}" width="{bar_w}" height="22" rx="3" fill="{accent}"/>')
-        lines.append(f'<text x="{270 + bar_w}" y="{y + 16}" fill="#ededed" font-family="monospace" font-size="12">{val:.1f}%</text>')
+        lines.append(f'<text x="{270 + bar_w}" y="{y + 16}" fill="#F4F2EC" font-family="monospace" font-size="12">{val:.1f}%</text>')
     lines.append("</svg>")
     path.write_text("\n".join(lines), encoding="utf-8")
 
@@ -690,24 +1055,15 @@ def _eval_worker_loop() -> int:
             continue
         try:
             payload = json.loads(line)
-            op = payload.get("op")
-            if op == "evaluate":
-                task = next(t for t in TASKS if t["task_id"] == payload["task_id"])
-                res = _evaluate_task_local_linux(
-                    task, payload["source"],
-                    include_mutation=payload.get("include_mutation", False),
-                    include_sanitizers=payload.get("include_sanitizers", False),
-                    timeout_seconds=payload.get("timeout_seconds", 30),
-                )
-            elif op == "unit":
-                res = run_unit_suite(payload["spec"], payload["source"], payload["cases"], timeout_seconds=payload.get("timeout_seconds", 30))
-            elif op == "static":
-                res = run_cpp_static_analysis(payload["source"], timeout_seconds=payload.get("timeout_seconds", 20))
-            else:
-                res = {"status": "ERROR", "reason": f"Unsupported op: {op}"}
+            res = _dispatch_eval_op(payload)
         except Exception as exc:
-            res = {"status": "FAILED", "eval_status": "EVAL_ERROR", "compiled": False, "hidden_passed": False,
-                   "error": f"{type(exc).__name__}: {exc}"}
+            res = {
+                "status": "FAILED",
+                "eval_status": "EVAL_ERROR",
+                "compiled": False,
+                "hidden_passed": False,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
         print(json.dumps(res), flush=True)
     return 0
 

@@ -1,22 +1,14 @@
-# Release checklist
+# Release Readiness Checklist
 
-Current state: 2026-12-10.
+This checklist tracks repository verification status for release `v0.1.0`. Run `powershell -ExecutionPolicy Bypass -File .\audit\refresh_records.ps1` (plus `-IncludeWslChecks` on systems with WSL2 Ubuntu) to generate live, command-verified audit records.
 
-- [x] Host/runtime inventory recorded (`verispec hardware`: Ryzen 7 8840HS, 24 GB RAM, Radeon 780M APU, CPU baseline + Vulkan detection).
-- [x] Strict C++17 specification schema, ambiguity prompts, provenance evidence graph, SQLite migration, and human-review gate implemented and verified.
-- [x] OracleTrust provenance engine implemented with contextual precedence, transitive invalidation, active vs stale-superseded conflict tracking, fault-contamination analysis, counterfactual contract challenges, and 50-scenario evaluation (`0.90` accuracy, `1.00` F1 fault-contamination detection).
-- [x] Local `llama.cpp` runtime and SHA-256-pinned `Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf` configured (`0128...` optional `0.5B` draft evaluated at `1.0475x`, disabled by default).
-- [x] Job progress, streamed cancellation, bounded output retries, and structured ProofReceipt reporting implemented.
-- [x] Clang LibTooling AST-Lock executable (`verispec-ast-lock` with `-ast-dump-filter` fallback), lexical indexer (`verispec-indexer`), and RepoGraph incremental dependency indexing verified via CTest (`2/2` Linux, `1/1` Windows).
-- [x] TestOracle unit, RapidCheck property + shrinking, differential, metamorphic, 6-operator mutation (with `#include`/template guard), libFuzzer, static, ASan/UBSan/TSan paths implemented behind fail-closed Linux `bwrap` + `systemd-run`.
-- [x] Restricted Z3 ProofCraft (`RestrictedIntegerAndBoundsIR-v1`), bounded 3-attempt repair with rollback, deterministic counterexample minimization, and StrataRoute adaptive verification planner implemented and evaluated across all 4 strategies.
-- [x] EchoTrace-inspired React/TypeScript/Vite single-workspace UI redesigned (Dark & Light modes, Cytoscape provenance graph, code diff viewer, ProofReceipt inspector, live diagnostics drawer) with 0 external runtime URLs and 0 production `npm audit` vulnerabilities; live browser verification completed.
-- [x] 40-task VeriBench suite (`20 dev`, `10 validation`, `10 held_out`) created with strict `benchmarks/hidden/` isolation; `40/40` references passed and `40/40` seeded faults detected.
-- [x] Full empirical VeriBench study completed using live `Qwen2.5-Coder-7B` + WSL2 `bwrap` across all 20 Validation + Held-out tasks covering baselines `A–G` and all 5 ablations (`veribench_full_report.json`, CSVs, and 4 SVGs).
-- [x] Clean-room offline Linux application bundle (`verispec-offline-linux-v1.tar.gz`) built, SHA-256 verified, and cleanly tested under `PIP_NO_INDEX=1`.
-- [x] Three consecutive audit verification passes completed cleanly with matching `source_hash` and zero failures across all 99 unique Python tests (`81` Windows + `98` WSL2) and native CTests (`2/2` Linux, `1/1` Windows).
-
-Remaining external-scope caveat (documented transparently in `docs/KNOWN_LIMITATIONS.md`):
-- Independent external expert peer review of the task corpus and adversarial kernel/compiler sandbox escape testing beyond the `17/17` focused `bwrap` isolation suite remain outside local automated tooling; disposable VM isolation is recommended for untrusted hostile workloads.
-
-Release assessment: **RELEASE_READY_PASSED_ALL_3_AUDITS**.
+- [x] **Hardware & Local Inference Probe**: `verispec hardware` dynamically verifies CPU ISA flags, RAM fit, Vulkan APU capabilities (`never assumes dedicated VRAM`), compilers, and GGUF metadata without Ollama or cloud APIs.
+- [x] **Strict C++17 Specification Schema & Provenance**: Pydantic `C++17`-locked specification validation, per-ambiguity counterfactual resolution tracking, validated citation checks (`rejected_source_references`), and human-review gating.
+- [x] **OracleTrust Engine**: 9 evidence types, 8 typed edges, authority-preserving conflict detection (`HIGH_AUTHORITY_PRESERVED_LOW_REJECTED`), cycle-safe transitive invalidation, subject scoping, behavioral fault-contamination experiments, and 50-scenario evaluation (`oracletrust_eval.py`).
+- [x] **Local `llama.cpp` Runtime**: Pinned `Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf` (`Apache-2.0`), CPU baseline + optional `0.5B` draft speculative decoding benchmark (`1.0475x`, disabled by default).
+- [x] **AST-Lock & RepoGraph**: Clang LibTooling `verispec-ast-lock`, lexical fallback `verispec-indexer`, `compile_commands.json` flag loading, header-dependency cache invalidation, relative include resolution, and line-numbered context snippets (`CTest` verified).
+- [x] **TestOracle, Minimizer, ProofCraft & Bounded Repair**: Unit suite (including float tolerance, `NaN`/`inf`, zero-arg, continue-and-collect), RapidCheck, differential, metamorphic, 6-operator mutation, `libFuzzer`, `ddmin` + numeric shrinking, contradiction-safe Z3 proofs, and fail-closed allowlisted repair.
+- [x] **StrataRoute & ProofReceipt**: Mandatory budget preflight (`BUDGET_INSUFFICIENT`), AST-informed risk signals, real sandboxed 4-strategy defect-detection benchmark, actual `compiler --version` inspection, granular stage timings, and canonical SHA-256 `receipt_sha256`.
+- [x] **Single-Workspace Offline Studio**: React 19 + TypeScript + Vite UI themed strictly in Graphite (`#202522`), Warm Off-White (`#F4F2EC`), and Muted Forest Green (`#245B4B`), with lazy-loaded Cytoscape (`< 500 kB` chunks), 0 external URLs, 0 `npm audit` vulnerabilities, and live Chromium Dark/Light visual verification.
+- [x] **VeriBench 40-Task Suite**: Leak-free `A–G` baselines and 5 ablations without shared cross-config repair caching or oracle label leakage, executing StrataRoute verification plans and empirical sandbox checks (`artifacts/veribench/`).
+- [x] **GitHub Actions CI & Security Hygiene**: Tracked `src/verispec.egg-info/` removed, machine-specific user paths eliminated across scripts/code/docs, Windows + Linux + Frontend CI jobs passing cleanly.

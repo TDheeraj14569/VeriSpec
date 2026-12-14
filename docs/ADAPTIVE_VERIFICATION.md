@@ -2,15 +2,15 @@
 
 StrataRoute (`src/verispec/strataroute.py`) is an explicit, deterministic, resource-aware verification planner. Rather than masking heuristics behind "AI learning" terminology, it selects checks using transparent risk-weight-per-second prioritization under strict wall-clock and RAM budgets.
 
-## 1. Risk Categories (`detect_risks`)
-Inspects candidate C++17 source, specification completeness, `OracleTrust` status, and prior failures to detect:
-`memory`, `bounds`, `integer`, `concurrency`, `input`, `contract`, `syntax`, `test-quality`.
+## 1. Risk Categories (`detect_risks`, `analyze_risk_signals`)
+Uses structural AST features from `AST-Lock` (`ast_summary`, reporting `risk_signal_source: "ast_plus_structural"`) plus lexical fallback (`"lexical_structural_fallback"`), distinguishing pointer declarations/allocations/dereferences, array/container subscripts, signed arithmetic/division/shifts, loop bounds, concurrency primitives, input parsing, incomplete specifications, and `OracleTrust` status.
 
-## 2. Action Selection & Budgets (`plan_verification`)
-1. **Mandatory baseline**: `compile`, `static`, `unit`, and `boundary` execute first whenever tools are available.
-2. **Risk-weight / cost prioritization**: Additional checks (`asan`, `ubsan`, `tsan`, `property`, `differential`, `metamorphic`, `fuzz`, `mutation`, `z3`) are ranked by newly covered risk weight divided by measured local median duration (from `tool_run_metrics` in SQLite) or configured prior.
-3. **Hard resource & environment gating**: Checks whose estimated peak RAM exceeds `psutil.virtual_memory().available` or whose runtime cost exceeds remaining time budget are explicitly recorded in `unavailable_actions` with their skip reason.
-4. **Failure Escalation (`escalate_on_failure`)**: When initial sandbox verification reports `COMPILE_FAILED`, `RUN_FAILED`, `FAILED`, `FAILED_RUNTIME`, or `SANITIZER_FINDING`, StrataRoute schedules escalated follow-up diagnostics (`static` -> `ubsan` -> `asan` -> `minimizer` -> `repair`) inside the remaining job budget.
+## 2. Preflight & Action Selection (`plan_verification`)
+1. **Strict Mandatory Budget Preflight**: Baseline checks (`compile`, `static`, `unit`, `boundary`) are validated upfront against `time_budget_seconds`. If the budget cannot cover all mandatory checks, `plan_status` returns `BUDGET_INSUFFICIENT`, `mandatory_checks_satisfied` is `False`, and `remaining_budget_seconds` never turns negative.
+2. **Risk-Weight / Cost Prioritization**: Optional checks (`asan`, `ubsan`, `tsan`, `property`, `differential`, `z3`, `fuzz`, `mutation`) are ranked by newly covered risk utility divided by measured median cost (`historical_costs` from `tool_run_metrics`) or prior estimate.
+3. **Hard Resource & Environment Gating**: Checks exceeding available memory (`insufficient_memory_budget`) or remaining budget (`exceeds_remaining_time_budget`) are recorded explicitly in `skipped`.
+4. **Honest Statuses & Escalation**: `plan_status` distinguishes `PLAN_CREATED`, `PLAN_PARTIAL`, and `BUDGET_INSUFFICIENT`, with `verification_completed: False`. `escalate_on_failure` recommends `ubsan`, `asan`, `property`, `z3`, and `minimizer` on failure.
 
-## 3. 4-Strategy Empirical Comparison (`compare_planner_strategies`)
-Evaluates `fixed`, `all_available`, `randomized`, and `strataroute_adaptive` under matching time budgets (`POST /api/v1/strataroute/compare`), measuring defect detection rate, total cost in seconds, and detections per 100 verification seconds across canonical C++17 defect classes (heap OOB, signed overflow, data race, untrusted input crash, empty container UB, unreviewed contract).
+## 3. Strategy Comparison (`compare_planner_strategies` vs `simulate_planner_selection`)
+- On hosts with a live Linux `bubblewrap` sandbox (`execution_status: "EXECUTED"`, `mode: "real_sandbox_tool_execution"`), `compare_planner_strategies` genuinely executes selected verification tools (`verify_cpp`, `run_cpp_static_analysis`, unit/boundary harnesses, ASan, UBSan, RapidCheck property/differential suites, libFuzzer, and Z3) against 6 seeded-defect C++17 programs under shared `120s` budgets and measures true defect detections and wall-clock duration.
+- When no Linux sandbox is available (e.g., Windows hosts), it reports `execution_status: "BLOCKED"` (`defects_detected: 0`) alongside transparent selection overlap simulation (`simulate_planner_selection`).

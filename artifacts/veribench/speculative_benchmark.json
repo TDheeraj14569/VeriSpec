@@ -1,0 +1,173 @@
+{
+  "benchmark": "VeriSpec StrataRoute Speculative vs Ordinary Decoding",
+  "target_model": {
+    "path": "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf",
+    "size_bytes": 4683074336,
+    "sha256": "1664fccab734674a50763490a8c6931b70e3f2f8ec10031b54806d30e5f956b6",
+    "gguf": {
+      "compatible": true,
+      "path": "models/Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf",
+      "size_bytes": 4683074336,
+      "gguf_version": 3,
+      "tensor_count": 339,
+      "kv_count": 38,
+      "architecture": "qwen2",
+      "model_name": "Qwen2.5 Coder 7B Instruct",
+      "license": "apache-2.0",
+      "file_type": 15,
+      "quantization_version": 2,
+      "tokenizer_model": "gpt2",
+      "tokenizer_pre": "qwen2",
+      "trained_context_length": 32768,
+      "metadata": {
+        "general.architecture": "qwen2",
+        "general.type": "model",
+        "general.name": "Qwen2.5 Coder 7B Instruct",
+        "general.finetune": "Instruct",
+        "general.basename": "Qwen2.5-Coder",
+        "general.size_label": "7B",
+        "general.license": "apache-2.0",
+        "general.license.link": "https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct/blob/main/LICENSE",
+        "general.base_model.count": 1,
+        "general.base_model.0.name": "Qwen2.5 Coder 7B",
+        "general.base_model.0.organization": "Qwen",
+        "general.base_model.0.repo_url": "https://huggingface.co/Qwen/Qwen2.5-Coder-7B",
+        "general.tags": "<string_array:6>",
+        "general.languages": "<string_array:1>",
+        "qwen2.block_count": 28,
+        "qwen2.context_length": 32768,
+        "qwen2.embedding_length": 3584,
+        "qwen2.attention.head_count": 28,
+        "general.file_type": 15,
+        "tokenizer.ggml.model": "gpt2",
+        "tokenizer.ggml.pre": "qwen2",
+        "general.quantization_version": 2
+      }
+    }
+  },
+  "draft_model": {
+    "path": "Qwen2.5-Coder-0.5B-Instruct-Q4_K_M.gguf",
+    "size_bytes": 397808288,
+    "sha256": "0128e77564e43d40682f82d7ebe8a9abdf0c24c8f55fa85629f8cc156b1b6560",
+    "gguf": {
+      "compatible": true,
+      "path": "models/Qwen2.5-Coder-0.5B-Instruct-Q4_K_M.gguf",
+      "size_bytes": 397808288,
+      "gguf_version": 3,
+      "tensor_count": 290,
+      "kv_count": 38,
+      "architecture": "qwen2",
+      "model_name": "Qwen2.5 Coder 0.5B Instruct",
+      "license": "apache-2.0",
+      "file_type": 15,
+      "quantization_version": 2,
+      "tokenizer_model": "gpt2",
+      "tokenizer_pre": "qwen2",
+      "trained_context_length": 32768,
+      "metadata": {
+        "general.architecture": "qwen2",
+        "general.type": "model",
+        "general.name": "Qwen2.5 Coder 0.5B Instruct",
+        "general.finetune": "Instruct",
+        "general.basename": "Qwen2.5-Coder",
+        "general.size_label": "0.5B",
+        "general.license": "apache-2.0",
+        "general.license.link": "https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct/blob/main/LICENSE",
+        "general.base_model.count": 1,
+        "general.base_model.0.name": "Qwen2.5 Coder 0.5B",
+        "general.base_model.0.organization": "Qwen",
+        "general.base_model.0.repo_url": "https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B",
+        "general.tags": "<string_array:6>",
+        "general.languages": "<string_array:1>",
+        "qwen2.block_count": 24,
+        "qwen2.context_length": 32768,
+        "qwen2.embedding_length": 896,
+        "qwen2.attention.head_count": 14,
+        "general.file_type": 15,
+        "tokenizer.ggml.model": "gpt2",
+        "tokenizer.ggml.pre": "qwen2",
+        "general.quantization_version": 2
+      }
+    }
+  },
+  "tokenizer_compatible": true,
+  "context_size": 2048,
+  "gpu_layers": 99,
+  "ordinary": {
+    "status": "COMPLETED",
+    "mode": "ordinary",
+    "speculative_enabled": false,
+    "load_seconds": 8.499100199987879,
+    "peak_rss_bytes": 3517415424,
+    "mean_tokens_per_second": 11.9369,
+    "median_tokens_per_second": 11.9411,
+    "total_generation_seconds": 64.3392,
+    "runs": [
+      {
+        "prompt_id": "SPEC-BM-CLAMP",
+        "prompt_tokens": 85,
+        "generated_tokens": 256,
+        "elapsed_seconds": 21.53771560000314,
+        "time_to_first_token_seconds": null,
+        "tokens_per_second": 11.886125936214084
+      },
+      {
+        "prompt_id": "SPEC-BM-LOWERBOUND",
+        "prompt_tokens": 84,
+        "generated_tokens": 256,
+        "elapsed_seconds": 21.362977900003898,
+        "time_to_first_token_seconds": null,
+        "tokens_per_second": 11.983348070586793
+      },
+      {
+        "prompt_id": "SPEC-BM-GCD",
+        "prompt_tokens": 69,
+        "generated_tokens": 256,
+        "elapsed_seconds": 21.438541700001224,
+        "time_to_first_token_seconds": null,
+        "tokens_per_second": 11.941110714633421
+      }
+    ],
+    "wall_seconds": 80.3024
+  },
+  "speculative": {
+    "status": "COMPLETED",
+    "mode": "speculative",
+    "speculative_enabled": true,
+    "load_seconds": 11.51418929999636,
+    "peak_rss_bytes": 3752583168,
+    "mean_tokens_per_second": 12.5035,
+    "median_tokens_per_second": 12.5899,
+    "total_generation_seconds": 61.4805,
+    "runs": [
+      {
+        "prompt_id": "SPEC-BM-CLAMP",
+        "prompt_tokens": 85,
+        "generated_tokens": 256,
+        "elapsed_seconds": 21.334911300000385,
+        "time_to_first_token_seconds": null,
+        "tokens_per_second": 11.999112459398665
+      },
+      {
+        "prompt_id": "SPEC-BM-LOWERBOUND",
+        "prompt_tokens": 84,
+        "generated_tokens": 256,
+        "elapsed_seconds": 20.33371370000532,
+        "time_to_first_token_seconds": null,
+        "tokens_per_second": 12.58992842020457
+      },
+      {
+        "prompt_id": "SPEC-BM-GCD",
+        "prompt_tokens": 69,
+        "generated_tokens": 256,
+        "elapsed_seconds": 19.811836399996537,
+        "time_to_first_token_seconds": null,
+        "tokens_per_second": 12.921568441784869
+      }
+    ],
+    "wall_seconds": 79.7746
+  },
+  "speedup_ratio": 1.0475,
+  "recommend_enable_by_default": false,
+  "conclusion": "Speculative decoding achieved 1.0475x mean tok/s (12.5035 vs 11.9369 tok/s); not faster than ordinary decoding on this hardware; keep disabled by default."
+}

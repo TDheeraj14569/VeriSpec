@@ -1,255 +1,240 @@
 param(
-  [Parameter(Mandatory = $true)][string]$AuditTimestamp,
-  [string]$OfflineCleanRoomStatus = 'Fresh WSL2 /tmp extraction of artifacts/release/verispec-offline-linux-v1.tar.gz passed install-offline-linux.sh (--no-index, 35 wheels) and verify-offline-linux.sh (PIP_NO_INDEX=1, SHA256SUMS OK, 97 passed, 2 skipped, CTest 2/2, 40/40 VeriBench).'
+  [string]$AuditTimestamp = (Get-Date -Format 'o'),
+  [switch]$IncludeWslChecks,
+  [string]$WslPython = ''
 )
 $ErrorActionPreference = 'Stop'
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $includedFiles = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
-$excludedSegments = @('__pycache__', 'verispec.egg-info', 'node_modules', 'dist', 'build', '.pytest_cache', '.hypothesis')
+$excludedSegments = @('__pycache__', 'verispec.egg-info', 'node_modules', 'dist', 'build', 'build-mingw', '.pytest_cache', '.hypothesis')
 
-foreach ($directory in @('src', 'native', 'tests', 'scripts', 'frontend')) {
-  Get-ChildItem -LiteralPath (Join-Path $root $directory) -File -Recurse |
+foreach ($directory in @('src', 'native', 'tests', 'scripts', 'frontend', 'config', 'benchmarks', '.github')) {
+  $dirPath = Join-Path $root $directory
+  if (-not (Test-Path -LiteralPath $dirPath)) { continue }
+  Get-ChildItem -LiteralPath $dirPath -File -Recurse |
     Where-Object {
       $relative = $_.FullName.Substring($root.Length + 1)
       $segments = $relative.Split('\')
-      ($segments | Where-Object { $_ -in $excludedSegments }).Count -eq 0 -and
+      ($segments | Where-Object { $_ -in $excludedSegments -or $_ -like '*.egg-info' }).Count -eq 0 -and
         $_.Extension -ne '.pyc' -and $_.Name -ne 'tsconfig.tsbuildinfo'
     } |
     ForEach-Object { $includedFiles.Add($_) }
 }
 
-foreach ($relativePath in @(
-  'CMakeLists.txt',
-  'CMakePresets.json',
-  'pyproject.toml',
-  'requirements.lock',
-  '.env.example'
-)) {
+foreach ($relativePath in @('CMakeLists.txt', 'CMakePresets.json', 'pyproject.toml', 'requirements.lock', '.env.example')) {
   $path = Join-Path $root $relativePath
   if (Test-Path -LiteralPath $path -PathType Leaf) {
     $includedFiles.Add((Get-Item -LiteralPath $path))
   }
 }
 
-function Get-RelativePosixPath([System.IO.FileInfo]$File) {
-  return $File.FullName.Substring($root.Length + 1).Replace('\', '/')
-}
-
 $orderedMap = [System.Collections.Generic.SortedDictionary[string, System.IO.FileInfo]]::new([System.StringComparer]::Ordinal)
 foreach ($file in $includedFiles) {
-  $orderedMap[(Get-RelativePosixPath $file)] = $file
+  $rel = $file.FullName.Substring($root.Length + 1).Replace('\', '/')
+  $orderedMap[$rel] = $file
 }
-$orderedFiles = @($orderedMap.Values)
-$hasher = [System.Security.Cryptography.IncrementalHash]::CreateHash(
-  [System.Security.Cryptography.HashAlgorithmName]::SHA256
-)
+
+$hasher = [System.Security.Cryptography.IncrementalHash]::CreateHash([System.Security.Cryptography.HashAlgorithmName]::SHA256)
 foreach ($kv in $orderedMap.GetEnumerator()) {
-  $relativePath = $kv.Key
-  $hasher.AppendData([System.Text.Encoding]::UTF8.GetBytes($relativePath))
+  $hasher.AppendData([System.Text.Encoding]::UTF8.GetBytes($kv.Key))
   $hasher.AppendData([byte[]]@(0))
   $hasher.AppendData([System.IO.File]::ReadAllBytes($kv.Value.FullName))
 }
 $sourceHash = [BitConverter]::ToString($hasher.GetHashAndReset()).Replace('-', '').ToLowerInvariant()
-$hashScope = 'SHA-256 over sorted POSIX relative paths and raw file bytes across src, native, tests, scripts, frontend source/config, CMakeLists.txt, CMakePresets.json, pyproject.toml, requirements.lock, and .env.example (excludes __pycache__, egg-info, .pyc, .pytest_cache, .hypothesis, node_modules, frontend/dist, build, docs, audit, data, artifacts, and model weights).'
+$hashScope = 'SHA-256 over sorted POSIX relative paths and raw bytes across src, native, tests, scripts, frontend source/config, config, benchmarks, .github, CMakeLists.txt, CMakePresets.json, pyproject.toml, requirements.lock, and .env.example.'
 
-function New-TestCounts {
+Push-Location $root
+try {
+  $gitSha = (& git rev-parse HEAD 2>$null).Trim()
+  $gitDirty = [bool](& git status --porcelain 2>$null)
+} finally {
+  Pop-Location
+}
+
+$winPy = Join-Path $root '.venv\Scripts\python.exe'
+if (-not (Test-Path -LiteralPath $winPy)) {
+  $winPy = (Get-Command python -ErrorAction Stop).Source
+}
+
+function Invoke-LoggedCheck {
+  param([string]$Name, [scriptblock]$Action)
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  $oldDotenv = $env:PYTHON_DOTENV_DISABLED
+  $oldPref = $ErrorActionPreference
+  $env:PYTHON_DOTENV_DISABLED = '1'
+  $ErrorActionPreference = 'Continue'
+  $exitCode = 0
+  $text = ''
+  try {
+    $global:LASTEXITCODE = 0
+    $rawOut = & $Action 2>&1
+    $exitCode = [int]$global:LASTEXITCODE
+    $text = (($rawOut | ForEach-Object {
+      if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.ToString() } else { [string]$_ }
+    }) -join "`n").Trim()
+  } catch {
+    $exitCode = 1
+    $text = ($_ | Out-String).Trim()
+  } finally {
+    $ErrorActionPreference = $oldPref
+    if ($null -eq $oldDotenv) { Remove-Item env:PYTHON_DOTENV_DISABLED -ErrorAction SilentlyContinue } else { $env:PYTHON_DOTENV_DISABLED = $oldDotenv }
+    $sw.Stop()
+  }
+  $lines = @($text -split "`r?`n")
+  $tail = if ($lines.Count -gt 25) { ($lines[-25..-1] -join "`n") } else { $text }
   return [pscustomobject]@{
-    failed = 0
-    skipped = 0
-    test_count = 99
-    blocked = 0
-    passed = 99
-    aggregation_scope = '99 unique Python tests verified across supported native platforms: 81 passed (18 Linux-only skipped) on Windows, 98 passed (1 Windows-only skipped) on Ubuntu WSL2; 0 warnings.'
-    breakdown = [pscustomobject]@{
-      linux_pytest = '98 passed, 1 Windows-only skipped (0 warnings)'
-      linux_sandbox_integration = '17/17 passed (included in pytest)'
-      linux_api_suite = '32/32 passed (included in pytest)'
-      linux_ctest = '2/2 passed (verispec-indexer + LibTooling verispec-ast-lock)'
-      windows_python = '81 passed, 18 Linux-only skipped'
-      windows_ctest = '1/1 passed (verispec-indexer)'
-      veribench_trusted_smoke = '40/40 references passed, 40/40 seeded faults detected, 80/80 syntax-checked'
-    }
+    check = $Name
+    exit_code = $exitCode
+    status = if ($exitCode -eq 0) { 'PASSED' } else { 'FAILED' }
+    duration_seconds = [math]::Round($sw.Elapsed.TotalSeconds, 3)
+    output_tail = $tail
   }
 }
 
-$releaseTarSha = ''
-$shaFile = Join-Path $root 'artifacts\release\verispec-offline-linux-v1.tar.gz.sha256'
-if (Test-Path -LiteralPath $shaFile -PathType Leaf) {
-  $releaseTarSha = ((Get-Content -LiteralPath $shaFile -TotalCount 1) -split '\s+')[0]
+$checks = [System.Collections.Generic.List[object]]::new()
+
+# 1. Windows Python unit/API/regression suite
+$checks.Add((Invoke-LoggedCheck -Name 'windows_python_unittest' -Action {
+  & $winPy -m unittest discover -s tests 2>&1
+}))
+
+# 2. OracleTrust 7-case + 50-scenario evaluation & CLI smoke checks
+$checks.Add((Invoke-LoggedCheck -Name 'oracletrust_eval' -Action {
+  & $winPy -m verispec bench-oracletrust
+  if ($LASTEXITCODE -ne 0) { return }
+  @'
+import json
+from verispec.oracletrust_eval import run_oracletrust_baseline_comparison
+r = run_oracletrust_baseline_comparison()
+print(json.dumps({"scenario_count": r["scenario_count"], "baselines": [{k: b[k] for k in ("baseline", "exact_accuracy", "exact_matches", "false_acceptance_rate")} for b in r["baselines"]]}))
+'@ | & $winPy -
+}))
+$checks.Add((Invoke-LoggedCheck -Name 'cli_config_and_hardware' -Action {
+  & $winPy -m verispec config | Out-Null
+  if ($LASTEXITCODE -ne 0) { return }
+  & $winPy -m verispec hardware | Out-Null
+}))
+
+# 3. Static security, leak, and palette hygiene checks
+$checks.Add((Invoke-LoggedCheck -Name 'static_security_leak_and_palette_audit' -Action {
+  @'
+import json, pathlib, re, sys
+src_py = sorted(pathlib.Path("src/verispec").glob("*.py"))
+shell_true = [str(f) for f in src_py if "shell=True" in f.read_text(encoding="utf-8")]
+assert not shell_true, f"Forbidden shell=True in: {shell_true}"
+leaks = []
+for p in sorted(pathlib.Path("benchmarks/tasks").glob("*.json")):
+    obj = json.loads(p.read_text(encoding="utf-8"))
+    if obj.get("split") == "held_out" and any(k in obj for k in ("reference_code", "fixed_cases", "buggy_variants")):
+        leaks.append(p.name)
+assert not leaks, f"Held-out leaks in: {leaks}"
+ui_bad = []
+for f in pathlib.Path("frontend/src").rglob("*"):
+    if f.is_file():
+        t = f.read_text(encoding="utf-8", errors="ignore")
+        if re.search(r"EchoTrace|#58a6ff|#8b5cf6|#2563eb|#7c3aed|btn-violet", t, re.IGNORECASE):
+            ui_bad.append(str(f))
+assert not ui_bad, f"Forbidden UI brand/palette tokens in: {ui_bad}"
+print(f"Verified {len(src_py)} Python modules, 0 leaks, 0 forbidden UI tokens.")
+'@ | & $winPy -
+}))
+
+# 4. Frontend TypeScript build + production npm audit + offline URL check
+$checks.Add((Invoke-LoggedCheck -Name 'frontend_build_and_audit' -Action {
+  Push-Location (Join-Path $root 'frontend')
+  try {
+    npm run build
+    if ($LASTEXITCODE -ne 0) { return }
+    npm audit --omit=dev
+  } finally {
+    Pop-Location
+  }
+}))
+$checks.Add((Invoke-LoggedCheck -Name 'frontend_offline_bundle_check' -Action {
+  @'
+import pathlib, re
+url_pat = re.compile(r"https?://[^\s\"'<>)]+")
+bad = []
+for f in pathlib.Path("frontend/dist").rglob("*"):
+    if f.is_file() and f.suffix in {".html", ".js", ".css"}:
+        for m in url_pat.finditer(f.read_text(encoding="utf-8", errors="ignore")):
+            u = m.group(0)
+            if not any(ok in u for ok in ("w3.org", "apache.org", "reactjs.org", "react.dev", "127.0.0.1", "localhost")):
+                bad.append((f.name, u))
+assert not bad, f"External URLs found: {bad}"
+print("Verified 0 external CDN URLs in frontend/dist.")
+'@ | & $winPy -
+}))
+
+# 5. Optional Linux / WSL2 full sandbox, CTest, and 40-task VeriBench validation
+if ($IncludeWslChecks) {
+  $pySetup = if ($WslPython) { "PY='$WslPython'" } else { @'
+PY="${VERISPEC_PYTHON:-}"
+if [ -z "$PY" ] && [ -x "$HOME/.venvs/verispec/bin/python" ]; then PY="$HOME/.venvs/verispec/bin/python";
+elif [ -z "$PY" ] && [ -x ".venv/bin/python" ]; then PY=".venv/bin/python";
+elif [ -z "$PY" ]; then PY="$(command -v python3)"; fi
+'@ }
+  $checks.Add((Invoke-LoggedCheck -Name 'wsl_pytest_full_suite' -Action {
+    ($pySetup + "`nPYTHON_DOTENV_DISABLED=1 `"`$PY`" -m pytest -q tests`n").Replace("`r`n", "`n") |
+      & wsl --distribution Ubuntu --cd $root --exec bash -s
+  }))
+  $checks.Add((Invoke-LoggedCheck -Name 'wsl_veribench_40_task_validation' -Action {
+    ($pySetup + "`nPYTHON_DOTENV_DISABLED=1 `"`$PY`" -m verispec.benchmark_validation`n").Replace("`r`n", "`n") |
+      & wsl --distribution Ubuntu --cd $root --exec bash -s
+  }))
+  $checks.Add((Invoke-LoggedCheck -Name 'wsl_cmake_ctest_native' -Action {
+    "cmake --build build/linux -j4 && ctest --test-dir build/linux --output-on-failure`n" |
+      & wsl --distribution Ubuntu --cd $root --exec bash -s
+  }))
 }
 
-function Save-Record($Record, [string]$RelativePath) {
-  $json = $Record | ConvertTo-Json -Depth 40
-  $fullPath = Join-Path $root $RelativePath
-  [System.IO.File]::WriteAllText(
-    $fullPath,
-    $json + [Environment]::NewLine,
-    [System.Text.UTF8Encoding]::new($false)
-  )
+$anyFailed = ($checks | Where-Object { $_.exit_code -ne 0 }).Count -gt 0
+$overallStatus = if ($anyFailed) { 'FAILED' } elseif ($IncludeWslChecks) { 'PASSED' } else { 'HOST_PASSED_WSL_NOT_RUN' }
+
+$winUnitOutput = ($checks | Where-Object { $_.check -eq 'windows_python_unittest' }).output_tail
+$wslPytestOutput = ($checks | Where-Object { $_.check -eq 'wsl_pytest_full_suite' }).output_tail
+
+function Save-AuditFile([string]$RelativePath, $Payload) {
+  $json = $Payload | ConvertTo-Json -Depth 20
+  [System.IO.File]::WriteAllText((Join-Path $root $RelativePath), $json + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
 }
 
-$envCommon = [pscustomobject]@{
-  os = 'Windows 11 build 26200 x64'
-  python = '3.12.10 (Windows) / 3.14.4 (WSL2)'
-  hardware = 'AMD Ryzen 7 8840HS with Radeon 780M, 24 GB RAM'
-  cmake = '4.4.4'
-  cxx = 'MinGW g++/clang++ 22.1.8 (Windows); clang++ / LLVM 21 (WSL2)'
-  node = 'v24.19.0'
-  linux_worker = 'Ubuntu 26.04.1 LTS under WSL2; non-root uid 1000; bubblewrap 0.11.1; systemd user scopes; LLVM/Clang 21 LibTooling; Z3 5.5.0.'
-  model = 'Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf (SHA-256 1664fccab734674a50763490a8c6931b70e3f2f8ec10031b54806d30e5f956b6); optional 0.5B draft benchmarked at 1.0475x and kept disabled.'
+$meta = [pscustomobject]@{
+  audit_timestamp = $AuditTimestamp
+  git_commit = $gitSha
+  git_dirty = $gitDirty
+  source_hash = $sourceHash
+  source_hash_scope = $hashScope
+  file_count_hashed = $orderedMap.Count
+  wsl_checks_executed = [bool]$IncludeWslChecks
 }
 
-$pass1 = [pscustomobject]@{
+Save-AuditFile 'audit\pass_1_functional.json' ([pscustomobject]@{
   pass = 1
-  title = 'Functional, logical, and integration audit'
-  timestamp = $AuditTimestamp
-  source_hash = [pscustomobject]@{
-    value = $sourceHash
-    algorithm = 'SHA-256'
-    scope = $hashScope
-    file_count = $orderedFiles.Count
-  }
-  environment = $envCommon
-  build_configuration = 'Windows MinGW lexical indexer (CTest 1/1) + Linux WSL2 Release build with VERISPEC_BUILD_AST_LOCK=ON (CTest 2/2: indexer + LibTooling AST).'
-  status = 'PASSED'
-  full_scope_success = $true
-  test_counts = (New-TestCounts)
-  commands = @(
-    [pscustomobject]@{
-      command = '.\scripts\test.ps1; .\scripts\verify_release.ps1'
-      exit_code = 0
-      result = 'pip check OK; 81/99 Windows tests passed (18 Linux-only skipped); VeriBench 40/40 smoke passed; frontend tsc + vite build OK; npm audit --omit=dev 0 vulnerabilities; Windows CTest 1/1 passed.'
-    },
-    [pscustomobject]@{
-      command = 'WSL Ubuntu: ./scripts/test.sh && ./scripts/verify_release.sh'
-      exit_code = 0
-      result = 'pip check OK; 98 passed, 1 Windows-only skipped (0 warnings); VeriBench 40/40 references + 40/40 faults; CMake + CTest 2/2 passed; frontend tsc + vite build passed.'
-    },
-    [pscustomobject]@{
-      command = 'WSL Ubuntu: python scripts/run-veribench-experiments.py --splits validation,held_out'
-      exit_code = 0
-      result = 'Real Qwen2.5-Coder-7B + bwrap 20-task experiment across baselines A-G and 5 ablations + StrataRoute 4-strategy comparison exported to artifacts/veribench/ and benchmarks/results/.'
-    },
-    [pscustomobject]@{
-      command = 'WSL Ubuntu: python scripts/benchmark_speculative.py'
-      exit_code = 0
-      result = 'Ordinary 7B: 11.94 tok/s (3.52 GB RSS) vs Speculative 7B+0.5B: 12.50 tok/s (3.75 GB RSS, 1.0475x); speculative decoding disabled by default in config/model.yaml.'
-    }
-  )
-  other_checks = @(
-    [pscustomobject]@{ check = 'OracleTrust 50-scenario evaluation'; status = 'PASS'; result = 'oracletrust_complete accuracy=0.90, fault-detection Precision/Recall/F1=1.00/1.00/1.00 vs existing_test_only=0.30 and llm_only=0.16.' },
-    [pscustomobject]@{ check = 'Native C++ indexer & AST-Lock'; status = 'PASS'; result = 'Linux CTest 2/2 (verispec-indexer + LibTooling verispec-ast-lock with -ast-dump-filter fallback); Windows CTest 1/1.' },
-    [pscustomobject]@{ check = 'TestOracle, RapidCheck & 6-op Mutator'; status = 'PASS'; result = 'RapidCheck shrinking verified inside bwrap; mutator skips #include headers and template type args cleanly.' },
-    [pscustomobject]@{ check = 'ProofCraft Z3 & StrataRoute'; status = 'PASS'; result = 'RestrictedIntegerAndBoundsIR-v1 Z3 prover + StrataRoute 4-strategy empirical benchmark verified.' },
-    [pscustomobject]@{ check = 'EchoTrace React/TS UI & API integration'; status = 'PASS'; result = 'Dark/Light themes, Cytoscape provenance graph, diff viewer, ProofReceipt, diagnostics drawer verified in live browser (0 console errors).' }
-  )
-  findings = @(
-    [pscustomobject]@{ id = 'F1-1'; severity = 'resolved'; status = 'resolved'; finding = 'Non-root WSL2 bwrap worker and Windows launcher operate with fail-closed native safety.' },
-    [pscustomobject]@{ id = 'F1-2'; severity = 'note'; status = 'documented'; finding = '40-task VeriBench suite (20 dev, 10 validation, 10 held_out) evaluated empirically with Qwen2.5-Coder-7B; external independent academic review noted in docs/KNOWN_LIMITATIONS.md.' }
-  )
-  sequence_result = 'Audit Pass 1 PASSED: all 99 unique Python tests, CTest targets, 40-task VeriBench suite, 50-scenario OracleTrust benchmark, speculative decoding comparison, and live browser UI passed with zero warnings.'
-}
+  audit_name = 'functional_and_integration'
+  status = $overallStatus
+  metadata = $meta
+  checks = @($checks | Where-Object { $_.check -in @('windows_python_unittest', 'oracletrust_eval', 'cli_config_and_hardware', 'wsl_pytest_full_suite', 'wsl_veribench_40_task_validation', 'wsl_cmake_ctest_native') })
+})
 
-$pass2 = [pscustomobject]@{
+Save-AuditFile 'audit\pass_2_security.json' ([pscustomobject]@{
   pass = 2
-  title = 'Security, resource, and sandbox isolation audit'
-  timestamp = $AuditTimestamp
-  source_hash = [pscustomobject]@{
-    value = $sourceHash
-    algorithm = 'SHA-256'
-    scope = $hashScope
-    file_count = $orderedFiles.Count
-  }
-  environment = $envCommon
-  status = 'PASSED'
-  full_scope_success = $true
-  tested_security_boundary = 'Ubuntu WSL2 non-root bubblewrap 0.11.1 + systemd-run --user memory/swap scopes; private workspace, read-only /usr, unshared network, RLIMIT/NOFILE/tasks caps, wall-timeout process-tree killing, bounded stdio, fail-closed non-Linux guard, shell=False everywhere.'
-  test_counts = (New-TestCounts)
-  commands = @(
-    [pscustomobject]@{
-      command = 'WSL Ubuntu: pytest -v tests/test_sandbox_integration.py'
-      exit_code = 0
-      result = '17/17 Linux sandbox isolation tests passed (mount/net confinement, ASan heap check, RLIMIT_AS, RLIMIT_FSIZE, fork/process reaping, systemd MemoryMax, libFuzzer crash capture, RapidCheck shrinking, candidate/oracle TU isolation, replay).'
-    },
-    [pscustomobject]@{
-      command = 'WSL Ubuntu: pytest -v tests/test_api.py'
-      exit_code = 0
-      result = '32/32 passed covering workspace traversal 403 rejection, fail-closed sandbox BLOCKED receipts, review gating, conflict blocking, hash-checked replay, and held-out route protection.'
-    },
-    [pscustomobject]@{
-      command = 'Static Python/Frontend/Benchmark security & leak scan'
-      exit_code = 0
-      result = 'shell_true_hits=[]; frontend_dist_external_urls=[]; held_out_public_leakage=[]; .gitignore covers .env, models/*.gguf, artifacts/, data/, *.sqlite3.'
-    }
-  )
-  evidence = @(
-    [pscustomobject]@{ check = 'Subprocess invocation hygiene'; status = 'PASS'; result = '0 shell=True calls across all 30 modules in src/verispec/.' },
-    [pscustomobject]@{ check = 'Offline frontend asset purity'; status = 'PASS'; result = '0 external HTTP/HTTPS runtime or CDN URLs in frontend/dist; 0 npm production vulnerabilities.' },
-    [pscustomobject]@{ check = 'Held-out oracle isolation'; status = 'PASS'; result = '40 public task descriptors exclude reference_code, fixed_cases, and buggy_variants for held_out tasks (isolated in benchmarks/hidden/).' },
-    [pscustomobject]@{ check = 'Linux namespace & cgroup containment'; status = 'PASS'; result = '17/17 Linux sandbox integration tests passed cleanly.' },
-    [pscustomobject]@{ check = 'Threat model honesty'; status = 'DOCUMENTED'; result = 'docs/SECURITY_THREAT_MODEL.md and docs/KNOWN_LIMITATIONS.md document kernel/compiler escape scope bounds and recommend disposable VMs for hostile code.' }
-  )
-  findings = @(
-    [pscustomobject]@{ id = 'S2-1'; severity = 'resolved'; status = 'resolved'; finding = 'All 17 sandbox boundary tests, API security checks, static subprocess checks, and offline frontend asset scans passed.' }
-  )
-  sequence_result = 'Audit Pass 2 PASSED: zero shell=True usages, zero external frontend URLs, zero held-out leakage, zero npm production vulnerabilities, and 17/17 WSL2 bubblewrap sandbox boundary tests passed.'
-}
+  audit_name = 'security_static_and_isolation'
+  status = $overallStatus
+  metadata = $meta
+  checks = @($checks | Where-Object { $_.check -in @('static_security_leak_and_palette_audit', 'frontend_offline_bundle_check', 'wsl_pytest_full_suite') })
+})
 
-$pass3 = [pscustomobject]@{
+Save-AuditFile 'audit\pass_3_release.json' ([pscustomobject]@{
   pass = 3
-  title = 'Clean-room, reproducibility, and release audit'
-  timestamp = $AuditTimestamp
-  source_hash = [pscustomobject]@{
-    value = $sourceHash
-    algorithm = 'SHA-256'
-    scope = $hashScope
-    file_count = $orderedFiles.Count
-  }
-  environment = $envCommon
-  status = 'PASSED'
-  full_scope_success = $true
-  release_assessment = 'RELEASE_READY_PASSED_ALL_3_AUDITS'
-  offline_release_archive = [pscustomobject]@{
-    path = 'artifacts/release/verispec-offline-linux-v1.tar.gz'
-    sha256 = $releaseTarSha
-    wheelhouse_count = 35
-    model = 'Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf'
-  }
-  test_counts = (New-TestCounts)
-  commands = @(
-    [pscustomobject]@{
-      command = '.\scripts\test.ps1; .\scripts\verify_release.ps1'
-      exit_code = 0
-      result = 'Consecutive Windows reproducibility pass: 81 passed (18 skipped), CTest 1/1, frontend build & npm audit 0 vulnerabilities.'
-    },
-    [pscustomobject]@{
-      command = 'WSL Ubuntu: ./scripts/test.sh && ./scripts/verify_release.sh'
-      exit_code = 0
-      result = 'Consecutive Linux reproducibility pass: 98 passed (1 skipped, 0 warnings), CTest 2/2, 40/40 VeriBench validation, frontend tsc/build.'
-    },
-    [pscustomobject]@{
-      command = 'WSL Ubuntu clean-room /tmp unpack + install-offline-linux.sh + verify-offline-linux.sh'
-      exit_code = 0
-      result = $OfflineCleanRoomStatus
-    }
-  )
-  evidence = @(
-    [pscustomobject]@{ check = 'Archive checksum integrity'; status = 'PASS'; result = "artifacts/release/verispec-offline-linux-v1.tar.gz SHA-256 ($releaseTarSha) verified OK." },
-    [pscustomobject]@{ check = 'Clean-room offline installation'; status = 'PASS'; result = $OfflineCleanRoomStatus },
-    [pscustomobject]@{ check = 'Pinned dependency locks'; status = 'PASS'; result = 'requirements.lock (35 wheels) and frontend/package-lock.json verified cleanly with pip check and npm audit.' },
-    [pscustomobject]@{ check = 'Consecutive determinism across Passes 1-3'; status = 'PASS'; result = "Source SHA-256 $sourceHash identical across Pass 1, Pass 2, and Pass 3." }
-  )
-  findings = @(
-    [pscustomobject]@{ id = 'R3-1'; severity = 'resolved'; status = 'resolved'; finding = 'Three consecutive full-scope verification passes and clean-room offline Linux bundle validation succeeded.' }
-  )
-  sequence_result = 'Audit Pass 3 PASSED: consecutive Windows/Linux full suites, SHA-256 archive verification, and isolated offline /tmp clean-room install + verify passed with zero errors.'
+  audit_name = 'release_build_and_packaging'
+  status = $overallStatus
+  metadata = $meta
+  checks = @($checks)
+})
+
+Write-Output "Audit records updated cleanly ($overallStatus) at $AuditTimestamp (commit=$gitSha, dirty=$gitDirty, hashed_files=$($orderedMap.Count))."
+if ($anyFailed) {
+  exit 1
 }
-
-Save-Record $pass1 'audit/pass_1_functional.json'
-Save-Record $pass2 'audit/pass_2_security.json'
-Save-Record $pass3 'audit/pass_3_release.json'
-
-Write-Output ('Updated audit/pass_1_functional.json, pass_2_security.json, pass_3_release.json')
-Write-Output ('Source SHA-256: ' + $sourceHash)
-Write-Output ('Included source files: ' + $orderedFiles.Count)

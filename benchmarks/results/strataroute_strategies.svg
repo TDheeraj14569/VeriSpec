@@ -1,16 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="760" height="240" viewBox="0 0 760 240">
-<rect width="100%" height="100%" fill="#0a0a0a"/>
-<text x="20" y="30" fill="#ededed" font-family="system-ui,sans-serif" font-size="15" font-weight="600">StrataRoute 4-Strategy Defect Detection Rate (%)</text>
-<text x="20" y="70" fill="#a1a1aa" font-family="monospace" font-size="12">fixed</text>
-<rect x="260" y="54" width="63" height="22" rx="3" fill="#d29922"/>
-<text x="333" y="70" fill="#ededed" font-family="monospace" font-size="12">16.7%</text>
-<text x="20" y="106" fill="#a1a1aa" font-family="monospace" font-size="12">all_available</text>
-<rect x="260" y="90" width="316" height="22" rx="3" fill="#d29922"/>
-<text x="586" y="106" fill="#ededed" font-family="monospace" font-size="12">83.3%</text>
-<text x="20" y="142" fill="#a1a1aa" font-family="monospace" font-size="12">randomized</text>
-<rect x="260" y="126" width="253" height="22" rx="3" fill="#d29922"/>
-<text x="523" y="142" fill="#ededed" font-family="monospace" font-size="12">66.7%</text>
-<text x="20" y="178" fill="#a1a1aa" font-family="monospace" font-size="12">strataroute_adaptive</text>
-<rect x="260" y="162" width="253" height="22" rx="3" fill="#d29922"/>
-<text x="523" y="178" fill="#ededed" font-family="monospace" font-size="12">66.7%</text>
+<rect width="100%" height="100%" fill="#202522"/>
+<text x="20" y="30" fill="#F4F2EC" font-family="system-ui,sans-serif" font-size="15" font-weight="600">StrataRoute Real-Execution Defect Detection Rate (%)</text>
+<text x="20" y="70" fill="#C7CCC8" font-family="monospace" font-size="12">fixed</text>
+<rect x="260" y="54" width="63" height="22" rx="3" fill="#B8822A"/>
+<text x="333" y="70" fill="#F4F2EC" font-family="monospace" font-size="12">16.7%</text>
+<text x="20" y="106" fill="#C7CCC8" font-family="monospace" font-size="12">all_available</text>
+<rect x="260" y="90" width="316" height="22" rx="3" fill="#B8822A"/>
+<text x="586" y="106" fill="#F4F2EC" font-family="monospace" font-size="12">83.3%</text>
+<text x="20" y="142" fill="#C7CCC8" font-family="monospace" font-size="12">randomized</text>
+<rect x="260" y="126" width="253" height="22" rx="3" fill="#B8822A"/>
+<text x="523" y="142" fill="#F4F2EC" font-family="monospace" font-size="12">66.7%</text>
+<text x="20" y="178" fill="#C7CCC8" font-family="monospace" font-size="12">strataroute_adaptive</text>
+<rect x="260" y="162" width="380" height="22" rx="3" fill="#B8822A"/>
+<text x="650" y="178" fill="#F4F2EC" font-family="monospace" font-size="12">100.0%</text>
 </svg>

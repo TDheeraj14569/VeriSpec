@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import platform
 import shutil
+import subprocess
 import unittest
 
 from verispec.oracletrust_engine import (
@@ -133,6 +134,15 @@ class OracleTrustSandboxExperimentTests(unittest.TestCase):
             and getattr(os, "geteuid", lambda: 0)() != 0
             and find_cpp_compiler() is not None
         )
+        if ready and os.getenv("VERISPEC_REQUIRE_SANDBOX_TESTS") != "1":
+            try:
+                probe = subprocess.run(
+                    ["bwrap", "--unshare-user", "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "/bin/true"],
+                    capture_output=True, text=True, timeout=5, check=False, shell=False,
+                )
+                ready = probe.returncode == 0
+            except OSError:
+                ready = False
         if not ready:
             self.skipTest("requires verified Linux bubblewrap sandbox")
         spec = {

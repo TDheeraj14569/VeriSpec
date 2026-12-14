@@ -91,12 +91,17 @@ class SpecMutationProofCraftTests(unittest.TestCase):
             output_contract="returns a",
             model_assumptions=["Assume a >= 0"],
             user_confirmed_decisions=["Confirm empty returns 0"],
-            source_references=["ev-1"],
+            source_references=["ev-1", "ev-fabricated"],
         ))
-        prov = classify_requirement_provenance(spec)
-        self.assertEqual(prov["explicit_user_requirements"], ["Confirm empty returns 0"])
+        prov = classify_requirement_provenance(
+            spec,
+            available_evidence=[{"node_id": "ev-1", "node_type": "CONTRACT", "validation_state": "VALIDATED"}],
+        )
+        self.assertEqual(prov["explicit_user_requirements"], ['Confirm empty returns 0'])
         self.assertEqual(prov["evidence_supported_requirements"], ["ev-1"])
-        self.assertEqual(prov["model_inferred_assumptions"], ["Assume a >= 0"])
+        self.assertEqual(prov["rejected_source_references"], ["ev-fabricated"])
+        self.assertIn("returns a", prov["model_inferred_assumptions"])
+        self.assertEqual(prov["model_inferred_assumptions"], ["Assume a >= 0", "returns a"])
 
     def test_mutation_all_six_operators_and_boundary_inputs(self):
         src = """

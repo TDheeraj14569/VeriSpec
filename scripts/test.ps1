@@ -4,6 +4,7 @@ $pythonExe = Join-Path $repoRoot '.venv\Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $pythonExe)) { throw 'Create the project virtual environment before running tests.' }
 
 Push-Location $repoRoot
+$env:PYTHON_DOTENV_DISABLED = '1'
 try {
   & $pythonExe -m pip check
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -24,13 +24,31 @@ from verispec.testoracle import run_generated_property_suite, run_rapidcheck_sui
 from verispec.veribench_tasks import get_development_task, evaluate_development_task
 
 
-LINUX_SANDBOX_READY = (
-    platform.system() == "Linux"
-    and shutil.which("bwrap") is not None
-    and shutil.which("systemd-run") is not None
-    and find_cpp_compiler() is not None
-    and os.geteuid() != 0
-)
+import subprocess
+
+
+def _linux_sandbox_ready() -> bool:
+    if (
+        platform.system() != "Linux"
+        or shutil.which("bwrap") is None
+        or shutil.which("systemd-run") is None
+        or find_cpp_compiler() is None
+        or os.geteuid() == 0
+    ):
+        return False
+    if os.getenv("VERISPEC_REQUIRE_SANDBOX_TESTS") == "1":
+        return True
+    try:
+        probe = subprocess.run(
+            ["bwrap", "--unshare-user", "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "/bin/true"],
+            capture_output=True, text=True, timeout=5, check=False, shell=False,
+        )
+        return probe.returncode == 0
+    except OSError:
+        return False
+
+
+LINUX_SANDBOX_READY = _linux_sandbox_ready()
 
 
 @unittest.skipUnless(LINUX_SANDBOX_READY, "requires a non-root Linux worker, bubblewrap, and a C++ compiler")

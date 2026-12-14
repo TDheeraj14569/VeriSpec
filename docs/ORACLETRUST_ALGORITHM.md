@@ -24,11 +24,13 @@
    - Contradictions involving already-`STALE` legacy artifacts are preserved in `stale_superseded_conflicts` for auditability, preventing invalidated legacy tests from poisoning freshly `CONTRACT`-supported post-fix tests as `CONTRADICTED`.
 3. **Authority-Anchored Support Propagation (`supported_via_chain`)**:
    - Only `VALIDATED`, non-stale authoritative roots (`CONTRACT`, `REQUIREMENT`, `DOCUMENTATION`, `REFERENCE_BEHAVIOUR`) propagate `SUPPORTS`/`REFINES` over `VALIDATED` edges to `VALIDATED` target claims.
-4. **Structural & Semantic Claim Contradiction Extraction (`detect_claim_contradictions`)**:
+4. **Subject-Scoped & Authority-Preserving Contradiction Detection (`detect_claim_contradictions`)**:
+   - Claims are scoped by explicit `specification_id`, function/symbol subject (`_extract_subject`), and parameter-labeled numeric intervals (`Parameter width values in [1, 100]` vs `height in [200, 500]` do not collide).
    - Beyond explicit `CONTRADICTS` edges, extracts canonical `ClaimSignature` features:
      - **Domain intervals `[low, high]`**: flags disjoint numeric bounds (`DISJOINT_DOMAIN_INTERVALS` / `DOMAIN_INTERVAL_CONFLICT`).
      - **Polarity pairs**: detects conflicting empty-input semantics (`returns 0` vs `returns -1` vs `throws` vs `invalid`), case sensitivity, strict vs non-decreasing ordering, duplicate preservation vs deduplication, negative domain support, floor vs truncating division, and no-throw vs exception rules (`STRUCTURAL_CLAIM_CONFLICT`).
      - **Assertion conflicts**: extracts `fn(args) == expected` claims across nodes and flags differing expected values for identical `(fn, args)` (`ORACLE_ASSERTION_CONFLICT` / `ORACLE_ASSERTION_MISMATCH`).
+   - **Authority Preservation (`_authority_conflict_resolution`)**: Validated high-authority evidence (`CONTRACT`, `REQUIREMENT`, `DOCUMENTATION`) is never downgraded to `CONTRADICTED` solely by an unverified `MODEL_INFERENCE` guess (`HIGH_AUTHORITY_PRESERVED_LOW_REJECTED`, `has_any_disagreements: True`, `has_conflicts: False`); only competing validated or peer-authority claims block generation until resolved (`REQUIRES_HUMAN_DECISION`).
 5. **Explicit 6-Label Node Classification (`EvidenceClass`)**:
    `STALE` → `CONTRADICTED` → `INFERRED` → `SUPPORTED` → `INCONCLUSIVE` → `UNVERIFIED`. Ambiguous or tied conflicts are never resolved by majority vote; generation is gated (`BLOCKED_CONTRADICTION`) until human review resolves them.
 
@@ -44,7 +46,7 @@ Given an unchanged test harness executed inside the Linux sandbox on a known bug
 
 ## 4. Counterfactual Contract Challenges (`generate_counterfactual_challenges`)
 
-Identifies unresolved semantic axes from types and specification text (`empty_container_behavior`, `negative_input_semantics`, `duplicate_element_handling`, `signed_overflow_boundary`) and constructs concrete C++ discriminating calls (e.g., `fn([])`, `fn(-7)`, `fn([2, 2, 1])`, `fn(INT_MAX)`) linking candidate interpretations to supporting evidence IDs. Leaves specification `UNRESOLVED` until explicit confirmation.
+Identifies unresolved semantic axes from types and specification text (`empty_container_behavior`, `negative_input_semantics`, `duplicate_element_handling`, `signed_overflow_boundary`), tracks confirmations per individual `ambiguity_id` (confirming one axis leaves remaining axes unresolved), filters `supporting_evidence_ids` strictly to validated non-stale non-model-inferred evidence matching the specific interpretation, and constructs concrete C++ discriminating calls (`fn([])`, `fn(-7)`, `fn([2, 2, 1])`, `fn(INT_MAX)`). Leaves specification `UNRESOLVED` until all surfaced ambiguities have explicit confirmation or authoritative support.
 
 ## 5. Complexity & Documented Limitations
 

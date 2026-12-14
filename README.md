@@ -1,103 +1,123 @@
 # VeriSpec
 
-**Evidence-Aware Offline LLM Code Generation, Test-Oracle Auditing, Adaptive Verification, and Bounded Self-Repair for C++17**
+**Evidence-Aware Offline LLM C++17 Code Generation, Test-Oracle Auditing, Adaptive Verification, and Bounded Self-Repair.**
 
-VeriSpec is a locally deployable C++17 verification workspace designed to run completely offline on resource-constrained developer machines (verified on Windows 11 + WSL2 Ubuntu 26.04, AMD Ryzen 7 8840HS, 24 GB RAM, Radeon 780M iGPU). Rather than trusting raw LLM output or unverified existing regression tests as infallible ground truth, **VeriSpec treats tests, traces, docs, and LLM claims as typed provenance evidence (`OracleTrust`)** before compiling and verifying untrusted C++17 code inside fail-closed Linux `bubblewrap` isolation.
+> [!IMPORTANT]
+> **Execution & Hardware Scope:** Untrusted C++17 compilation, sanitizer runs, differential harnesses, fuzzing, and mutation tests fail closed as `BLOCKED` on native Windows unless routed through Linux/WSL2 `bubblewrap` isolation. Local CPU `llama.cpp` inference (`Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf`, `4.68 GB` disk, `~7.90–8.03 GiB` total benchmark peak RSS) is the primary baseline; experimental GPU acceleration (Vulkan/speculative decoding) is only used when hardware measurements fit cleanly within memory budgets.
 
----
-
-## Core Subsystems
-
-1. **Local Inference Adapter (`llama.cpp`)** — `src/verispec/inference.py`, `src/verispec/gguf_meta.py`
-   - Direct loopback management of `llama-server` (CPU baseline or Vulkan APU offload); zero dependency on Ollama or external model APIs.
-   - Startup GGUF v2/v3 header & tokenizer check, trained context limit verification, SHA-256 pinning, host memory budget check, request cancellation, and token/latency tracking.
-   - Controlled speculative decoding (`Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf` + `0.5B-Instruct` draft) benchmarked at `1.0475x` (`12.50` vs `11.94 tok/s`), disabled by default in `config/model.yaml`.
-
-2. **Structured Specification Engine** — `src/verispec/specification.py`, `src/verispec/schemas.py`
-   - Strict Pydantic schemas enforcing separation between **explicit user requirements**, **evidence-supported constraints**, and **model-inferred assumptions**.
-   - Deterministic interval (`low > high`), signature arity, and polarity contradiction detection plus ambiguity disclosure prior to code generation.
-
-3. **OracleTrust (Principal Research Contribution)** — `src/verispec/oracletrust_engine.py`, `src/verispec/oracletrust_eval.py`
-   - Typed 9-node / 8-edge provenance graph persisted in SQLite (`CONTRACT` > `REQUIREMENT` > `DOCUMENTATION`/`REFERENCE_BEHAVIOUR` > `BUG_REPORT` > `TEST_ASSERTION` > `IMPLEMENTATION_VERSION`/`OBSERVATION` > `MODEL_INFERENCE`).
-   - Cycle-safe transitive `INVALIDATES`/`STALE` propagation (without allowing stale legacy assertions to poison newly `CONTRACT`-supported post-fix tests).
-   - Structural claim conflict detection (disjoint numeric intervals, polarity contradictions, assertion conflicts), discriminating counterfactual challenge generation, and sandboxed buggy-vs-corrected **fault-contamination experiments**.
-
-4. **AST-Lock & RepoGraph** — `native/ast_lock/`, `native/indexer/`, `src/verispec/ast_lock.py`, `src/verispec/repograph.py`
-   - Clang LibTooling binary (`verispec-ast-lock`, LLVM 21) extracting namespaces, classes/fields, functions/methods, calls, and references cleanly without stdlib AST header bloat; portable `clang++ -ast-dump=json` with automatic `-ast-dump-filter` retry on Windows.
-   - Incremental SHA-256 cached dependency graph (`RepoGraph`) with reverse call/include impact analysis and affected-test discovery.
-
-5. **TestOracle, Counterexample Minimizer & Bounded Self-Repair** — `src/verispec/testoracle.py`, `src/verispec/minimizer.py`, `src/verispec/repair.py`
-   - Independent C++17 unit/boundary harnesses, Hypothesis & bundled **RapidCheck** property suites with native shrinking, differential & metamorphic checks, `libFuzzer` crash capture, and a 6-operator fallback C++ mutator (`relational`, `arithmetic`, `boolean`, `boundary`, `return_value`, `statement_deletion`).
-   - Delta debugging (`ddmin`) failure minimizer verifying failure preservation before diagnosis.
-   - Bounded self-repair (up to 3 attempts) rejecting unsafe operations (`system`, `popen`, `exec*`, inline `asm`), target symbol deletion, AST signature mismatches, or any regression breaking previously passing tests (`REJECTED_REGRESSION`), with revision rollback.
-
-6. **StrataRoute, ProofCraft & ProofReceipt** — `src/verispec/strataroute.py`, `src/verispec/proofcraft.py`, `src/verispec/receipt.py`
-   - Transparent risk-weight-per-second verification planner with `ToolRunMetrics` history calibration, memory caps, and failure escalation.
-   - Z3 (`v5.5.0`) formal checks over mathematical integers & bounded array-index safety (`RestrictedIntegerAndBoundsIR-v1` + SMT-LIB2 export).
-   - Cryptographically hashed `ProofReceipt` records recording exact checks run, skipped checks, sanitizer/compiler/inference telemetry, and explicit `INCONCLUSIVE` states on compile-only artifacts.
-
-7. **Fail-Closed Linux Sandbox (`WSL2 + bubblewrap + systemd-run`)** — `src/verispec/sandbox.py`
-   - `--unshare-all`, restricted read-only mounts, `--clearenv`, non-root UID check, `systemd-run --user` `MemoryMax=2G`, `MemorySwapMax=0`, `TasksMax=64`, `RLIMIT_CPU`/`FSIZE`/`NOFILE`/`CORE`, `shell=False` subprocesses, and fail-closed refusal on unisolated hosts.
-
-8. **Offline Workspace UI (EchoTrace-Styled Dark / Light Studio)** — `frontend/`
-   - Single-workspace React 19 + TypeScript + Vite 8 application with interactive **Cytoscape** provenance graph, side-by-side **LCS code diff**, revision rollback, AST-Lock/RepoGraph inspector, ProofReceipt & StrataRoute cards, and collapsible Diagnostics/VeriBench/Z3 drawer — bundled 100% offline with zero CDN dependencies.
+![VeriSpec Studio — Graphite, Warm Off-White & Forest Green Workspace](docs/assets/verispec-workspace.png)
 
 ---
 
-## Empirical Evaluation Summary (`VeriBench`)
+## Core Architecture
 
-Evaluated locally with `Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf` (`Vulkan`, `temperature=0.0`, `seed=42`) and WSL2 `bubblewrap` verification across all **20 unseen Validation (`VS-V01..VS-V10`) and Held-Out (`VS-021..VS-030`)** C++17 tasks (`40` total tasks verified in corpus including `VS-001..VS-020` Development split):
+VeriSpec runs as a **local, modular monolithic** Python + C++17 engine (`llama.cpp` + FastAPI + Clang LibTooling + Z3 + Linux `bubblewrap` + React/TypeScript UI) with **zero external cloud LLM API calls** once local weights and compilers are installed.
 
-| Configuration | Compile% | 1st Hidden% | Post-Repair% | Fault Det. P/R | False Accept% | Med Latency | Peak RSS |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| `A_raw_model` | 75.0% | 65.0% | 65.0% | 0.00 / 0.00 | 10.0% | 11.70s | 4.06 GiB |
-| `B_spec_extraction` | 85.0% | 75.0% | 75.0% | 0.00 / 0.00 | 10.0% | 26.87s | 4.06 GiB |
-| `C_compiler_feedback` | 85.0% | 75.0% | 80.0% | 0.00 / 0.00 | 10.0% | 27.34s | 4.08 GiB |
-| `D_ordinary_tests` | 85.0% | 75.0% | 80.0% | 0.00 / 0.00 | 5.0% | 27.59s | 4.21 GiB |
-| `E_oracletrust` | 85.0% | 75.0% | 80.0% | **1.00 / 1.00** | **0.0%** | 27.43s | 4.21 GiB |
-| `G_complete_system` | **85.0%** | **75.0%** | **80.0%** | **1.00 / 1.00** | **0.0%** | 27.43s | 4.23 GiB |
-| `ablation_no_oracletrust` | 85.0% | 75.0% | 80.0% | 0.00 / 0.00 | 5.0% | 27.59s | 4.27 GiB |
-| `ablation_no_testoracle` | 85.0% | 75.0% | 80.0% | 1.00 / 1.00 | 10.0% | 27.34s | 4.27 GiB |
-| `ablation_no_repair` | 85.0% | 75.0% | 75.0% | 1.00 / 1.00 | 0.0% | 26.87s | 4.27 GiB |
-
-- **OracleTrust 50-Scenario Labeled Evaluation** (`src/verispec/oracletrust_eval.py`):
-  `oracletrust_complete`: **90.0% exact accuracy**, **1.00 fault-contamination F1**, **11.9% false-acceptance rate** (vs `30.0%` / `83.3% FAR` for `existing_test_only`, `46.0%` / `40.5% FAR` for `documentation_only`, `16.0%` / `90.5% FAR` for `llm_only`, and `72.0%` / `16.7% FAR` for `evidence_rule_basic`).
-- **StrataRoute 4-Strategy Cost Comparison** (`120s` budget, 6 defect classes): `strataroute_adaptive` matches randomized defect detection (**66.7%**) in **435s** vs `655s` (`-33.6%` verification time) and `630s` for exhaustive (`83.3%`), whereas fixed baseline detects only `16.7%` (`270s`).
-
-Raw machine-readable reports, CSV summaries, and SVG charts live under `benchmarks/results/` and `artifacts/veribench/`.
+1. **OracleTrust Evidence-Provenance Engine** — `src/verispec/oracletrust_engine.py` *(Principal Research Contribution)*
+   - Typed SQLite-backed provenance graph (**9 node types**, **8 relationship types**).
+   - Source-authority tiering without collapsing provenance validity and conflict participation into a single numeric score; transitive invalidation/stale propagation (cycle-safe); contradiction detection across intervals, booleans, and contract assertions; controlled buggy-vs-corrected fault-contamination trials (`CONFIRMED FAULT-ENFORCING` vs `SUSPECTED FAULT-ENFORCING` vs `CONFLICTING` vs `UNVERIFIED` vs `NOT FAULT-ENFORCING IN THE TESTED CASE`); and scoped per-ambiguity counterfactual contract challenges.
+2. **AST-Lock & RepoGraph** — `native/ast_lock/`, `src/verispec/ast_lock.py`, `src/verispec/repograph.py`
+   - Real C++17 Clang LibTooling semantic extractor (`verispec_ast_lock`) indexing functions, methods, classes, namespaces, parameters, overloads, includes, and call/reference locations; `compile_commands.json` parsing + header-hash incremental cache invalidation; bounded line-numbered context snippets; honest reduced-capability lexical/Tree-sitter fallback reporting when LibTooling or compilation databases are unavailable.
+3. **Structured Specification Engine** — `src/verispec/specification.py`, `src/verispec/schemas.py`
+   - Strict Pydantic schema rejecting malformed JSON or unsupported C++ standards (strict `C++17` scope in this release); separates `explicit_user_requirements`, verified `evidence_supported_requirements`, and `model_inferred_assumptions` per requirement; exposes unresolved ambiguities explicitly without auto-confirming them.
+4. **TestOracle & Counterexample Minimizer** — `src/verispec/testoracle.py`, `src/verispec/minimizer.py`
+   - Independent separate-translation-unit C++17 test harnesses for unit, boundary, NaN/Inf/ULP float, differential, metamorphic, RapidCheck property-based testing (`third_party/rapidcheck`), coverage-guided libFuzzer harnesses, and operator/statement mutation testing (with documented Mull compatibility diagnostics & C++ AST/source fallback mutator).
+   - Shrinking + generalized `ddmin` delta debugging (`Counterexample Minimizer`), always rerunning the reduced input in the sandbox before reporting a minimized failing witness.
+5. **ProofCraft & StrataRoute** — `src/verispec/proofcraft.py`, `src/verispec/strataroute.py`
+   - Z3-backed restricted formal checker for integer arithmetic pre/postconditions, bounded loops, and symbolic array-index bounds (`VERIFIED_FOR_SPECIFIED_PROPERTY`, `COUNTEREXAMPLE_FOUND`, `UNKNOWN`, `TIMEOUT`, `UNSUPPORTED`); blocks unvalidated or contradictory assumptions so vacuous truth never returns `VERIFIED`.
+   - Deterministic cost-vs-risk verification planner (`StrataRoute`) using AST-Lock semantic risk signals, strict mandatory-budget preflight (`BUDGET_INSUFFICIENT`), calibrated empirical timings, and failure-triggered escalation.
+6. **Bounded Self-Repair & ProofReceipt** — `src/verispec/repair.py`, `src/verispec/receipt.py`
+   - Configurable bounded repair loop (`max_attempts=2..3`) with fail-closed acceptance allowlists, regression preservation, AST-Lock validation, rollback on regression or budget exhaustion, and full reproducible JSON/SHA-256 verification receipts (`PASSED`, `FAILED`, `NOT_RUN`, `UNSUPPORTED`, `INCONCLUSIVE`, `TIMEOUT` — no synthetic "correctness %").
+7. **Sandboxed C++17 Execution & Offline Studio** — `src/verispec/sandbox.py`, `frontend/`
+   - Fail-closed non-root Linux `bubblewrap` (`--unshare-user --unshare-net --ro-bind` runtime filesystem, compiler-only write scope, stripped host env), optional `systemd-run` memory/CPU bounds, `shell=False` everywhere, and a custom **Graphite (`#202522`) / Warm Off-White (`#F4F2EC`) / Muted Forest Green (`#245B4B`)** offline workspace (with split vendor chunks < 500 kB and zero external CDN requests).
 
 ---
 
-## Quick Start
+## Initial Empirical Results (`VeriBench`)
 
-### 1. Run Complete Verification Suites
-```powershell
-# Windows (Core, OracleTrust, Spec Engine, AST-Lock, ProofCraft, API, CLI, Frontend build)
-.\scripts\verify_release.ps1
+Evaluated locally on **20 unseen Validation (`VS-V01..VS-V10`) and Held-Out (`VS-021..VS-030`)** C++17 tasks (out of `40` curated benchmark tasks including `VS-001..VS-020` Development split) with **`Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf`** (`temperature=0.0`, `seed=42`, CPU `llama.cpp` inference in WSL2, real `bubblewrap` sandboxed compilation, ASan/UBSan, Z3, and mutation scoring; **no leaked `probe["contaminated"]` oracle labels**, **no cross-configuration repair cache**, and real execution of StrataRoute verification plans):
 
-# WSL2 Ubuntu (All 99+ tests including live bubblewrap, ASan/UBSan, RapidCheck, libFuzzer, 40-task corpus validation)
-wsl --distribution Ubuntu -- bash -lc './scripts/verify_release.sh'
-```
+### Pipeline Baselines (`A–G`) and Component Ablations (`N = 20`)
 
-### 2. Launch Local Workspace (`http://127.0.0.1:8000`)
-```powershell
-.\scripts\run-api.ps1
-```
-Or launch inside WSL2 Ubuntu for combined UI + live Linux sandbox execution:
+| Configuration | Compile | 1st-Attempt | Post-Repair (Wilson 95% CI) | Repair (Ok/Need) | Fault Probes (Prec / Rec) | False-Accept | Med / P95 (s) | Verif (s) | Peak RAM |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`A_raw_model`** | 15/20 (75.0%) | 14/20 (70.0%) | 14/20 (70.0%, `[0.4810, 0.8545]`) | 0/0 (`—`) | `n/a` / 0.0% (`0/8`) | 1/20 (5.0%) | 67.3 / 154.6 | 4.8 | 7.90 GiB |
+| **`B_spec_extraction`** | 18/20 (90.0%) | 16/20 (80.0%) | 16/20 (80.0%, `[0.5840, 0.9193]`) | 0/0 (`—`) | `n/a` / 0.0% (`0/8`) | 2/20 (10.0%) | 124.9 / 163.6 | 13.8 | 7.90 GiB |
+| **`C_compiler_feedback`** | 18/20 (90.0%) | 16/20 (80.0%) | 17/20 (85.0%, `[0.6396, 0.9476]`) | 1/2 (50.0%) | `n/a` / 0.0% (`0/8`) | 2/20 (10.0%) | 123.8 / 245.9 | 23.0 | 7.94 GiB |
+| **`D_ordinary_tests`** | 18/20 (90.0%) | 16/20 (80.0%) | 17/20 (85.0%, `[0.6396, 0.9476]`) | 2/10 (20.0%) | `n/a` / 0.0% (`0/8`) | 1/20 (5.0%) | 149.1 / 768.1 | 108.1 | 8.03 GiB |
+| **`E_oracletrust`** | 18/20 (90.0%) | 16/20 (80.0%) | 17/20 (85.0%, `[0.6396, 0.9476]`) | 1/2 (50.0%) | **100.0% / 100.0% (`8/8`)** | 2/20 (10.0%) | 124.8 / 247.1 | 18.2 | 8.03 GiB |
+| **`F_adaptive_verification`** | 18/20 (90.0%) | 16/20 (80.0%) | 16/20 (80.0%, `[0.5840, 0.9193]`) | 0/0 (`—`) | **100.0% / 100.0% (`8/8`)** | 2/20 (10.0%) | 128.6 / 168.0 | 18.3 | 8.03 GiB |
+| **`G_complete_system`** | 18/20 (90.0%) | 16/20 (80.0%) | **17/20 (85.0%, `[0.6396, 0.9476]`)** | **1/2 (50.0%)** | **100.0% / 100.0% (`8/8`)** | 2/20 (10.0%) | 129.3 / **252.9** | **28.4** | 8.03 GiB |
+| `ablation_no_oracletrust` | 18/20 (90.0%) | 16/20 (80.0%) | 17/20 (85.0%, `[0.6396, 0.9476]`) | 2/10 (20.0%) | `n/a` / 0.0% (`0/8`) | 1/20 (5.0%) | 161.6 / 882.8 | 130.4 | 8.03 GiB |
+| `ablation_no_ast_lock` | 18/20 (90.0%) | 16/20 (80.0%) | 17/20 (85.0%, `[0.6396, 0.9476]`) | 1/2 (50.0%) | 100.0% / 100.0% (`8/8`) | 2/20 (10.0%) | 129.8 / 252.9 | 26.1 | 8.03 GiB |
+| `ablation_no_testoracle` | 18/20 (90.0%) | 16/20 (80.0%) | 17/20 (85.0%, `[0.6396, 0.9476]`) | 1/2 (50.0%) | 100.0% / 100.0% (`8/8`) | 2/20 (10.0%) | 129.8 / 238.6 | 21.7 | 8.03 GiB |
+| `ablation_no_adaptive_verification` | 18/20 (90.0%) | 16/20 (80.0%) | 17/20 (85.0%, `[0.6396, 0.9476]`) | 1/2 (50.0%) | 100.0% / 100.0% (`8/8`) | 2/20 (10.0%) | 125.5 / 248.4 | 17.5 | 8.03 GiB |
+| `ablation_no_repair` | 18/20 (90.0%) | 16/20 (80.0%) | 16/20 (80.0%, `[0.5840, 0.9193]`) | 0/0 (`—`) | 100.0% / 100.0% (`8/8`) | 2/20 (10.0%) | 129.4 / 168.5 | 18.6 | 8.03 GiB |
+
+- **Configuration Legend:** `A_raw_model` (bare prompt, no repair), `B_spec_extraction` (structured C++17 contract prompt, no repair), `C_compiler_feedback` (+ compiler-guided repair), `D_ordinary_tests` (+ candidate assertions without OracleTrust filtering), `E_oracletrust` (+ blind OracleTrust graph contamination filtering), `F_adaptive_verification` (`E` + live StrataRoute ASan/UBSan/static/Z3 execution, no repair), `G_complete_system` (full pipeline + AST-Lock + TestOracle + Minimizer + Bounded Self-Repair). Mean mutation score on spec-based runs: `85.54%` (`0.8554`). Regression introduction rate: `0.0%` across all repair configs.
+- **Honest Takeaways:**
+  1. **Specification extraction** improved first-attempt compilation from `15/20 (75.0%)` to `18/20 (90.0%)` and hidden correctness from `14/20 (70.0%)` to `16/20 (80.0%)`; bounded compiler/test repair recovered `1/2` failing compiles (`17/20 = 85.0%`).
+  2. **OracleTrust (`E` & `G` vs `D` & `ablation_no_oracletrust`)** detected `8/8` (`100.0%` precision, `100.0%` recall) contaminated probes from evidence structure alone—eliminating `8` wasted repair loops (`10 -> 2` repair triggers), improving repair yield (`20.0% -> 50.0%`), cutting P95 latency **`3.0x–3.5x`** (`768.1s / 882.8s -> 252.9s`), and cutting mean verification overhead **`3.8x–4.6x`** (`108.1s / 130.4s -> 28.4s`).
+  3. **Honest `N=20` Ablation Note:** On this `20`-task slice, `ablation_no_ast_lock`, `ablation_no_testoracle`, and `ablation_no_adaptive_verification` also ended at `17/20 (85.0%)` because the two unresolved tasks either exhausted `max_attempts=2` or had subtle semantic edge bugs absent from visible examples (`2/20` false accepts). Their benefit appears in verification coverage and sanitizer/static depth (`28.4s` vs `17.5s` adaptive execution) rather than a post-hoc accuracy bump on this sample size.
+
+### Independent OracleTrust (`50` Scenarios) & Real-Execution StrataRoute (`6` Defect Classes)
+
+- **OracleTrust 50-Scenario Evaluation ([`oracletrust_baselines.csv`](artifacts/veribench/oracletrust_baselines.csv)):**
+  - `existing_test_only`: `15/50` (`30.0%` exact), precision `n/a (0 positive predictions)`, recall `0.0%`, false-accept `83.3%`
+  - `documentation_only`: `23/50` (`46.0%` exact), precision `n/a (0 positive predictions)`, recall `0.0%`, false-accept `40.5%`
+  - `llm_only`: `8/50` (`16.0%` exact), precision `n/a (0 positive predictions)`, recall `0.0%`, false-accept `90.5%`
+  - `evidence_rule_basic`: `36/50` (`72.0%` exact), `16/23` (`69.6%` precision), `16/16` (`100.0%` recall), false-accept `16.7%`
+  - **`oracletrust_complete`**: **`45/50` (`90.0%` exact)**, **`16/16` (`100.0%` precision)**, **`16/16` (`100.0%` recall)**, false-accept **`11.9%`**
+- **StrataRoute Real-Execution Defect Detection (`120s` per-case budget, 6 real buggy C++17 programs):**
+  - `fixed`: `1/6` (`16.7%`, `20.05s` real wall) · `all_available`: `5/6` (`83.3%`, `25.20s` real wall) · `randomized`: `4/6` (`66.7%`, `17.38s` real wall) · **`strataroute_adaptive`**: **`6/6` (`100.0%`, `19.11s` real wall)**
+- **Experimental Speculative Decoding ([`speculative_benchmark.json`](artifacts/veribench/speculative_benchmark.json)):** `Qwen2.5-Coder-7B` + `0.5B` draft achieved only `1.0475x` (`12.50 vs 11.94 tok/s`), below threshold—therefore **disabled by default**.
+
+Raw CSV/JSON reports and charts live under [benchmarks/results/](benchmarks/results/) and [artifacts/veribench/](artifacts/veribench/).
+
+---
+
+## 60-Second Quick Start
+
+### Linux / WSL2 (Full Verification Sandbox + C++17 Toolchain)
+
+> [!NOTE]
+> **Ubuntu 24.04 & 26.04 AppArmor Note:** Modern Ubuntu/WSL2 kernels restrict unprivileged user namespaces for `bubblewrap` unless permitted via sysctl or an AppArmor profile (see [Sandbox Configuration](docs/SANDBOX_CONFIGURATION.md)).
+
 ```bash
-wsl --distribution Ubuntu -- bash -lc './scripts/run-api-wsl.sh'
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.lock && pip install -e . --no-deps
+cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release -DVERISPEC_BUILD_AST_LOCK=ON
+cmake --build build/linux -j && ctest --test-dir build/linux --output-on-failure
+python3 -m pytest -v tests
 ```
 
-### 3. Further Documentation
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- [docs/ORACLETRUST_ALGORITHM.md](docs/ORACLETRUST_ALGORITHM.md)
-- [docs/VERIBENCH_METHODOLOGY.md](docs/VERIBENCH_METHODOLOGY.md)
-- [docs/ADAPTIVE_VERIFICATION.md](docs/ADAPTIVE_VERIFICATION.md)
-- [docs/SECURITY_THREAT_MODEL.md](docs/SECURITY_THREAT_MODEL.md)
-- [docs/MODEL_SETUP.md](docs/MODEL_SETUP.md)
-- [docs/HARDWARE_COMPATIBILITY.md](docs/HARDWARE_COMPATIBILITY.md)
-- [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md)
-- [docs/INSTALLATION.md](docs/INSTALLATION.md)
-- [docs/RUNNING.md](docs/RUNNING.md)
-- [docs/TESTING.md](docs/TESTING.md)
-- [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md)
+Run the frontend build & API workspace locally:
+
+```bash
+npm --prefix frontend ci && npm --prefix frontend run build
+verispec serve   # opens offline UI + FastAPI backend on http://127.0.0.1:8000
+```
+
+### Windows Host + WSL2 Bridge
+
+Windows hosts run Python unit/API/OracleTrust/ProofCraft suites natively and delegate untrusted C++17 compilation/sanitization/fuzzing to WSL2 or `scripts\verify_release.ps1`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\verify_release.ps1
+```
+
+### Local Model & License Notice
+
+- Recommended open-weight model: **`Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf`** (**Apache-2.0**; see [`licenses/THIRD_PARTY_NOTICES.md`](licenses/THIRD_PARTY_NOTICES.md) and [`docs/MODEL_SETUP.md`](docs/MODEL_SETUP.md)). Verify GGUF compatibility and RAM headroom before loading; external model endpoints remain disabled in core runtime.
+
+---
+
+## Key Documentation
+
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Monolithic runtime boundaries & data flows
+- [`docs/ORACLETRUST_DESIGN.md`](docs/ORACLETRUST_DESIGN.md) & [`docs/ORACLETRUST_ALGORITHM.md`](docs/ORACLETRUST_ALGORITHM.md) — Formal provenance & decision algorithm
+- [`docs/VERIBENCH_METHODOLOGY.md`](docs/VERIBENCH_METHODOLOGY.md) — Leak-free experimental protocol, formulas, & ablations
+- [`docs/ADAPTIVE_VERIFICATION.md`](docs/ADAPTIVE_VERIFICATION.md) — StrataRoute risk/cost planning & ProofCraft bounds
+- [`docs/SANDBOX_CONFIGURATION.md`](docs/SANDBOX_CONFIGURATION.md) & [`docs/SECURITY_THREAT_MODEL.md`](docs/SECURITY_THREAT_MODEL.md) — `bubblewrap` hardening & threat model
+- [`docs/KNOWN_LIMITATIONS.md`](docs/KNOWN_LIMITATIONS.md) — Honest boundaries & open research limitations
+- [`docs/AI_AGENT_VERIFICATION.md`](docs/AI_AGENT_VERIFICATION.md) & [`docs/RELEASE_CHECKLIST.md`](docs/RELEASE_CHECKLIST.md) — Reproducible offline QA & release audit protocol

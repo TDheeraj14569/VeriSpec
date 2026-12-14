@@ -23,5 +23,5 @@ All runtime dependencies are pinned in `requirements.lock` (Python), `package-lo
 - **Optional Draft Model (Experimental / Disabled by Default)**: `Qwen2.5-Coder-0.5B-Instruct-Q4_K_M.gguf` (`397,808,288` bytes, SHA-256 `0128e77564e43d40682f82d7ebe8a9abdf0c24c8f55fa85629f8cc156b1b6560`, License: **Apache-2.0**).
 
 ## Offline Frontend Workspace (`frontend/`)
-- **React 19 + TypeScript 5 + Vite 8**: Bundled locally into `frontend/dist/`.
+- **React 19 + TypeScript + Vite 8**: Bundled locally into `frontend/dist/`.
 - **lucide-react** (ISC) & **cytoscape** (MIT): Offline icon set and interactive OracleTrust provenance graph visualization, with zero external CDN fonts or scripts at runtime.

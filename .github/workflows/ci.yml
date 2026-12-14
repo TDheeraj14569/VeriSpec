@@ -26,10 +26,11 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.lock
 
-      - name: Install C++17 & LLVM/Clang LibTooling toolchains
+      - name: Install C++17, LLVM/Clang LibTooling & Bubblewrap toolchains
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build clang llvm-dev libclang-dev libclang-cpp-dev libzstd-dev zlib1g-dev libxml2-dev libedit-dev libffi-dev libcurl4-openssl-dev
+          sudo apt-get install -y bubblewrap cmake ninja-build clang llvm-dev libclang-dev libclang-cpp-dev libzstd-dev zlib1g-dev libxml2-dev libedit-dev libffi-dev libcurl4-openssl-dev
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
       - name: Install pinned Python packages
         run: |
@@ -50,12 +51,12 @@ jobs:
             exit 1
           }
 
-      - name: Syntax & static security checks
+      - name: Syntax, security, leak, portability & palette hygiene checks
         run: |
           bash -n scripts/*.sh
           python -m compileall -q src tests scripts
           python - <<'PY'
-          import json, pathlib
+          import json, pathlib, re
           src_files = sorted(pathlib.Path("src/verispec").glob("*.py"))
           shell_true = [str(f) for f in src_files if "shell=True" in f.read_text(encoding="utf-8")]
           assert not shell_true, f"Forbidden shell=True in: {shell_true}"
@@ -65,7 +66,23 @@ jobs:
               if obj.get("split") == "held_out" and any(k in obj for k in ("reference_code", "fixed_cases", "buggy_variants")):
                   leak.append(p.name)
           assert not leak, f"Held-out leakage in public task specs: {leak}"
-          print(f"Static checks passed ({len(src_files)} source files, 0 leaks).")
+          bad_ui = []
+          for f in pathlib.Path("frontend/src").rglob("*"):
+              if f.is_file():
+                  t = f.read_text(encoding="utf-8", errors="ignore")
+                  if re.search(r"EchoTrace|#58a6ff|#8b5cf6|#2563eb|#7c3aed|btn-violet", t, re.IGNORECASE):
+                      bad_ui.append(str(f))
+          assert not bad_ui, f"Forbidden palette/branding in: {bad_ui}"
+          bad_paths = []
+          forbidden_user = "dheer"
+          for root in ("src", "scripts", "docs"):
+              for f in pathlib.Path(root).rglob("*"):
+                  if f.is_file() and f.suffix in {".py", ".sh", ".ps1", ".md", ".yml", ".yaml"}:
+                      t = f.read_text(encoding="utf-8", errors="ignore")
+                      if f"/home/{forbidden_user}" in t or f"\\Users\\{forbidden_user}" in t:
+                          bad_paths.append(str(f))
+          assert not bad_paths, f"Hardcoded machine path in: {bad_paths}"
+          print(f"Static hygiene passed ({len(src_files)} source files, 0 leaks, 0 forbidden tokens/paths).")
           PY
 
       - name: Run Python test suite & VeriBench 40-task validation
@@ -139,11 +156,10 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Install dependencies, type-check, build & audit
+      - name: Install dependencies, TypeScript + Vite build & audit
         working-directory: frontend
         run: |
           npm ci
-          npx tsc --noEmit
           npm run build
           npm audit --omit=dev
 
