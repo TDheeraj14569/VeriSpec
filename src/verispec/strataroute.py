@@ -341,7 +341,8 @@ def escalate_on_failure(
             if candidate in tools and candidate not in already_executed:
                 escalation.append(candidate)
     if failure_status in {"RUN_FAILED", "UNIT_FAILED", "PROPERTY_FAILED", "SANITIZER_FINDING"}:
-        escalation.append("minimizer")
+        if "minimizer" in tools and "minimizer" not in already_executed:
+            escalation.append("minimizer")
     return escalation
 
 

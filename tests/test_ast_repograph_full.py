@@ -1,6 +1,7 @@
 """Unit and integration tests for AST-Lock semantic validation and RepoGraph indexing."""
 from __future__ import annotations
 
+import json
 import shutil
 import tempfile
 import unittest
@@ -122,6 +123,45 @@ class RepoGraphTests(unittest.TestCase):
             context = retrieve_relevant_context(third, "need compute_total and add_safe")
             matched_paths = [m["path"] for m in context["matches"]]
             self.assertIn("engine.cpp", matched_paths)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_parent_relative_include_resolution_with_duplicate_basenames(self):
+        tmp = Path(tempfile.mkdtemp(prefix="verispec-repograph-inc-"))
+        try:
+            (tmp / "include" / "util").mkdir(parents=True)
+            (tmp / "src" / "sub" / "deep").mkdir(parents=True)
+            (tmp / "include" / "util" / "helper.hpp").write_text("int util_v();\n", encoding="utf-8")
+            (tmp / "src" / "common.hpp").write_text("int root_common();\n", encoding="utf-8")
+            (tmp / "src" / "sub" / "common.hpp").write_text("int sub_common();\n", encoding="utf-8")
+            (tmp / "src" / "sub" / "impl.cpp").write_text(
+                '#include "../common.hpp"\nint use_parent() { return root_common(); }\n',
+                encoding="utf-8",
+            )
+            (tmp / "src" / "sub" / "deep" / "leaf.cpp").write_text(
+                '#include "../../common.hpp"\n#include "util/helper.hpp"\nint leaf() { return root_common(); }\n',
+                encoding="utf-8",
+            )
+            (tmp / "compile_commands.json").write_text(
+                json.dumps([
+                    {
+                        "directory": str(tmp),
+                        "file": str(tmp / "src" / "sub" / "deep" / "leaf.cpp"),
+                        "arguments": ["clang++", "-std=c++17", f"-I{tmp / 'include'}", "-c", "src/sub/deep/leaf.cpp"],
+                    }
+                ]),
+                encoding="utf-8",
+            )
+            idx = index_repository(tmp, max_ast_files=20, ast_time_budget_seconds=15)
+            edges = {
+                (e["from_file"], e["to_file"])
+                for e in idx.get("edges", [])
+                if e.get("type") == "INCLUDES"
+            }
+            self.assertIn(("src/sub/impl.cpp", "src/common.hpp"), edges)
+            self.assertNotIn(("src/sub/impl.cpp", "src/sub/common.hpp"), edges)
+            self.assertIn(("src/sub/deep/leaf.cpp", "src/common.hpp"), edges)
+            self.assertIn(("src/sub/deep/leaf.cpp", "include/util/helper.hpp"), edges)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

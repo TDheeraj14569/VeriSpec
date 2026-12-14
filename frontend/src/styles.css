@@ -500,6 +500,7 @@ textarea.mono,
   color: var(--text-primary);
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
   transition: all 0.16s ease;
@@ -598,6 +599,10 @@ textarea.mono,
   .workspace-grid {
     grid-template-columns: 1fr;
     overflow-y: auto;
+  }
+
+  .code-wrap {
+    min-height: 240px;
   }
 }
 

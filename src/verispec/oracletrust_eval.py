@@ -79,8 +79,8 @@ def build_labeled_oracletrust_scenarios() -> list[dict[str, Any]]:
     for sid, c_a, c_b in contradiction_specs:
         add(sid, "contradictory_test", "REJECT_CONFLICTING",
             nodes=[
-                {"node_id": "n1", "node_type": "REQUIREMENT", "content": c_a, "source": "spec_a", "origin": "user", "validation_state": "VALIDATED"},
-                {"node_id": "n2", "node_type": "TEST_ASSERTION", "content": c_b, "source": "test_b", "origin": "user", "validation_state": "VALIDATED"},
+                {"node_id": "n1", "node_type": "REQUIREMENT", "content": c_a, "source": "spec_a", "origin": "user", "validation_state": "VALIDATED", "specification_id": sid},
+                {"node_id": "n2", "node_type": "TEST_ASSERTION", "content": c_b, "source": "test_b", "origin": "user", "validation_state": "VALIDATED", "specification_id": sid},
             ],
             edges=[], test_on_buggy="PASS", test_on_corrected="FAIL", llm_thinks_valid=True, doc_agrees=True)
 

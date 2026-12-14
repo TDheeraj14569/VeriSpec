@@ -3,7 +3,7 @@
 **Evidence-Aware Offline LLM C++17 Code Generation, Test-Oracle Auditing, Adaptive Verification, and Bounded Self-Repair.**
 
 > [!IMPORTANT]
-> **Execution & Hardware Scope:** Untrusted C++17 compilation, sanitizer runs, differential harnesses, fuzzing, and mutation tests fail closed as `BLOCKED` on native Windows unless routed through Linux/WSL2 `bubblewrap` isolation. Local CPU `llama.cpp` inference (`Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf`, `4.68 GB` disk, `~7.90–8.03 GiB` total benchmark peak RSS) is the primary baseline; experimental GPU acceleration (Vulkan/speculative decoding) is only used when hardware measurements fit cleanly within memory budgets.
+> **Execution & Hardware Scope:** Untrusted C++17 compilation, sanitizer runs, differential harnesses, fuzzing, and mutation tests fail closed as `BLOCKED` on native Windows unless routed through Linux/WSL2 `bubblewrap` isolation. Local CPU `llama.cpp` inference (`Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf`, `4.68 GB` disk, `~8.24–8.53 GiB` total benchmark process + model high-water RSS) is the primary baseline; experimental GPU acceleration (Vulkan/speculative decoding) is only used when hardware measurements fit cleanly within memory budgets.
 
 ![VeriSpec Studio — Obsidian, Sky-Blue & Violet Offline C++17 Verification Studio](docs/assets/verispec-workspace.png)
 
@@ -33,32 +33,36 @@ VeriSpec runs as a **local, modular monolithic** Python + C++17 engine (`llama.c
 
 ---
 
-## Initial Empirical Results (`VeriBench`)
+## Empirical Verification & Benchmark Tiers
 
-Evaluated locally on **20 unseen Validation (`VS-V01..VS-V10`) and Held-Out (`VS-021..VS-030`)** C++17 tasks (out of `40` curated benchmark tasks including `VS-001..VS-020` Development split) with **`Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf`** (`temperature=0.0`, `seed=42`, CPU `llama.cpp` inference in WSL2, real `bubblewrap` sandboxed compilation, ASan/UBSan, Z3, and mutation scoring; **no leaked `probe["contaminated"]` oracle labels**, **no cross-configuration repair cache**, and real execution of StrataRoute verification plans):
+VeriSpec distinguishes three strictly separated levels of evidence (never conflating CI checks with real local LLM coding accuracy):
+
+1. **Automated Engineering & CI Checks:** Windows/Linux Python unit + API + security regression suites, CMake/CTest native C++17 indexer & LibTooling AST-Lock checks, `40/40` fixed corpus smoke validation, Vitest + Testing Library unit/integration suites, offline Vite bundle verification (`0` CDN runtime URLs, `0` prod vulnerabilities).
+2. **Controlled Component Evaluations:** `50`-scenario OracleTrust 5-baseline evaluation and `6`-class seeded-defect StrataRoute real-execution benchmark inside Linux `bubblewrap`.
+3. **Single-Seed Local LLM Benchmark (`VeriBench`, `N = 20`):** Evaluated locally on **20 Validation (`VS-V01..VS-V10`) and Held-Out (`VS-021..VS-030`)** C++17 tasks (separate from `VS-001..VS-020` Development tasks) using **`Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf`** (`temperature=0.0`, `seed=42`, CPU `llama.cpp` inference in WSL2, real `bubblewrap` compilation, ASan/UBSan, Z3, and mutation scoring; **no leaked `probe["contaminated"]` oracle labels**, **no cross-configuration repair cache**, zero hidden-test leakage into StrataRoute planning, and real execution of StrataRoute verification plans). Given sample size `N = 20`, Wilson `95%` confidence intervals remain wide (`~[0.64, 0.95]` at `17/20`).
 
 ### Pipeline Baselines (`A–G`) and Component Ablations (`N = 20`)
 
-| Configuration | Compile | 1st-Attempt | Post-Repair (Wilson 95% CI) | Repair (Ok/Need) | Fault Probes (Prec / Rec) | False-Accept | Med / P95 (s) | Verif (s) | Peak RAM |
+| Configuration | Compile | 1st-Attempt | Post-Repair (Wilson 95% CI) | Repair (Ok/Need) | Fault Probes (Prec / Rec) | False-Accept | Med / P95 (s) | Verif (s) | Peak RSS |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`A_raw_model`** | 15/20 (75.0%) | 14/20 (70.0%) | 14/20 (70.0%, `[0.4810, 0.8545]`) | 0/0 (`—`) | `n/a` / 0.0% (`0/8`) | 1/20 (5.0%) | 67.3 / 154.6 | 4.8 | 7.90 GiB |
-| **`B_spec_extraction`** | 18/20 (90.0%) | 16/20 (80.0%) | 16/20 (80.0%, `[0.5840, 0.9193]`) | 0/0 (`—`) | `n/a` / 0.0% (`0/8`) | 2/20 (10.0%) | 124.9 / 163.6 | 13.8 | 7.90 GiB |
-| **`C_compiler_feedback`** | 18/20 (90.0%) | 16/20 (80.0%) | 17/20 (85.0%, `[0.6396, 0.9476]`) | 1/2 (50.0%) | `n/a` / 0.0% (`0/8`) | 2/20 (10.0%) | 123.8 / 245.9 | 23.0 | 7.94 GiB |
-| **`D_ordinary_tests`** | 18/20 (90.0%) | 16/20 (80.0%) | 17/20 (85.0%, `[0.6396, 0.9476]`) | 2/10 (20.0%) | `n/a` / 0.0% (`0/8`) | 1/20 (5.0%) | 149.1 / 768.1 | 108.1 | 8.03 GiB |
-| **`E_oracletrust`** | 18/20 (90.0%) | 16/20 (80.0%) | 17/20 (85.0%, `[0.6396, 0.9476]`) | 1/2 (50.0%) | **100.0% / 100.0% (`8/8`)** | 2/20 (10.0%) | 124.8 / 247.1 | 18.2 | 8.03 GiB |
-| **`F_adaptive_verification`** | 18/20 (90.0%) | 16/20 (80.0%) | 16/20 (80.0%, `[0.5840, 0.9193]`) | 0/0 (`—`) | **100.0% / 100.0% (`8/8`)** | 2/20 (10.0%) | 128.6 / 168.0 | 18.3 | 8.03 GiB |
-| **`G_complete_system`** | 18/20 (90.0%) | 16/20 (80.0%) | **17/20 (85.0%, `[0.6396, 0.9476]`)** | **1/2 (50.0%)** | **100.0% / 100.0% (`8/8`)** | 2/20 (10.0%) | 129.3 / **252.9** | **28.4** | 8.03 GiB |
-| `ablation_no_oracletrust` | 18/20 (90.0%) | 16/20 (80.0%) | 17/20 (85.0%, `[0.6396, 0.9476]`) | 2/10 (20.0%) | `n/a` / 0.0% (`0/8`) | 1/20 (5.0%) | 161.6 / 882.8 | 130.4 | 8.03 GiB |
-| `ablation_no_ast_lock` | 18/20 (90.0%) | 16/20 (80.0%) | 17/20 (85.0%, `[0.6396, 0.9476]`) | 1/2 (50.0%) | 100.0% / 100.0% (`8/8`) | 2/20 (10.0%) | 129.8 / 252.9 | 26.1 | 8.03 GiB |
-| `ablation_no_testoracle` | 18/20 (90.0%) | 16/20 (80.0%) | 17/20 (85.0%, `[0.6396, 0.9476]`) | 1/2 (50.0%) | 100.0% / 100.0% (`8/8`) | 2/20 (10.0%) | 129.8 / 238.6 | 21.7 | 8.03 GiB |
-| `ablation_no_adaptive_verification` | 18/20 (90.0%) | 16/20 (80.0%) | 17/20 (85.0%, `[0.6396, 0.9476]`) | 1/2 (50.0%) | 100.0% / 100.0% (`8/8`) | 2/20 (10.0%) | 125.5 / 248.4 | 17.5 | 8.03 GiB |
-| `ablation_no_repair` | 18/20 (90.0%) | 16/20 (80.0%) | 16/20 (80.0%, `[0.5840, 0.9193]`) | 0/0 (`—`) | 100.0% / 100.0% (`8/8`) | 2/20 (10.0%) | 129.4 / 168.5 | 18.6 | 8.03 GiB |
+| **`A_raw_model`** | 15/20 (75.0%) | 14/20 (70.0%) | 14/20 (70.0%, `[0.4810, 0.8545]`) | 0/0 (`—`) | `n/a` / 0.0% (`0/8`) | 1/20 (5.0%) | 21.7 / 31.6 | 3.7 | 8.24 GiB |
+| **`B_spec_extraction`** | 18/20 (90.0%) | 16/20 (80.0%) | 16/20 (80.0%, `[0.5840, 0.9193]`) | 0/0 (`—`) | `n/a` / 0.0% (`0/8`) | 2/20 (10.0%) | 36.8 / 53.8 | 11.7 | 8.24 GiB |
+| **`C_compiler_feedback`** | 18/20 (90.0%) | 16/20 (80.0%) | 17/20 (85.0%, `[0.6396, 0.9476]`) | 1/2 (50.0%) | `n/a` / 0.0% (`0/8`) | 2/20 (10.0%) | 36.3 / 54.6 | 13.5 | 8.26 GiB |
+| **`D_ordinary_tests`** | 18/20 (90.0%) | 16/20 (80.0%) | 17/20 (85.0%, `[0.6396, 0.9476]`) | 2/10 (20.0%) | `n/a` / 0.0% (`0/8`) | 1/20 (5.0%) | 45.0 / 195.0 | 36.1 | 8.53 GiB |
+| **`E_oracletrust`** | 18/20 (90.0%) | 16/20 (80.0%) | 17/20 (85.0%, `[0.6396, 0.9476]`) | 1/2 (50.0%) | **100.0% / 100.0% (`8/8`)** | 2/20 (10.0%) | 37.2 / 55.5 | 13.1 | 8.53 GiB |
+| **`F_adaptive_verification`** | 18/20 (90.0%) | 16/20 (80.0%) | 16/20 (80.0%, `[0.5840, 0.9193]`) | 0/0 (`—`) | **100.0% / 100.0% (`8/8`)** | 2/20 (10.0%) | 40.0 / 57.3 | 14.7 | 8.53 GiB |
+| **`G_complete_system`** | 18/20 (90.0%) | 16/20 (80.0%) | **17/20 (85.0%, `[0.6396, 0.9476]`)** | **1/2 (50.0%)** | **100.0% / 100.0% (`8/8`)** | 2/20 (10.0%) | 41.1 / **59.5** | **18.2** | 8.53 GiB |
+| `ablation_no_oracletrust` | 18/20 (90.0%) | 16/20 (80.0%) | 17/20 (85.0%, `[0.6396, 0.9476]`) | 2/10 (20.0%) | `n/a` / 0.0% (`0/8`) | 1/20 (5.0%) | 48.3 / 196.3 | 41.2 | 8.53 GiB |
+| `ablation_no_ast_lock` | 18/20 (90.0%) | 16/20 (80.0%) | 17/20 (85.0%, `[0.6396, 0.9476]`) | 1/2 (50.0%) | 100.0% / 100.0% (`8/8`) | 2/20 (10.0%) | 40.2 / 58.9 | 16.5 | 8.53 GiB |
+| `ablation_no_testoracle` | 18/20 (90.0%) | 16/20 (80.0%) | 17/20 (85.0%, `[0.6396, 0.9476]`) | 1/2 (50.0%) | 100.0% / 100.0% (`8/8`) | 2/20 (10.0%) | 41.6 / 59.7 | 18.2 | 8.53 GiB |
+| `ablation_no_adaptive_verification` | 18/20 (90.0%) | 16/20 (80.0%) | 17/20 (85.0%, `[0.6396, 0.9476]`) | 1/2 (50.0%) | 100.0% / 100.0% (`8/8`) | 2/20 (10.0%) | 38.0 / 56.2 | 15.0 | 8.53 GiB |
+| `ablation_no_repair` | 18/20 (90.0%) | 16/20 (80.0%) | 16/20 (80.0%, `[0.5840, 0.9193]`) | 0/0 (`—`) | 100.0% / 100.0% (`8/8`) | 2/20 (10.0%) | 40.8 / 58.1 | 15.4 | 8.53 GiB |
 
-- **Configuration Legend:** `A_raw_model` (bare prompt, no repair), `B_spec_extraction` (structured C++17 contract prompt, no repair), `C_compiler_feedback` (+ compiler-guided repair), `D_ordinary_tests` (+ candidate assertions without OracleTrust filtering), `E_oracletrust` (+ blind OracleTrust graph contamination filtering), `F_adaptive_verification` (`E` + live StrataRoute ASan/UBSan/static/Z3 execution, no repair), `G_complete_system` (full pipeline + AST-Lock + TestOracle + Minimizer + Bounded Self-Repair). Mean mutation score on spec-based runs: `85.54%` (`0.8554`). Regression introduction rate: `0.0%` across all repair configs.
+- **Configuration Legend:** `A_raw_model` (bare prompt, no repair), `B_spec_extraction` (structured C++17 contract prompt, no repair), `C_compiler_feedback` (+ compiler-guided repair), `D_ordinary_tests` (+ candidate assertions without OracleTrust filtering), `E_oracletrust` (+ blind OracleTrust graph contamination filtering), `F_adaptive_verification` (`E` + live StrataRoute ASan/UBSan/static/Z3 execution, no repair), `G_complete_system` (full pipeline + AST-Lock + TestOracle + Minimizer + Bounded Self-Repair). Mean mutation score on spec-based runs: `85.54%` (`0.8554`). Regression introduction rate: `0.0%` across all repair configs. Measured WSL2 CPU throughput: `3.38–5.18 tok/s`.
 - **Honest Takeaways:**
   1. **Specification extraction** improved first-attempt compilation from `15/20 (75.0%)` to `18/20 (90.0%)` and hidden correctness from `14/20 (70.0%)` to `16/20 (80.0%)`; bounded compiler/test repair recovered `1/2` failing compiles (`17/20 = 85.0%`).
-  2. **OracleTrust (`E` & `G` vs `D` & `ablation_no_oracletrust`)** detected `8/8` (`100.0%` precision, `100.0%` recall) contaminated probes from evidence structure alone—eliminating `8` wasted repair loops (`10 -> 2` repair triggers), improving repair yield (`20.0% -> 50.0%`), cutting P95 latency **`3.0x–3.5x`** (`768.1s / 882.8s -> 252.9s`), and cutting mean verification overhead **`3.8x–4.6x`** (`108.1s / 130.4s -> 28.4s`).
-  3. **Honest `N=20` Ablation Note:** On this `20`-task slice, `ablation_no_ast_lock`, `ablation_no_testoracle`, and `ablation_no_adaptive_verification` also ended at `17/20 (85.0%)` because the two unresolved tasks either exhausted `max_attempts=2` or had subtle semantic edge bugs absent from visible examples (`2/20` false accepts). Their benefit appears in verification coverage and sanitizer/static depth (`28.4s` vs `17.5s` adaptive execution) rather than a post-hoc accuracy bump on this sample size.
+  2. **OracleTrust (`E` & `G` vs `D` & `ablation_no_oracletrust`)** detected `8/8` (`100.0%` precision, `100.0%` recall) contaminated probes from evidence structure alone—eliminating `8` wasted repair loops (`10 -> 2` repair triggers), improving repair yield (`20.0% -> 50.0%`), cutting P95 latency **`3.28x–3.30x`** (`195.0s / 196.3s -> 59.5s`), and cutting mean verification overhead **`1.98x–2.26x`** (`36.1s / 41.2s -> 18.2s`).
+  3. **Honest `N=20` Ablation Note:** On this `20`-task slice, `ablation_no_ast_lock`, `ablation_no_testoracle`, and `ablation_no_adaptive_verification` also ended at `17/20 (85.0%)` because the two unresolved tasks either exhausted `max_attempts=2` or had subtle semantic edge bugs absent from visible examples (`2/20` false accepts). Their benefit appears in verification coverage and sanitizer/static depth (`18.2s` vs `15.0s` adaptive execution) rather than a post-hoc accuracy bump on this sample size.
 
 ### Independent OracleTrust (`50` Scenarios) & Real-Execution StrataRoute (`6` Defect Classes)
 
@@ -69,16 +73,24 @@ Evaluated locally on **20 unseen Validation (`VS-V01..VS-V10`) and Held-Out (`VS
   - `evidence_rule_basic`: `36/50` (`72.0%` exact), `16/23` (`69.6%` precision), `16/16` (`100.0%` recall), false-accept `16.7%`
   - **`oracletrust_complete`**: **`45/50` (`90.0%` exact)**, **`16/16` (`100.0%` precision)**, **`16/16` (`100.0%` recall)**, false-accept **`11.9%`**
 - **StrataRoute Real-Execution Defect Detection (`120s` per-case budget, 6 real buggy C++17 programs):**
-  - `fixed`: `1/6` (`16.7%`, `20.05s` real wall) · `all_available`: `5/6` (`83.3%`, `25.20s` real wall) · `randomized`: `4/6` (`66.7%`, `17.38s` real wall) · **`strataroute_adaptive`**: **`6/6` (`100.0%`, `19.11s` real wall)**
+  - `fixed`: `1/6` (`16.7%`, `12.01s` real wall) · `all_available`: `5/6` (`83.3%`, `20.58s` real wall) · `randomized`: `4/6` (`66.7%`, `15.08s` real wall) · **`strataroute_adaptive`**: **`6/6` (`100.0%`, `16.58s` real wall)**
 - **Experimental Speculative Decoding ([`speculative_benchmark.json`](artifacts/veribench/speculative_benchmark.json)):** `Qwen2.5-Coder-7B` + `0.5B` draft achieved only `1.0475x` (`12.50 vs 11.94 tok/s`), below threshold—therefore **disabled by default**.
 
 Raw CSV/JSON reports and charts live under [benchmarks/results/](benchmarks/results/) and [artifacts/veribench/](artifacts/veribench/).
 
 ---
 
-## 60-Second Quick Start
+## Quick Start
 
-### Linux / WSL2 (Full Verification Sandbox + C++17 Toolchain)
+### 1. Obtain Quantized Model Weights (`Qwen2.5-Coder-7B-Instruct-Q4_K_M`, Apache-2.0)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\download-model.ps1
+```
+
+Expect first-time dependency installation and CMake/LLVM compilation to take several minutes depending on CPU cores and network speed.
+
+### 2. Linux / WSL2 (Full Verification Sandbox + C++17 Toolchain)
 
 > [!NOTE]
 > **Ubuntu 24.04 & 26.04 AppArmor Note:** Modern Ubuntu/WSL2 kernels restrict unprivileged user namespaces for `bubblewrap` unless permitted via sysctl or an AppArmor profile (see [Sandbox Configuration](docs/SANDBOX_CONFIGURATION.md)).

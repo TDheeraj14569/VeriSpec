@@ -7,6 +7,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -64,7 +67,7 @@ jobs:
           leak = []
           for p in sorted(pathlib.Path("benchmarks/tasks").glob("*.json")):
               obj = json.loads(p.read_text(encoding="utf-8"))
-              if obj.get("split") == "held_out" and any(k in obj for k in ("reference_code", "fixed_cases", "buggy_variants")):
+              if obj.get("split") == "held_out" and any(k in obj for k in ("hidden_cases", "reference_source", "corrected_source", "reference_code", "fixed_cases", "buggy_variants")):
                   leak.append(p.name)
           assert not leak, f"Held-out leakage in public task specs: {leak}"
           bad_ui = []
@@ -75,12 +78,12 @@ jobs:
                       bad_ui.append(str(f))
           assert not bad_ui, f"Forbidden stale brand/class in: {bad_ui}"
           bad_paths = []
-          forbidden_user = "dheer"
+          path_pat = re.compile(r"(?:/home/|/Users/|[A-Za-z]:\\Users\\)(?!user\b|runner\b|ubuntu\b|example\b)[A-Za-z0-9._-]+")
           for root in ("src", "scripts", "docs"):
               for f in pathlib.Path(root).rglob("*"):
                   if f.is_file() and f.suffix in {".py", ".sh", ".ps1", ".md", ".yml", ".yaml"}:
                       t = f.read_text(encoding="utf-8", errors="ignore")
-                      if f"/home/{forbidden_user}" in t or f"\\Users\\{forbidden_user}" in t:
+                      if path_pat.search(t):
                           bad_paths.append(str(f))
           assert not bad_paths, f"Hardcoded machine path in: {bad_paths}"
           print(f"Static hygiene passed ({len(src_files)} source files, 0 leaks, 0 forbidden tokens/paths).")
@@ -157,10 +160,11 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Install dependencies, TypeScript + Vite build & audit
+      - name: Install dependencies, Vitest, TypeScript + Vite build & audit
         working-directory: frontend
         run: |
           npm ci
+          npm test
           npm run build
           npm audit --omit=dev
 

@@ -15,6 +15,8 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Push-Location (Join-Path $PSScriptRoot "..\frontend")
 try {
+  npm test
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   npm run build
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   npm audit --omit=dev

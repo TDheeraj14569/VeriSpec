@@ -95,6 +95,14 @@ def _extract_include_dirs(compile_flags: list[str]) -> list[Path]:
     return dirs
 
 
+def _strip_dot_slash(include_target: str) -> str:
+    """Normalize path separators and strip leading './' segments without corrupting '../' parents."""
+    inc_norm = include_target.replace("\\", "/").strip()
+    while inc_norm.startswith("./"):
+        inc_norm = inc_norm[2:]
+    return inc_norm
+
+
 def _resolve_include_relative(
     root: Path,
     from_rel: str,
@@ -102,12 +110,15 @@ def _resolve_include_relative(
     indexed_paths: set[str],
     include_dirs: list[Path],
 ) -> str | None:
-    """Resolve an #include relative to including file, root, and include dirs; avoid basename collisions."""
-    inc_norm = include_target.replace("\\", "/").lstrip("./")
-    from_dir = (root / from_rel).parent
+    """Resolve an #include relative to including file, include dirs, and root while preserving '../' parents."""
+    inc_norm = _strip_dot_slash(include_target)
+    if not inc_norm:
+        return None
+    root_resolved = root.resolve()
+    from_dir = (root_resolved / from_rel).parent
     candidate_local = (from_dir / inc_norm).resolve()
     try:
-        local_rel = candidate_local.relative_to(root.resolve()).as_posix()
+        local_rel = candidate_local.relative_to(root_resolved).as_posix()
         if local_rel in indexed_paths:
             return local_rel
     except ValueError:
@@ -117,14 +128,16 @@ def _resolve_include_relative(
     for inc_dir in include_dirs:
         cand = (inc_dir / inc_norm).resolve()
         try:
-            cand_rel = cand.relative_to(root.resolve()).as_posix()
+            cand_rel = cand.relative_to(root_resolved).as_posix()
             if cand_rel in indexed_paths:
                 return cand_rel
         except ValueError:
             pass
-    # Unique suffix fallback only when exact unique path suffix exists cleanly.
-    suffix_matches = [p for p in indexed_paths if p == inc_norm or p.endswith("/" + inc_norm)]
-    return suffix_matches[0] if len(suffix_matches) == 1 else None
+    # Unique suffix fallback only for non-parent-relative includes.
+    if not inc_norm.startswith("../") and not inc_norm.startswith("/"):
+        suffix_matches = [p for p in indexed_paths if p == inc_norm or p.endswith("/" + inc_norm)]
+        return suffix_matches[0] if len(suffix_matches) == 1 else None
+    return None
 
 
 def _dependency_signature(

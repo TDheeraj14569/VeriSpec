@@ -143,13 +143,28 @@ def extract_claim_signature(node: dict[str, Any]) -> ClaimSignature:
     )
 
 
+def _classify_subject_scope(sig_a: ClaimSignature, sig_b: ClaimSignature) -> str:
+    """Classify scope relationship as COMPATIBLE, INCOMPATIBLE, or UNKNOWN_SCOPE."""
+    if sig_a.spec_id and sig_b.spec_id:
+        if sig_a.spec_id != sig_b.spec_id:
+            return "INCOMPATIBLE"
+    elif bool(sig_a.spec_id) != bool(sig_b.spec_id):
+        return "UNKNOWN_SCOPE"
+
+    if sig_a.subject and sig_b.subject:
+        if sig_a.subject != sig_b.subject:
+            return "INCOMPATIBLE"
+    elif bool(sig_a.subject) != bool(sig_b.subject):
+        return "UNKNOWN_SCOPE"
+
+    if (sig_a.spec_id and sig_b.spec_id) or (sig_a.subject and sig_b.subject):
+        return "COMPATIBLE"
+    return "UNKNOWN_SCOPE"
+
+
 def _compatible_subjects(sig_a: ClaimSignature, sig_b: ClaimSignature) -> bool:
-    """Return False when two claims clearly refer to different specifications or symbols."""
-    if sig_a.spec_id and sig_b.spec_id and sig_a.spec_id != sig_b.spec_id:
-        return False
-    if sig_a.subject and sig_b.subject and sig_a.subject != sig_b.subject:
-        return False
-    return True
+    """Return True only when both claims share an established specification or symbol scope."""
+    return _classify_subject_scope(sig_a, sig_b) == "COMPATIBLE"
 
 
 def _authority_conflict_resolution(a: dict[str, Any], b: dict[str, Any], edge_validated: bool) -> tuple[str, set[str]]:
@@ -173,8 +188,15 @@ def _authority_conflict_resolution(a: dict[str, Any], b: dict[str, Any], edge_va
 def detect_claim_contradictions(
     nodes: Iterable[dict[str, Any]],
     relationships: Iterable[dict[str, Any]] = (),
+    *,
+    unscoped_out: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Detect explicit graph conflict edges and subject-scoped structural/semantic claim conflicts."""
+    """Detect explicit graph conflict edges and subject-scoped structural/semantic claim conflicts.
+
+    Pairs with UNKNOWN_SCOPE are never treated as blocking conflicts or used to downgrade
+    validated evidence; when `unscoped_out` is provided they are surfaced as non-blocking
+    potential disagreements requiring explicit subject/specification identification.
+    """
     node_list = list(nodes)
     node_map = {str(item.get("node_id") or item.get("id")): item for item in node_list}
     conflicts: list[dict[str, Any]] = []
@@ -224,11 +246,13 @@ def detect_claim_contradictions(
         ("no_throw", "throws", "Exception contract contradiction"),
     ]
 
+    seen_unscoped_pairs: set[tuple[str, str, str]] = set()
     for i, sig_a in enumerate(signatures):
         for sig_b in signatures[i + 1:]:
             if not sig_a.node_id or not sig_b.node_id:
                 continue
-            if not _compatible_subjects(sig_a, sig_b):
+            scope_relation = _classify_subject_scope(sig_a, sig_b)
+            if scope_relation == "INCOMPATIBLE":
                 continue
             pair_key = (min(sig_a.node_id, sig_b.node_id), max(sig_a.node_id, sig_b.node_id))
             reason: str | None = None
@@ -264,29 +288,58 @@ def detect_claim_contradictions(
                     if reason:
                         break
 
-            if reason and (*pair_key, conflict_kind) not in seen_pairs:
-                seen_pairs.add((*pair_key, str(conflict_kind)))
+            if reason:
                 node_a = node_map[sig_a.node_id]
                 node_b = node_map[sig_b.node_id]
-                res_status, downgraded = _authority_conflict_resolution(node_a, node_b, False)
-                conflicts.append({
-                    "kind": conflict_kind,
-                    "relationship_type": "CONTRADICTS_INFERRED",
-                    "validation_state": "DETECTED_BY_ORACLETRUST",
-                    "effective_conflict": res_status != "HIGH_AUTHORITY_PRESERVED_LOW_REJECTED",
-                    "source_node": sig_a.node_id,
-                    "target_node": sig_b.node_id,
-                    "subject_scope": sig_a.subject or sig_b.subject or None,
-                    "source_content": node_a.get("content"),
-                    "target_content": node_b.get("content"),
-                    "source_provenance": sig_a.source,
-                    "target_provenance": sig_b.source,
-                    "source_authority_tier": AUTHORITY_TIER.get(sig_a.node_type, 7),
-                    "target_authority_tier": AUTHORITY_TIER.get(sig_b.node_type, 7),
-                    "downgraded_nodes": sorted(downgraded),
-                    "justification": reason,
-                    "resolution_status": res_status,
-                })
+                if scope_relation == "UNKNOWN_SCOPE":
+                    if unscoped_out is not None and (*pair_key, str(conflict_kind)) not in seen_unscoped_pairs:
+                        seen_unscoped_pairs.add((*pair_key, str(conflict_kind)))
+                        unscoped_out.append({
+                            "kind": "UNSCOPED_POTENTIAL_DISAGREEMENT",
+                            "underlying_pattern": conflict_kind,
+                            "relationship_type": "UNSCOPED_DISAGREEMENT",
+                            "validation_state": "REQUIRES_SUBJECT_IDENTIFICATION",
+                            "effective_conflict": False,
+                            "source_node": sig_a.node_id,
+                            "target_node": sig_b.node_id,
+                            "source_spec_id": sig_a.spec_id or None,
+                            "target_spec_id": sig_b.spec_id or None,
+                            "source_subject": sig_a.subject or None,
+                            "target_subject": sig_b.subject or None,
+                            "source_content": node_a.get("content"),
+                            "target_content": node_b.get("content"),
+                            "downgraded_nodes": [],
+                            "justification": (
+                                f"Potential disagreement ({reason}) involves evidence lacking matching "
+                                "specification_id or function/symbol scope; validated evidence is preserved "
+                                "until scope identity is confirmed."
+                            ),
+                            "resolution_status": "UNSCOPED_POTENTIAL_DISAGREEMENT",
+                        })
+                    continue
+
+                if (*pair_key, str(conflict_kind)) not in seen_pairs:
+                    seen_pairs.add((*pair_key, str(conflict_kind)))
+                    res_status, downgraded = _authority_conflict_resolution(node_a, node_b, False)
+                    conflicts.append({
+                        "kind": conflict_kind,
+                        "relationship_type": "CONTRADICTS_INFERRED",
+                        "validation_state": "DETECTED_BY_ORACLETRUST",
+                        "effective_conflict": res_status != "HIGH_AUTHORITY_PRESERVED_LOW_REJECTED",
+                        "source_node": sig_a.node_id,
+                        "target_node": sig_b.node_id,
+                        "subject_scope": sig_a.subject or sig_b.subject or None,
+                        "specification_id": sig_a.spec_id or sig_b.spec_id or None,
+                        "source_content": node_a.get("content"),
+                        "target_content": node_b.get("content"),
+                        "source_provenance": sig_a.source,
+                        "target_provenance": sig_b.source,
+                        "source_authority_tier": AUTHORITY_TIER.get(sig_a.node_type, 7),
+                        "target_authority_tier": AUTHORITY_TIER.get(sig_b.node_type, 7),
+                        "downgraded_nodes": sorted(downgraded),
+                        "justification": reason,
+                        "resolution_status": res_status,
+                    })
 
     return conflicts
 
@@ -363,7 +416,8 @@ def analyze_provenance_graph(
                         supported_via_chain.add(nxt)
                         support_queue.append(nxt)
 
-    all_conflicts = detect_claim_contradictions(node_list, rel_list)
+    unscoped_disagreements: list[dict[str, Any]] = []
+    all_conflicts = detect_claim_contradictions(node_list, rel_list, unscoped_out=unscoped_disagreements)
     active_conflicts = [
         c for c in all_conflicts
         if str(c.get("source_node")) not in transitively_stale
@@ -421,6 +475,7 @@ def analyze_provenance_graph(
         "classifications": classifications,
         "contradictions": active_conflicts,
         "blocking_contradictions": blocking_conflicts,
+        "unscoped_potential_disagreements": unscoped_disagreements,
         "stale_superseded_conflicts": [c for c in all_conflicts if c not in active_conflicts],
         "supported_ids": [c["node_id"] for c in classifications if c["classification"] == EvidenceClass.SUPPORTED.value],
         "unresolved_count": sum(
@@ -459,8 +514,9 @@ def _confirmed_ambiguity_map(spec: dict[str, Any]) -> dict[str, str]:
 def generate_counterfactual_challenges(
     spec: dict[str, Any],
     evidence_nodes: Iterable[dict[str, Any]] = (),
+    relationships: Iterable[dict[str, Any]] = (),
 ) -> dict[str, Any]:
-    """Generate concrete discriminating inputs for ambiguous interpretations; cite validated non-inferred evidence only."""
+    """Generate concrete discriminating inputs; cite only specification- & function-scoped validated evidence."""
     description = " ".join([
         str(spec.get("description", "")),
         str(spec.get("output_contract") or ""),
@@ -468,11 +524,51 @@ def generate_counterfactual_challenges(
         " ".join(spec.get("preconditions") or []),
     ]).casefold()
     param_types = [str(p).casefold() for p in (spec.get("parameter_types") or [])]
-    fn_name = str(spec.get("function_name") or "target_fn")
+    target_spec_id = str(spec.get("specification_id") or "").strip()
+    fn_name_raw = str(spec.get("function_name") or "").strip()
+    fn_name = fn_name_raw or "target_fn"
     nodes = list(evidence_nodes)
+    rel_list = list(relationships)
     resolved_map = _confirmed_ambiguity_map(spec)
 
+    # Track validated support and active contradiction/invalidation edges among scoped nodes.
+    scoped_ids: set[str] = set()
+    for n in nodes:
+        nid = str(n.get("node_id") or n.get("id") or "").strip()
+        if not nid:
+            continue
+        meta = n.get("metadata") if isinstance(n.get("metadata"), dict) else {}
+        ev_spec = str(n.get("specification_id") or meta.get("specification_id") or "").strip()
+        if target_spec_id and ev_spec != target_spec_id:
+            continue
+        if fn_name_raw:
+            ev_fn = str(n.get("function_name") or meta.get("function_name") or "").strip()
+            if not ev_fn or ev_fn.casefold() != fn_name_raw.casefold():
+                continue
+        scoped_ids.add(nid)
+
+    scoped_edges = [
+        rel for rel in rel_list
+        if str(rel.get("source_node", "")) in scoped_ids and str(rel.get("target_node", "")) in scoped_ids
+    ]
+    explicitly_supported_targets = {
+        str(rel.get("target_node", ""))
+        for rel in scoped_edges
+        if rel.get("validation_state") == "VALIDATED"
+        and rel.get("relationship_type") in {RelationType.SUPPORTS.value, RelationType.REFINES.value}
+    }
+    contradicted_targets = {
+        str(rel.get("target_node", ""))
+        for rel in scoped_edges
+        if rel.get("validation_state") == "VALIDATED"
+        and rel.get("relationship_type") in {RelationType.INVALIDATES.value, RelationType.CONTRADICTS.value}
+    }
+    has_graph_edges = bool(scoped_edges)
+
     def _is_trustworthy_for_support(n: dict[str, Any]) -> bool:
+        nid = str(n.get("node_id") or n.get("id") or "").strip()
+        if not nid or nid not in scoped_ids or nid in contradicted_targets:
+            return False
         val_state = str(n.get("validation_state", "UNVERIFIED")).upper()
         node_type = str(n.get("node_type", "")).upper()
         origin = str(n.get("origin", "")).casefold()
@@ -484,9 +580,17 @@ def generate_counterfactual_challenges(
             EvidenceClass.INFERRED.value,
             EvidenceClass.UNVERIFIED.value,
             EvidenceClass.CONTRADICTED.value,
+            EvidenceClass.INCONCLUSIVE.value,
         }:
             return False
         if node_type == EvidenceType.MODEL_INFERENCE.value or origin in {"model", "llm", "model_inference"}:
+            return False
+        if has_graph_edges and node_type not in {
+            EvidenceType.CONTRACT.value,
+            EvidenceType.REQUIREMENT.value,
+            EvidenceType.DOCUMENTATION.value,
+            EvidenceType.REFERENCE_BEHAVIOUR.value,
+        } and nid not in explicitly_supported_targets:
             return False
         return True
 
@@ -494,10 +598,6 @@ def generate_counterfactual_challenges(
         matched = []
         for n in nodes:
             if not _is_trustworthy_for_support(n):
-                continue
-            meta = n.get("metadata") if isinstance(n.get("metadata"), dict) else {}
-            ev_fn = str(n.get("function_name") or meta.get("function_name") or "").strip()
-            if ev_fn and fn_name != "target_fn" and ev_fn.casefold() != fn_name.casefold():
                 continue
             txt = str(n.get("content", "")).casefold()
             if any(kw in txt for kw in keywords):

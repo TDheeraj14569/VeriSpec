@@ -339,7 +339,7 @@ class ApiTests(unittest.TestCase):
             "title": "sum", "description": "Return the sum of two integer arguments.",
             "function_name": "sum", "parameter_types": ["int", "int"], "return_type": "int",
             "output_contract": "Return the arithmetic sum of both integer arguments.",
-        }, "source_code": "int main() { return 0; }"}
+        }, "source_code": "int sum(int a, int b) { return a + b; }\nint main() { return 0; }"}
         return (mock.patch.object(model, "status", return_value={"available": True,
                                                                   "model_identity": "test-model.gguf",
                                                                   "model_sha256": "a" * 64,
@@ -433,7 +433,7 @@ class ApiTests(unittest.TestCase):
             "title": "sum", "description": "Return the sum of two integer arguments.",
             "function_name": "sum", "parameter_types": ["int", "int"], "return_type": "int",
             "output_contract": "Return the arithmetic sum of both integer arguments.",
-        }, "source_code": "int main() { return 0; }"}
+        }, "source_code": "int sum(int a, int b) { return a + b; }\nint main() { return 0; }"}
         with mock.patch.object(model, "status", return_value={"available": True,
                                                                   "model_identity": "test-model.gguf",
                                                                   "model_sha256": "a" * 64}), \

@@ -31,6 +31,86 @@ const LIGHT_CLASS_COLORS: Record<string, { bg: string; border: string; fg: strin
   INCONCLUSIVE: { bg: '#ffedd5', border: '#ea580c', fg: '#0f172a' },
 };
 
+export function buildGraphElements(
+  nodes: EvidenceNodeRecord[],
+  relationships: RelationshipRecord[],
+  contradictions: Array<{ source_node?: string; target_node?: string; node_a?: string; node_b?: string; kind?: string; relationship_type?: string }>,
+  classMap: Map<string, { classification: string; authority_tier?: number }>,
+  theme: 'dark' | 'light',
+): cytoscape.ElementDefinition[] {
+  const palette = theme === 'light' ? LIGHT_CLASS_COLORS : DARK_CLASS_COLORS;
+  const edgeDefaultColor = theme === 'light' ? '#64748b' : '#8b5cf6';
+  const edgeSupportColor = theme === 'light' ? '#16a34a' : '#3fb950';
+  const edgeConflictColor = theme === 'light' ? '#dc2626' : '#f85149';
+
+  const visibleNodes = nodes.slice(0, 32);
+  const visibleIds = new Set(visibleNodes.map((n) => n.id || n.node_id || ''));
+
+  const elements: cytoscape.ElementDefinition[] = visibleNodes.map((node) => {
+    const id = node.id || node.node_id || '';
+    const cls = classMap.get(id)?.classification || node.classification || 'UNVERIFIED';
+    const colors = palette[cls] || palette.UNVERIFIED;
+    return {
+      data: {
+        id,
+        label: `${node.node_type.slice(0, 4)} · ${(node.source || id).slice(0, 14)}`,
+        classification: cls,
+        bg: colors.bg,
+        border: colors.border,
+        fg: colors.fg,
+      },
+    };
+  });
+
+  const typedEdgeKeys = new Set<string>();
+  for (const rel of relationships) {
+    if (visibleIds.has(rel.source_node) && visibleIds.has(rel.target_node)) {
+      typedEdgeKeys.add(`${rel.source_node}->${rel.target_node}:${rel.relationship_type}`);
+      elements.push({
+        data: {
+          id: rel.id || rel.relationship_id || `${rel.source_node}-${rel.target_node}-${rel.relationship_type}`,
+          source: rel.source_node,
+          target: rel.target_node,
+          label: rel.relationship_type,
+          color:
+            rel.relationship_type === 'CONTRADICTS' || rel.relationship_type === 'INVALIDATES'
+              ? edgeConflictColor
+              : rel.relationship_type === 'SUPPORTS' || rel.relationship_type === 'REFINES'
+                ? edgeSupportColor
+                : edgeDefaultColor,
+          lineStyle: 'solid',
+        },
+      });
+    }
+  }
+  for (const [idx, c] of (contradictions || []).entries()) {
+    const a = c.source_node || c.node_a || '';
+    const b = c.target_node || c.node_b || '';
+    if (
+      a &&
+      b &&
+      visibleIds.has(a) &&
+      visibleIds.has(b) &&
+      !typedEdgeKeys.has(`${a}->${b}:CONTRADICTS`) &&
+      !typedEdgeKeys.has(`${b}->${a}:CONTRADICTS`) &&
+      !typedEdgeKeys.has(`${a}->${b}:CONTRADICTS_INFERRED`)
+    ) {
+      typedEdgeKeys.add(`${a}->${b}:CONTRADICTS_INFERRED`);
+      elements.push({
+        data: {
+          id: `conflict-inferred-${idx}-${a}-${b}`,
+          source: a,
+          target: b,
+          label: 'CONTRADICTS (inferred)',
+          color: edgeConflictColor,
+          lineStyle: 'dashed',
+        },
+      });
+    }
+  }
+  return elements;
+}
+
 export function EvidenceGraph({
   theme = 'dark',
   nodes,
@@ -61,146 +141,92 @@ export function EvidenceGraph({
     const el = containerRef.current;
     if (!el) return;
 
-    const palette = theme === 'light' ? LIGHT_CLASS_COLORS : DARK_CLASS_COLORS;
-    const edgeDefaultColor = theme === 'light' ? '#64748b' : '#8b5cf6';
-    const edgeSupportColor = theme === 'light' ? '#16a34a' : '#3fb950';
-    const edgeConflictColor = theme === 'light' ? '#dc2626' : '#f85149';
     const edgeTextBg = theme === 'light' ? '#f8fafc' : '#0d1117';
     const edgeTextFg = theme === 'light' ? '#334155' : '#e2e8f0';
     const selectedBorder = theme === 'light' ? '#2563eb' : '#58a6ff';
-
-    const visibleNodes = nodes.slice(0, 32);
-    const visibleIds = new Set(visibleNodes.map((n) => n.id || n.node_id || ''));
-
-    const elements: cytoscape.ElementDefinition[] = visibleNodes.map((node) => {
-      const id = node.id || node.node_id || '';
-      const cls = classMap.get(id)?.classification || node.classification || 'UNVERIFIED';
-      const colors = palette[cls] || palette.UNVERIFIED;
-      return {
-        data: {
-          id,
-          label: `${node.node_type.slice(0, 4)} · ${(node.source || id).slice(0, 14)}`,
-          classification: cls,
-          bg: colors.bg,
-          border: colors.border,
-          fg: colors.fg,
-        },
-      };
-    });
-
-    const edgeKeys = new Set<string>();
-    for (const rel of relationships) {
-      if (visibleIds.has(rel.source_node) && visibleIds.has(rel.target_node)) {
-        edgeKeys.add(`${rel.source_node}->${rel.target_node}`);
-        elements.push({
-          data: {
-            id: rel.id || rel.relationship_id || `${rel.source_node}-${rel.target_node}`,
-            source: rel.source_node,
-            target: rel.target_node,
-            label: rel.relationship_type,
-            color:
-              rel.relationship_type === 'CONTRADICTS' || rel.relationship_type === 'INVALIDATES'
-                ? edgeConflictColor
-                : rel.relationship_type === 'SUPPORTS' || rel.relationship_type === 'REFINES'
-                  ? edgeSupportColor
-                  : edgeDefaultColor,
-            lineStyle: 'solid',
-          },
-        });
-      }
-    }
-    for (const [idx, c] of (contradictions || []).entries()) {
-      const a = c.source_node || c.node_a || '';
-      const b = c.target_node || c.node_b || '';
-      if (a && b && visibleIds.has(a) && visibleIds.has(b) && !edgeKeys.has(`${a}->${b}`) && !edgeKeys.has(`${b}->${a}`)) {
-        edgeKeys.add(`${a}->${b}`);
-        elements.push({
-          data: {
-            id: `conflict-${idx}-${a}-${b}`,
-            source: a,
-            target: b,
-            label: 'CONTRADICTS',
-            color: edgeConflictColor,
-            lineStyle: 'dashed',
-          },
-        });
-      }
-    }
+    const elements = buildGraphElements(nodes, relationships, contradictions, classMap, theme);
 
     if (cyRef.current) {
       cyRef.current.destroy();
     }
 
-    const cy = cytoscape({
-      container: el,
-      elements,
-      style: [
-        {
-          selector: 'node',
-          style: {
-            'background-color': 'data(bg)',
-            'border-color': 'data(border)',
-            'border-width': 2,
-            label: 'data(label)',
-            color: 'data(fg)',
-            'font-size': '10px',
-            'text-valign': 'center',
-            'text-halign': 'center',
-            shape: 'round-rectangle',
-            width: '124px',
-            height: '32px',
-            'text-wrap': 'ellipsis',
-            'text-max-width': '114px',
+    let cy: cytoscape.Core | null = null;
+    try {
+      cy = cytoscape({
+        container: el,
+        elements,
+        style: [
+          {
+            selector: 'node',
+            style: {
+              'background-color': 'data(bg)',
+              'border-color': 'data(border)',
+              'border-width': 2,
+              label: 'data(label)',
+              color: 'data(fg)',
+              'font-size': '10px',
+              'text-valign': 'center',
+              'text-halign': 'center',
+              shape: 'round-rectangle',
+              width: '124px',
+              height: '32px',
+              'text-wrap': 'ellipsis',
+              'text-max-width': '114px',
+            },
           },
-        },
-        {
-          selector: 'node:selected',
-          style: {
-            'border-width': 3,
-            'border-color': selectedBorder,
+          {
+            selector: 'node:selected',
+            style: {
+              'border-width': 3,
+              'border-color': selectedBorder,
+            },
           },
-        },
-        {
-          selector: 'edge',
-          style: {
-            width: 1.8,
-            'line-color': 'data(color)',
-            'target-arrow-color': 'data(color)',
-            'target-arrow-shape': 'triangle',
-            'curve-style': 'bezier',
-            label: 'data(label)',
-            'font-size': '8px',
-            color: edgeTextFg,
-            'text-background-color': edgeTextBg,
-            'text-background-opacity': 0.9,
-            'text-background-padding': '2px',
+          {
+            selector: 'edge',
+            style: {
+              width: 1.8,
+              'line-color': 'data(color)',
+              'target-arrow-color': 'data(color)',
+              'target-arrow-shape': 'triangle',
+              'curve-style': 'bezier',
+              'control-point-step-size': 28,
+              label: 'data(label)',
+              'font-size': '8px',
+              color: edgeTextFg,
+              'text-background-color': edgeTextBg,
+              'text-background-opacity': 0.9,
+              'text-background-padding': '2px',
+            },
           },
-        },
-        {
-          selector: 'edge[lineStyle = "dashed"]',
-          style: {
-            'line-style': 'dashed',
+          {
+            selector: 'edge[lineStyle = "dashed"]',
+            style: {
+              'line-style': 'dashed',
+            },
           },
+        ],
+        layout: {
+          name: elements.length > 0 ? 'breadthfirst' : 'grid',
+          directed: true,
+          padding: 16,
+          spacingFactor: 1.2,
         },
-      ],
-      layout: {
-        name: elements.length > 0 ? 'breadthfirst' : 'grid',
-        directed: true,
-        padding: 16,
-        spacingFactor: 1.2,
-      },
-    });
+      });
 
-    cy.on('tap', 'node', (evt) => {
-      setSelectedNodeId(evt.target.id());
-    });
-    cy.on('tap', (evt) => {
-      if (evt.target === cy) setSelectedNodeId(null);
-    });
-    cyRef.current = cy;
+      const activeCy = cy;
+      activeCy.on('tap', 'node', (evt) => {
+        setSelectedNodeId(evt.target.id());
+      });
+      activeCy.on('tap', (evt) => {
+        if (evt.target === activeCy) setSelectedNodeId(null);
+      });
+      cyRef.current = activeCy;
+    } catch {
+      cyRef.current = null;
+    }
 
     return () => {
-      cy.destroy();
+      cy?.destroy();
       cyRef.current = null;
     };
   }, [theme, nodes, relationships, contradictions, classMap]);

@@ -70,18 +70,75 @@ class OracleTrustProvenanceTests(unittest.TestCase):
 
     def test_structural_claim_contradictions_intervals_polarity_and_assertions(self):
         nodes = [
-            {"node_id": "r1", "node_type": "REQUIREMENT", "content": "Empty input throws std::invalid_argument.", "source": "req", "validation_state": "VALIDATED"},
-            {"node_id": "t1", "node_type": "TEST_ASSERTION", "content": "Empty input returns 0.", "source": "test", "validation_state": "VALIDATED"},
-            {"node_id": "r2", "node_type": "DOCUMENTATION", "content": "Values must be in [0, 50].", "source": "doc", "validation_state": "VALIDATED"},
-            {"node_id": "t2", "node_type": "TEST_ASSERTION", "content": "Values in [100, 200] are used.", "source": "test", "validation_state": "VALIDATED"},
-            {"node_id": "a1", "node_type": "CONTRACT", "content": "assert fn(3) == 9", "source": "spec", "validation_state": "VALIDATED"},
-            {"node_id": "a2", "node_type": "TEST_ASSERTION", "content": "assert fn(3) == 12", "source": "old", "validation_state": "VALIDATED"},
+            {"node_id": "r1", "node_type": "REQUIREMENT", "content": "Empty input throws std::invalid_argument.", "source": "req", "validation_state": "VALIDATED", "specification_id": "spec-s1", "function_name": "f_empty"},
+            {"node_id": "t1", "node_type": "TEST_ASSERTION", "content": "Empty input returns 0.", "source": "test", "validation_state": "VALIDATED", "specification_id": "spec-s1", "function_name": "f_empty"},
+            {"node_id": "r2", "node_type": "DOCUMENTATION", "content": "Values must be in [0, 50].", "source": "doc", "validation_state": "VALIDATED", "specification_id": "spec-s2"},
+            {"node_id": "t2", "node_type": "TEST_ASSERTION", "content": "Values in [100, 200] are used.", "source": "test", "validation_state": "VALIDATED", "specification_id": "spec-s2"},
+            {"node_id": "a1", "node_type": "CONTRACT", "content": "assert fn(3) == 9", "source": "spec", "validation_state": "VALIDATED", "specification_id": "spec-s3", "function_name": "fn"},
+            {"node_id": "a2", "node_type": "TEST_ASSERTION", "content": "assert fn(3) == 12", "source": "old", "validation_state": "VALIDATED", "specification_id": "spec-s3", "function_name": "fn"},
         ]
         conflicts = detect_claim_contradictions(nodes)
         kinds = {c["kind"] for c in conflicts}
         self.assertIn("STRUCTURAL_CLAIM_CONFLICT", kinds)
         self.assertIn("DOMAIN_INTERVAL_CONFLICT", kinds)
         self.assertIn("ORACLE_ASSERTION_MISMATCH", kinds)
+
+    def test_unknown_scope_prevents_false_blocking_contradictions(self):
+        # 1. Both nodes missing specification_id and function_name -> unscoped potential disagreement, no blocking conflict, validated SUPPORTED preserved.
+        unscoped_nodes = [
+            {"node_id": "req_root", "node_type": "REQUIREMENT", "content": "General contract root", "source": "root", "origin": "human_review", "validation_state": "VALIDATED"},
+            {"node_id": "c1", "node_type": "CONTRACT", "content": "Empty input returns 0.", "source": "a", "origin": "human_review", "validation_state": "VALIDATED"},
+            {"node_id": "c2", "node_type": "CONTRACT", "content": "Empty input throws std::invalid_argument.", "source": "b", "origin": "human_review", "validation_state": "VALIDATED"},
+        ]
+        support_edges = [
+            {"relationship_id": "s1", "source_node": "req_root", "target_node": "c1", "relationship_type": "SUPPORTS", "validation_state": "VALIDATED"},
+            {"relationship_id": "s2", "source_node": "req_root", "target_node": "c2", "relationship_type": "SUPPORTS", "validation_state": "VALIDATED"},
+        ]
+        res_unscoped = analyze_provenance_graph(unscoped_nodes, support_edges)
+        self.assertFalse(res_unscoped["has_conflicts"])
+        self.assertEqual(res_unscoped["blocking_contradictions"], [])
+        self.assertEqual(res_unscoped["contradictions"], [])
+        self.assertEqual(len(res_unscoped["unscoped_potential_disagreements"]), 1)
+        by_id = {c["node_id"]: c["classification"] for c in res_unscoped["classifications"]}
+        self.assertEqual(by_id["c1"], "SUPPORTED")
+        self.assertEqual(by_id["c2"], "SUPPORTED")
+
+        # 2. Only one node missing specification_id -> still UNKNOWN_SCOPE, never downgraded.
+        one_scoped = [
+            {"node_id": "c1", "node_type": "CONTRACT", "content": "Empty input returns 0.", "source": "a", "origin": "human_review", "validation_state": "VALIDATED", "specification_id": "spec-1"},
+            {"node_id": "c2", "node_type": "CONTRACT", "content": "Empty input throws std::invalid_argument.", "source": "b", "origin": "human_review", "validation_state": "VALIDATED"},
+        ]
+        res_partial = analyze_provenance_graph(one_scoped, [])
+        self.assertFalse(res_partial["has_conflicts"])
+        self.assertEqual(len(res_partial["unscoped_potential_disagreements"]), 1)
+
+        # 3. Same function under different specifications -> INCOMPATIBLE scope (zero conflicts & zero unscoped).
+        diff_specs = [
+            {"node_id": "c1", "node_type": "CONTRACT", "content": "Empty input returns 0.", "source": "a", "origin": "human_review", "validation_state": "VALIDATED", "specification_id": "spec-1", "function_name": "agg"},
+            {"node_id": "c2", "node_type": "CONTRACT", "content": "Empty input throws std::invalid_argument.", "source": "b", "origin": "human_review", "validation_state": "VALIDATED", "specification_id": "spec-2", "function_name": "agg"},
+        ]
+        res_diff_specs = analyze_provenance_graph(diff_specs, [])
+        self.assertFalse(res_diff_specs["has_conflicts"])
+        self.assertEqual(res_diff_specs["contradictions"], [])
+        self.assertEqual(res_diff_specs["unscoped_potential_disagreements"], [])
+
+        # 4. Different function names -> INCOMPATIBLE scope.
+        diff_fns = [
+            {"node_id": "c1", "node_type": "CONTRACT", "content": "Empty input returns 0.", "source": "a", "origin": "human_review", "validation_state": "VALIDATED", "function_name": "fn_a"},
+            {"node_id": "c2", "node_type": "CONTRACT", "content": "Empty input throws std::invalid_argument.", "source": "b", "origin": "human_review", "validation_state": "VALIDATED", "function_name": "fn_b"},
+        ]
+        res_diff_fns = analyze_provenance_graph(diff_fns, [])
+        self.assertFalse(res_diff_fns["has_conflicts"])
+        self.assertEqual(res_diff_fns["contradictions"], [])
+
+        # 5. Same specification and function -> genuine blocking contradiction.
+        same_scope = [
+            {"node_id": "c1", "node_type": "CONTRACT", "content": "Empty input returns 0.", "source": "a", "origin": "human_review", "validation_state": "VALIDATED", "specification_id": "spec-1", "function_name": "agg"},
+            {"node_id": "c2", "node_type": "CONTRACT", "content": "Empty input throws std::invalid_argument.", "source": "b", "origin": "human_review", "validation_state": "VALIDATED", "specification_id": "spec-1", "function_name": "agg"},
+        ]
+        res_same = analyze_provenance_graph(same_scope, [])
+        self.assertTrue(res_same["has_conflicts"])
+        self.assertEqual(len(res_same["blocking_contradictions"]), 1)
 
     def test_counterfactual_challenges_identify_unresolved_ambiguity(self):
         spec = {
@@ -95,8 +152,9 @@ class OracleTrustProvenanceTests(unittest.TestCase):
             "validation_state": "DRAFT",
         }
         evidence = [
-            {"node_id": "ev1", "content": "Empty vector should return 0."},
-            {"node_id": "ev2", "content": "Throw std::invalid_argument on empty array."},
+            {"node_id": "ev1", "node_type": "CONTRACT", "validation_state": "VALIDATED", "specification_id": "spec-cf-1", "function_name": "safe_average", "content": "Empty vector should return 0."},
+            {"node_id": "ev2", "node_type": "CONTRACT", "validation_state": "VALIDATED", "specification_id": "spec-cf-1", "function_name": "safe_average", "content": "Throw std::invalid_argument on empty array."},
+            {"node_id": "ev_foreign", "node_type": "CONTRACT", "validation_state": "VALIDATED", "specification_id": "OTHER_SPEC", "function_name": "safe_average", "content": "Empty vector returns 0."},
         ]
         result = generate_counterfactual_challenges(spec, evidence)
         self.assertEqual(result["specification_status"], "UNRESOLVED")
@@ -104,6 +162,10 @@ class OracleTrustProvenanceTests(unittest.TestCase):
         self.assertIn("CF-EMPTY-INPUT", challenge_ids)
         self.assertIn("CF-NEGATIVE-DOMAIN", challenge_ids)
         self.assertIn("CF-DUPLICATES", challenge_ids)
+        empty_ch = next(c for c in result["challenges"] if c["challenge_id"] == "CF-EMPTY-INPUT")
+        cited = [eid for row in empty_ch["candidate_interpretations"] for eid in row["supporting_evidence_ids"]]
+        self.assertIn("ev1", cited)
+        self.assertNotIn("ev_foreign", cited)
 
     def test_oracletrust_50_scenario_5_baseline_evaluation(self):
         scenarios = build_labeled_oracletrust_scenarios()

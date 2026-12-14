@@ -160,6 +160,151 @@ class ProofCraftAndApiRegressionTests(unittest.TestCase):
                 self.assertIsNone(body["approved_assumptions_sha256"])
                 self.assertIn("specification_id", body["contract_binding_error"])
 
+    def test_api_proofcraft_enforces_exact_array_bounds_and_mandatory_bindings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with TestClient(create_app(Path(tmp) / "pc_bounds.sqlite3")) as client:
+                spec = client.post("/api/v1/specifications", json={
+                    "title": "BufferRead",
+                    "description": "Read element at index i when 0 <= i < n.",
+                    "function_name": "read_buf",
+                    "parameter_types": ["int", "int"],
+                    "return_type": "int",
+                    "output_contract": "Reads valid buffer slot.",
+                }).json()["specification"]
+                client.post(f"/api/v1/specifications/{spec['specification_id']}/validate", json={
+                    "reviewer": "Lead",
+                    "review_note": "Approved exact i < n bound on buffer",
+                })
+
+                def make_reviewed_contract(metadata: dict) -> str:
+                    nid = client.post("/api/v1/oracletrust/evidence", json={
+                        "node_type": "CONTRACT",
+                        "content": "Contract covers buffer[i] where 0 <= i < n",
+                        "source": "spec_review",
+                        "origin": "human_review",
+                        "metadata": metadata,
+                    }).json()["node_id"]
+                    client.post(f"/api/v1/oracletrust/evidence/{nid}/validate", json={
+                        "reviewer": "Lead",
+                        "review_note": "Approved exact array bound contract",
+                    })
+                    return nid
+
+                exact_contract = make_reviewed_contract({
+                    "specification_id": spec["specification_id"],
+                    "function_name": "read_buf",
+                    "approved_assumptions": ["i >= 0", "i < n"],
+                    "approved_array_bounds": {"buffer": {"index": "i", "length": "n"}},
+                })
+
+                ok_resp = client.post("/api/v1/proofcraft/check", json={
+                    "specification_id": spec["specification_id"],
+                    "requirement": "Valid access",
+                    "property_expression": "n >= 1",
+                    "variable_names": ["i", "n", "j", "m"],
+                    "assumptions": ["i >= 0", "i < n"],
+                    "array_bounds": {"buffer": {"index": "i", "length": "n"}},
+                    "independent_contract_node_id": exact_contract,
+                }).json()
+                self.assertEqual(ok_resp["status"], "VERIFIED_FOR_SPECIFIED_PROPERTY")
+
+                # 1. Change only array index (j vs i) -> MUST reject.
+                idx_chg = client.post("/api/v1/proofcraft/check", json={
+                    "specification_id": spec["specification_id"],
+                    "requirement": "Tampered index",
+                    "property_expression": "n >= 1",
+                    "variable_names": ["i", "n", "j", "m"],
+                    "assumptions": ["i >= 0", "i < n"],
+                    "array_bounds": {"buffer": {"index": "j", "length": "n"}},
+                    "independent_contract_node_id": exact_contract,
+                }).json()
+                self.assertEqual(idx_chg["status"], "INCONCLUSIVE")
+                self.assertIsNone(idx_chg["assumption_evidence_id"])
+
+                # 2. Change only array length (m vs n) -> MUST reject.
+                len_chg = client.post("/api/v1/proofcraft/check", json={
+                    "specification_id": spec["specification_id"],
+                    "requirement": "Tampered length",
+                    "property_expression": "n >= 1",
+                    "variable_names": ["i", "n", "j", "m"],
+                    "assumptions": ["i >= 0", "i < n"],
+                    "array_bounds": {"buffer": {"index": "i", "length": "m"}},
+                    "independent_contract_node_id": exact_contract,
+                }).json()
+                self.assertEqual(len_chg["status"], "INCONCLUSIVE")
+
+                # 3. Change both index and length -> MUST reject.
+                both_chg = client.post("/api/v1/proofcraft/check", json={
+                    "specification_id": spec["specification_id"],
+                    "requirement": "Tampered both",
+                    "property_expression": "m >= 1",
+                    "variable_names": ["j", "m"],
+                    "assumptions": ["i >= 0", "i < n"],
+                    "array_bounds": {"buffer": {"index": "j", "length": "m"}},
+                    "independent_contract_node_id": exact_contract,
+                }).json()
+                self.assertEqual(both_chg["status"], "INCONCLUSIVE")
+
+                # 4. Contract missing specification_id -> MUST reject.
+                no_spec_contract = make_reviewed_contract({
+                    "function_name": "read_buf",
+                    "approved_assumptions": ["i >= 0", "i < n"],
+                    "approved_array_bounds": {"buffer": {"index": "i", "length": "n"}},
+                })
+                no_spec_resp = client.post("/api/v1/proofcraft/check", json={
+                    "specification_id": spec["specification_id"],
+                    "requirement": "Missing spec binding",
+                    "property_expression": "n >= 1",
+                    "variable_names": ["i", "n"],
+                    "assumptions": ["i >= 0", "i < n"],
+                    "array_bounds": {"buffer": {"index": "i", "length": "n"}},
+                    "independent_contract_node_id": no_spec_contract,
+                }).json()
+                self.assertEqual(no_spec_resp["status"], "INCONCLUSIVE")
+                self.assertIn("specification_id", no_spec_resp["contract_binding_error"])
+
+                # 5. Contract missing function_name -> MUST reject.
+                no_fn_contract = make_reviewed_contract({
+                    "specification_id": spec["specification_id"],
+                    "approved_assumptions": ["i >= 0", "i < n"],
+                    "approved_array_bounds": {"buffer": {"index": "i", "length": "n"}},
+                })
+                no_fn_resp = client.post("/api/v1/proofcraft/check", json={
+                    "specification_id": spec["specification_id"],
+                    "requirement": "Missing function binding",
+                    "property_expression": "n >= 1",
+                    "variable_names": ["i", "n"],
+                    "assumptions": ["i >= 0", "i < n"],
+                    "array_bounds": {"buffer": {"index": "i", "length": "n"}},
+                    "independent_contract_node_id": no_fn_contract,
+                }).json()
+                self.assertEqual(no_fn_resp["status"], "INCONCLUSIVE")
+                self.assertIn("function_name", no_fn_resp["contract_binding_error"])
+
+                # 6. Unrelated spec with matching assumptions/bounds -> MUST reject.
+                other_spec = client.post("/api/v1/specifications", json={
+                    "title": "OtherRead",
+                    "description": "Same signature in another spec.",
+                    "function_name": "read_buf",
+                    "parameter_types": ["int", "int"],
+                    "return_type": "int",
+                    "output_contract": "Other contract.",
+                }).json()["specification"]
+                client.post(f"/api/v1/specifications/{other_spec['specification_id']}/validate", json={
+                    "reviewer": "Lead",
+                    "review_note": "Approved other spec",
+                })
+                other_resp = client.post("/api/v1/proofcraft/check", json={
+                    "specification_id": other_spec["specification_id"],
+                    "requirement": "Unrelated contract hijack",
+                    "property_expression": "n >= 1",
+                    "variable_names": ["i", "n"],
+                    "assumptions": ["i >= 0", "i < n"],
+                    "array_bounds": {"buffer": {"index": "i", "length": "n"}},
+                    "independent_contract_node_id": exact_contract,
+                }).json()
+                self.assertEqual(other_resp["status"], "INCONCLUSIVE")
+
 
 class OracleTrustAndSpecRegressionTests(unittest.TestCase):
     def test_authority_preservation_high_contract_beats_unverified_model_inference(self):
@@ -171,6 +316,8 @@ class OracleTrustAndSpecRegressionTests(unittest.TestCase):
                 "source": "user_spec",
                 "origin": "human_review",
                 "validation_state": "VALIDATED",
+                "specification_id": "spec-auth-1",
+                "function_name": "empty_rule",
             },
             {
                 "node_id": "contract_1",
@@ -179,6 +326,8 @@ class OracleTrustAndSpecRegressionTests(unittest.TestCase):
                 "source": "reviewed_spec",
                 "origin": "human_review",
                 "validation_state": "VALIDATED",
+                "specification_id": "spec-auth-1",
+                "function_name": "empty_rule",
             },
             {
                 "node_id": "llm_1",
@@ -187,6 +336,8 @@ class OracleTrustAndSpecRegressionTests(unittest.TestCase):
                 "source": "llm",
                 "origin": "model",
                 "validation_state": "UNVERIFIED",
+                "specification_id": "spec-auth-1",
+                "function_name": "empty_rule",
             },
         ]
         edges = [
@@ -234,8 +385,8 @@ class OracleTrustAndSpecRegressionTests(unittest.TestCase):
         report = generate_counterfactual_challenges(
             spec.model_dump(mode="json"),
             [
-                {"node_id": "ev-untrusted", "node_type": "MODEL_INFERENCE", "content": "Model thinks empty input throws", "validation_state": "UNVERIFIED", "classification": "INFERRED"},
-                {"node_id": "ev-valid", "node_type": "CONTRACT", "content": "Empty input returns 0.", "validation_state": "VALIDATED", "classification": "SUPPORTED"},
+                {"node_id": "ev-untrusted", "node_type": "MODEL_INFERENCE", "content": "Model thinks empty input throws", "validation_state": "UNVERIFIED", "classification": "INFERRED", "specification_id": spec.specification_id, "function_name": "proc_vec"},
+                {"node_id": "ev-valid", "node_type": "CONTRACT", "content": "Empty input returns 0.", "validation_state": "VALIDATED", "classification": "SUPPORTED", "specification_id": spec.specification_id, "function_name": "proc_vec"},
             ],
         )
         self.assertEqual(report["specification_status"], "UNRESOLVED")
@@ -488,16 +639,6 @@ class StrataRouteRepoGraphApiReceiptTests(unittest.TestCase):
                 })
                 self.assertEqual(bad_std.status_code, 422)
 
-                ev1 = client.post("/api/v1/oracletrust/evidence", json={
-                    "node_type": "CONTRACT", "content": "Empty returns 0", "source": "s1", "origin": "human_review"
-                }).json()["node_id"]
-                v_ev1 = client.post(f"/api/v1/oracletrust/evidence/{ev1}/validate", json={
-                    "reviewer": "Lead", "review_note": "Approved empty returns zero"
-                })
-                self.assertEqual(v_ev1.status_code, 200)
-                ev2 = client.post("/api/v1/oracletrust/evidence", json={
-                    "node_type": "CONTRACT", "content": "Empty throws", "source": "s2", "origin": "human_review"
-                }).json()["node_id"]
                 spec_id = client.post("/api/v1/specifications", json={
                     "title": "VecSum",
                     "description": "Handle empty input.",
@@ -505,6 +646,41 @@ class StrataRouteRepoGraphApiReceiptTests(unittest.TestCase):
                     "parameter_types": ["const std::vector<int>&"],
                     "return_type": "int",
                 }).json()["specification"]["specification_id"]
+                spec_other = client.post("/api/v1/specifications", json={
+                    "title": "VecSumB",
+                    "description": "Handle empty input in a distinct contract.",
+                    "function_name": "vsum",
+                    "parameter_types": ["const std::vector<int>&"],
+                    "return_type": "int",
+                }).json()["specification"]["specification_id"]
+
+                ev1 = client.post("/api/v1/oracletrust/evidence", json={
+                    "node_type": "CONTRACT",
+                    "content": "Empty input returns 0",
+                    "source": "s1",
+                    "origin": "human_review",
+                    "metadata": {"specification_id": spec_id, "function_name": "vsum"},
+                }).json()["node_id"]
+                v_ev1 = client.post(f"/api/v1/oracletrust/evidence/{ev1}/validate", json={
+                    "reviewer": "Lead", "review_note": "Approved empty returns zero"
+                })
+                self.assertEqual(v_ev1.status_code, 200)
+                ev_foreign = client.post("/api/v1/oracletrust/evidence", json={
+                    "node_type": "CONTRACT",
+                    "content": "Empty input throws std::invalid_argument.",
+                    "source": "foreign",
+                    "origin": "human_review",
+                    "metadata": {"specification_id": spec_other, "function_name": "vsum"},
+                }).json()["node_id"]
+                client.post(f"/api/v1/oracletrust/evidence/{ev_foreign}/validate", json={
+                    "reviewer": "Lead", "review_note": "Approved only for spec_other"
+                })
+                ev_unscoped = client.post("/api/v1/oracletrust/evidence", json={
+                    "node_type": "CONTRACT", "content": "Empty input returns 0", "source": "s_unscoped", "origin": "human_review",
+                }).json()["node_id"]
+                client.post(f"/api/v1/oracletrust/evidence/{ev_unscoped}/validate", json={
+                    "reviewer": "Lead", "review_note": "Unscoped node should not leak into counterfactuals"
+                })
 
                 scoped_cf = client.post(
                     f"/api/v1/specifications/{spec_id}/counterfactuals",
@@ -512,6 +688,38 @@ class StrataRouteRepoGraphApiReceiptTests(unittest.TestCase):
                 )
                 self.assertEqual(scoped_cf.status_code, 200)
                 self.assertEqual(scoped_cf.json()["scoped_evidence_ids"], [ev1])
+
+                # Empty payload loads ONLY spec_id-scoped evidence, never ev_foreign (even with identical function_name) or ev_unscoped.
+                auto_scoped = client.post(f"/api/v1/specifications/{spec_id}/counterfactuals")
+                self.assertEqual(auto_scoped.status_code, 200)
+                self.assertEqual(auto_scoped.json()["scoped_evidence_ids"], [ev1])
+
+                # Explicitly requesting foreign spec_other evidence on spec_id must fail 422.
+                rejected_foreign = client.post(
+                    f"/api/v1/specifications/{spec_id}/counterfactuals",
+                    json={"evidence_ids": [ev_foreign]},
+                )
+                self.assertEqual(rejected_foreign.status_code, 422)
+
+                # Local review trust boundary token enforcement check
+                old_tok = os.environ.get("VERISPEC_OPERATOR_TOKEN")
+                try:
+                    os.environ["VERISPEC_OPERATOR_TOKEN"] = "secret-local-op"
+                    denied = client.post(f"/api/v1/specifications/{spec_id}/validate", json={
+                        "reviewer": "Lead", "review_note": "Should require token when configured"
+                    })
+                    self.assertEqual(denied.status_code, 403)
+                    allowed = client.post(
+                        f"/api/v1/specifications/{spec_id}/validate",
+                        json={"reviewer": "Lead", "review_note": "Token matched successfully"},
+                        headers={"X-VeriSpec-Operator-Token": "secret-local-op"},
+                    )
+                    self.assertEqual(allowed.status_code, 200)
+                finally:
+                    if old_tok is None:
+                        os.environ.pop("VERISPEC_OPERATOR_TOKEN", None)
+                    else:
+                        os.environ["VERISPEC_OPERATOR_TOKEN"] = old_tok
 
                 # Main job integrates TestOracle unit suite and rejects faulty implementation!
                 m = client.app.state.model

@@ -17,10 +17,16 @@ if ! command -v systemd-run >/dev/null 2>&1; then
   exit 2
 fi
 
-python_env="${VERISPEC_WSL_PYTHON_ENV:-$HOME/.venvs/verispec}"
+if [[ -n "${VERISPEC_WSL_PYTHON_ENV:-}" ]]; then
+  python_env="$VERISPEC_WSL_PYTHON_ENV"
+elif [[ -x "$repo_root/.venv/bin/python" ]]; then
+  python_env="$repo_root/.venv"
+else
+  python_env="$HOME/.venvs/verispec"
+fi
 python="$python_env/bin/python"
 if [[ ! -x "$python" ]]; then
-  echo "WSL Python environment not found at $python_env. Follow docs/INSTALLATION.md first." >&2
+  echo "WSL Python environment not found at $python_env (.venv or VERISPEC_WSL_PYTHON_ENV). Follow docs/INSTALLATION.md first." >&2
   exit 2
 fi
 

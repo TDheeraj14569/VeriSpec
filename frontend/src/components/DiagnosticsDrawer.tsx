@@ -15,6 +15,7 @@ interface DiagnosticsDrawerProps {
   rapidcheckResult: any;
   mutationResult: any;
   proofcraftResult: any;
+  boundContractLabel?: string | null;
   veribenchReport: any;
   oracletrustEval: any;
   onRunRapidCheck: () => void;
@@ -37,6 +38,7 @@ export function DiagnosticsDrawer({
   rapidcheckResult,
   mutationResult,
   proofcraftResult,
+  boundContractLabel,
   veribenchReport,
   oracletrustEval,
   onRunRapidCheck,
@@ -194,10 +196,15 @@ export function DiagnosticsDrawer({
 
           {tab === 'proofcraft' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                 <button type="button" className="btn btn-sm btn-primary" disabled={busyAction !== null} onClick={onRunProofCraft}>
                   Check Formal Property with Z3
                 </button>
+                {boundContractLabel ? (
+                  <span className="pill ok mono">{boundContractLabel}</span>
+                ) : (
+                  <span className="pill warn">Unbounded baseline property (no scoped contract bound)</span>
+                )}
                 {proofcraftResult && (
                   <span className={`pill ${proofcraftResult.status === 'VERIFIED_FOR_SPECIFIED_PROPERTY' ? 'ok' : 'warn'}`}>
                     {proofcraftResult.status}

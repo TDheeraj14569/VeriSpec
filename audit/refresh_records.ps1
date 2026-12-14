@@ -142,10 +142,12 @@ print(f"Verified {len(src_py)} Python modules, 0 leaks, 0 forbidden UI tokens.")
 '@ | & $winPy -
 }))
 
-# 4. Frontend TypeScript build + production npm audit + offline URL check
+# 4. Frontend Vitest + TypeScript build + production npm audit + offline URL check
 $checks.Add((Invoke-LoggedCheck -Name 'frontend_build_and_audit' -Action {
   Push-Location (Join-Path $root 'frontend')
   try {
+    npm test
+    if ($LASTEXITCODE -ne 0) { return }
     npm run build
     if ($LASTEXITCODE -ne 0) { return }
     npm audit --omit=dev

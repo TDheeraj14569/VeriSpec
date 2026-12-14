@@ -151,11 +151,18 @@ int compute(int x, bool flag) {
 
 class StrataRouteRepairReceiptTests(unittest.TestCase):
     def test_strataroute_escalation_and_four_strategy_comparison(self):
-        esc = escalate_on_failure(
+        esc_no_min = escalate_on_failure(
             "RUN_FAILED",
             remaining_budget_seconds=100,
             already_executed={"compile", "static"},
             available_tools={"static", "ubsan", "asan"},
+        )
+        self.assertEqual(esc_no_min, ["ubsan", "asan"])
+        esc = escalate_on_failure(
+            "RUN_FAILED",
+            remaining_budget_seconds=100,
+            already_executed={"compile", "static"},
+            available_tools={"static", "ubsan", "asan", "minimizer"},
         )
         self.assertEqual(esc, ["ubsan", "asan", "minimizer"])
         cmp_report = compare_planner_strategies(budget_seconds=120.0, seed=7)

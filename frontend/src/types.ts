@@ -125,6 +125,7 @@ export interface EvidenceNodeRecord {
   validation_state: string;
   classification?: string;
   authority_tier?: number;
+  metadata?: Record<string, any>;
 }
 
 export interface RelationshipRecord {
@@ -253,6 +254,7 @@ export interface RepairRevisionRecord {
 
 export interface RepairResultData {
   repair_id?: string;
+  repair_run_id?: string;
   status: string;
   attempts: RepairAttemptRecord[];
   revisions: RepairRevisionRecord[];
@@ -266,6 +268,7 @@ export interface RepairResultData {
 
 export interface JobRecord {
   id: string;
+  job_id?: string;
   state: string;
   progress?: { phase?: string; message?: string; percent?: number } | null;
   error?: string | null;

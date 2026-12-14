@@ -275,6 +275,7 @@ class BenchmarkTaskEvaluationRequest(StrictModel):
 
 class JobCreate(StrictModel):
     request: str = Field(min_length=1, max_length=20_000)
+    specification_id: str | None = Field(default=None, max_length=120)
     language: str = "C++"
     language_standard: str = "C++17"
     time_budget_seconds: int = Field(default=600, ge=1, le=3600)

@@ -138,6 +138,7 @@ def classify_requirement_provenance(
     spec: Specification,
     *,
     available_evidence: Iterable[dict[str, Any]] | None = None,
+    relationships: Iterable[dict[str, Any]] | None = None,
 ) -> dict[str, list[str]]:
     """Separate explicit user requirements, verified evidence-supported clauses, and model assumptions."""
     confirmed_map = _extract_confirmed_field_map(spec.user_confirmed_decisions)
@@ -167,7 +168,7 @@ def classify_requirement_provenance(
         ))
         model_inferred = list(spec.model_assumptions)
 
-    # Validate every cited source_reference against actual OracleTrust evidence context when provided.
+    # Validate every cited source_reference against actual OracleTrust evidence context and relationships.
     valid_evidence_map: dict[str, dict[str, Any]] = {}
     if available_evidence is not None:
         for ev in available_evidence:
@@ -175,20 +176,53 @@ def classify_requirement_provenance(
             if eid:
                 valid_evidence_map[eid] = ev
 
+    supported_targets: set[str] = set()
+    invalidated_targets: set[str] = set()
+    rel_list = list(relationships) if relationships is not None else []
+    for rel in rel_list:
+        if str(rel.get("validation_state", "")).upper() != "VALIDATED":
+            continue
+        rtype = str(rel.get("relationship_type", "")).upper()
+        if rtype in {"SUPPORTS", "REFINES"}:
+            src = str(rel.get("source_node", ""))
+            dst = str(rel.get("target_node", ""))
+            if src:
+                supported_targets.add(src)
+            if dst:
+                supported_targets.add(dst)
+        elif rtype in {"INVALIDATES", "CONTRADICTS"}:
+            dst = str(rel.get("target_node", ""))
+            if dst:
+                invalidated_targets.add(dst)
+
+    authority_node_types = {"CONTRACT", "REQUIREMENT", "DOCUMENTATION", "REFERENCE_BEHAVIOUR"}
     evidence_supported: list[str] = []
     rejected_refs: list[str] = []
+    spec_id = getattr(spec, "specification_id", None)
     for ref in spec.source_references:
         ref_str = str(ref).strip()
         match = _EVIDENCE_ID_RE.search(ref_str)
         ref_id = match.group(1) if match else ref_str
         node = valid_evidence_map.get(ref_id)
-        if (
-            node is not None
-            and str(node.get("validation_state", "")).upper() == "VALIDATED"
-            and not bool(node.get("transitively_stale"))
-            and str(node.get("node_type", "")).upper() != "MODEL_INFERENCE"
-            and str(node.get("classification", "")).upper() not in {"STALE", "CONTRADICTED", "INFERRED"}
-        ):
+        if node is None:
+            rejected_refs.append(ref_str)
+            continue
+        node_meta = node.get("metadata") if isinstance(node.get("metadata"), dict) else {}
+        node_spec = str(node.get("specification_id") or node_meta.get("specification_id") or "").strip()
+        if spec_id and node_spec and node_spec != spec_id:
+            rejected_refs.append(ref_str)
+            continue
+        node_type = str(node.get("node_type", "")).upper()
+        val_state = str(node.get("validation_state", "")).upper()
+        classification = str(node.get("classification", "")).upper()
+        is_validated = val_state == "VALIDATED" and not bool(node.get("transitively_stale"))
+        not_rejected = node_type != "MODEL_INFERENCE" and classification not in {"STALE", "CONTRADICTED", "INFERRED", "UNVERIFIED", "INCONCLUSIVE"}
+        has_support = (
+            ref_id in supported_targets
+            or node_type in authority_node_types
+            or classification == "SUPPORTED"
+        )
+        if is_validated and not_rejected and has_support and ref_id not in invalidated_targets:
             evidence_supported.append(ref_str)
         else:
             rejected_refs.append(ref_str)

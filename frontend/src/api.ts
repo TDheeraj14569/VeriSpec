@@ -60,20 +60,31 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ reviewer, review_note: reviewNote }),
     }),
-  analyzeOracleTrust: (jobId: string, evidenceIds: string[]) =>
+  analyzeOracleTrust: (_jobId: string, evidenceIds: string[]) =>
     requestJson<any>('/api/v1/oracletrust/analyze', {
       method: 'POST',
-      body: JSON.stringify({ job_id: jobId, evidence_ids: evidenceIds }),
+      body: JSON.stringify({ evidence_ids: evidenceIds }),
     }),
   runFaultExperiment: (payload: Record<string, unknown>) =>
     requestJson<any>('/api/v1/oracletrust/fault-experiment', { method: 'POST', body: JSON.stringify(payload) }),
   evaluateOracleTrustBaselines: () =>
     requestJson<any>('/api/v1/oracletrust/evaluate', { method: 'POST' }),
 
-  submitJob: (payload: Record<string, unknown>) =>
-    requestJson<any>('/api/v1/jobs', { method: 'POST', body: JSON.stringify(payload) }),
-  getJob: (jobId: string) => requestJson<any>(`/api/v1/jobs/${jobId}`),
-  cancelJob: (jobId: string) => requestJson<any>(`/api/v1/jobs/${jobId}/cancel`, { method: 'POST' }),
+  submitJob: async (payload: Record<string, unknown>) => {
+    const res = await requestJson<any>('/api/v1/jobs', { method: 'POST', body: JSON.stringify(payload) });
+    const jobId = res.job_id || res.id || '';
+    return { ...res, id: jobId, job_id: jobId };
+  },
+  getJob: async (jobId: string) => {
+    const res = await requestJson<any>(`/api/v1/jobs/${jobId}`);
+    const resolvedId = res.job_id || res.id || jobId;
+    return { ...res, id: resolvedId, job_id: resolvedId };
+  },
+  cancelJob: async (jobId: string) => {
+    const res = await requestJson<any>(`/api/v1/jobs/${jobId}/cancel`, { method: 'POST' });
+    const resolvedId = res.job_id || res.id || jobId;
+    return { ...res, id: resolvedId, job_id: resolvedId };
+  },
 
   astLockValidate: (source: string, specificationId?: string) =>
     requestJson<any>('/api/v1/ast-lock/validate', {
@@ -114,8 +125,11 @@ export const api = {
     }),
   runProofCraft: (payload: Record<string, unknown>) =>
     requestJson<any>('/api/v1/proofcraft/check', { method: 'POST', body: JSON.stringify(payload) }),
-  runRepair: (payload: Record<string, unknown>) =>
-    requestJson<any>('/api/v1/repair/run', { method: 'POST', body: JSON.stringify(payload) }),
+  runRepair: async (payload: Record<string, unknown>) => {
+    const res = await requestJson<any>('/api/v1/repair/run', { method: 'POST', body: JSON.stringify(payload) });
+    const rid = res.repair_run_id || res.repair_id;
+    return rid ? { ...res, repair_id: rid, repair_run_id: rid } : res;
+  },
   rollbackRepair: (repairId: string, revision: number) =>
     requestJson<any>(`/api/v1/repair/${repairId}/rollback`, {
       method: 'POST',

@@ -22,6 +22,12 @@ import { CppCodeEditor } from './components/CppCodeEditor';
 import { DiagnosticsDrawer, type DrawerTab } from './components/DiagnosticsDrawer';
 import { Header } from './components/Header';
 import { ProofReceiptPanel } from './components/ProofReceiptPanel';
+import {
+  findScopedContract,
+  parseUnitCases,
+  splitTopLevelParams,
+  TERMINAL_JOB_STATES,
+} from './utils/specUtils';
 
 const LazyEvidenceGraph = lazy(() =>
   import('./components/EvidenceGraph').then((m) => ({ default: m.EvidenceGraph })),
@@ -166,14 +172,15 @@ export default function App() {
 
   // Poll running background job
   useEffect(() => {
-    if (!activeJob || ['COMPLETED', 'FAILED', 'CANCELLED'].includes(activeJob.state)) {
+    const activeJobId = activeJob?.job_id || activeJob?.id;
+    if (!activeJob || !activeJobId || TERMINAL_JOB_STATES.has(activeJob.state)) {
       return;
     }
     const timer = window.setInterval(async () => {
       try {
-        const latest: JobRecord = await api.getJob(activeJob.id);
+        const latest: JobRecord = await api.getJob(activeJobId);
         setActiveJob(latest);
-        if (['COMPLETED', 'FAILED', 'CANCELLED'].includes(latest.state)) {
+        if (TERMINAL_JOB_STATES.has(latest.state)) {
           const r = latest.result;
           if (r?.specification) setSpec(r.specification);
           if (r?.initial_source_code) setInitialCode(r.initial_source_code);
@@ -187,6 +194,9 @@ export default function App() {
           if (latest.receipt || r?.receipt) {
             setReceipt(latest.receipt || r?.receipt || null);
             setRightTab('receipt');
+          }
+          if (latest.state === 'BLOCKED' && latest.error) {
+            setBannerError(latest.error);
           }
           setDrawerExpanded(true);
           refreshAll();
@@ -229,10 +239,16 @@ export default function App() {
       setParamTypesText((t.specification.parameter_types || []).join(', '));
       setReturnType(t.specification.return_type || 'int');
       setOutputContract(t.specification.output_contract || '');
+      setSpec(null);
+      setCounterfactuals(null);
+      setProofcraftResult(null);
+      setUnitResult(null);
+      setRepairResult(null);
+      setSelectedEvidenceIds([]);
       if (Array.isArray(t.visible_examples) && t.visible_examples.length > 0) {
         setUnitCasesJson(JSON.stringify(t.visible_examples));
       }
-      setBannerInfo(`Loaded VeriBench development task ${tid} (public contract + visible cases only).`);
+      setBannerInfo(`Loaded VeriBench development task ${tid} (evidence selection reset for new task scope).`);
     } catch (err: any) {
       setBannerError(err?.message || 'Could not load task.');
     }
@@ -242,10 +258,7 @@ export default function App() {
     setBannerError(null);
     setBusyAction('spec');
     try {
-      const paramTypes = paramTypesText
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const paramTypes = splitTopLevelParams(paramTypesText);
       const res = await api.createSpec({
         title: fnName || 'cpp_task',
         description: taskPrompt,
@@ -256,11 +269,19 @@ export default function App() {
         output_contract: outputContract || null,
         origin: 'user',
       });
-      setSpec(res.specification);
-      setSpecIssues(res.issues || []);
-      const cf = await api.counterfactuals(res.specification.specification_id, selectedEvidenceIds);
+      const nextSpec: SpecificationData = res.specification;
+      setSpec(nextSpec);
+      setSpecIssues(res.issues || res.validation_issues || []);
+      // Reset stale evidence selection and only retain evidence bound to the newly extracted specification.
+      const scopedSelected = selectedEvidenceIds.filter((eid) => {
+        const node = evidenceNodes.find((n) => (n.node_id || n.id) === eid);
+        return node?.metadata?.specification_id === nextSpec.specification_id;
+      });
+      setSelectedEvidenceIds(scopedSelected);
+      setProofcraftResult(null);
+      const cf = await api.counterfactuals(nextSpec.specification_id, scopedSelected);
       setCounterfactuals(cf);
-      setBannerInfo('Extracted & hashed structured specification.');
+      setBannerInfo('Extracted & hashed structured specification (evidence scope reset cleanly).');
     } catch (err: any) {
       setBannerError(err?.message || 'Specification extraction failed.');
     } finally {
@@ -290,11 +311,16 @@ export default function App() {
     setBannerError(null);
     setBusyAction('add_ev');
     try {
+      const meta: Record<string, unknown> = {};
+      if (spec?.specification_id) meta.specification_id = spec.specification_id;
+      const targetFn = (spec?.function_name || fnName || '').trim();
+      if (targetFn) meta.function_name = targetFn;
       const created = await api.createEvidence({
         node_type: newEvidenceType,
         content: newEvidenceContent,
         source: newEvidenceSource || 'user_input',
         origin: 'user',
+        metadata: meta,
       });
       setNewEvidenceContent('');
       const createdId = created.node_id || created.id;
@@ -322,30 +348,28 @@ export default function App() {
   async function handleSubmitPipelineJob() {
     setBannerError(null);
     setBannerInfo(null);
+    const parsedCases = parseUnitCases(unitCasesJson, { allowEmpty: true });
+    if (!parsedCases.ok) {
+      setBannerError(parsedCases.error);
+      return;
+    }
     setBusyAction('job');
     try {
-      let parsedCases: any[] = [];
-      if (unitCasesJson.trim()) {
-        try {
-          const cand = JSON.parse(unitCasesJson);
-          if (Array.isArray(cand)) parsedCases = cand;
-        } catch {
-          parsedCases = [];
-        }
-      }
       const res = await api.submitJob({
         request: taskPrompt,
+        specification_id: spec?.specification_id || null,
         language: 'C++',
         language_standard: 'C++17',
         time_budget_seconds: timeBudget,
         temperature,
         evidence_ids: selectedEvidenceIds,
-        verification_cases: parsedCases,
+        verification_cases: parsedCases.cases,
         execute_plan: true,
-        run_repair: Boolean(parsedCases.length || spec),
+        run_repair: Boolean(parsedCases.cases.length || spec),
       });
-      setActiveJob({ id: res.job_id, state: res.state });
-      setBannerInfo(`Submitted verification job ${res.job_id.slice(0, 8)}...`);
+      const resolvedId = res.job_id || res.id;
+      setActiveJob({ ...res, id: resolvedId, job_id: resolvedId });
+      setBannerInfo(`Submitted verification job ${resolvedId.slice(0, 8)}...`);
     } catch (err: any) {
       setBannerError(err?.message || 'Job submission failed.');
     } finally {
@@ -403,10 +427,15 @@ export default function App() {
       setBannerError('Extract and approve a structured specification first.');
       return;
     }
+    const parsedCases = parseUnitCases(unitCasesJson);
+    if (!parsedCases.ok) {
+      setBannerError(parsedCases.error);
+      return;
+    }
     setBannerError(null);
     setBusyAction(mode);
     try {
-      const cases = JSON.parse(unitCasesJson);
+      const cases = parsedCases.cases;
       if (mode === 'unit') {
         const res = await api.runUnit(spec.specification_id, code, cases);
         setUnitResult(res);
@@ -432,9 +461,10 @@ export default function App() {
   }
 
   async function handleRollback(revisionNum: number) {
-    if (!repairResult?.repair_id) return;
+    const repairId = repairResult?.repair_run_id || repairResult?.repair_id;
+    if (!repairId) return;
     try {
-      const res = await api.rollbackRepair(repairResult.repair_id, revisionNum);
+      const res = await api.rollbackRepair(repairId, revisionNum);
       setCode(res.source_code);
       setBannerInfo(`Rolled editor back to repair revision #${revisionNum}.`);
       setCenterTab('editor');
@@ -442,6 +472,17 @@ export default function App() {
       setBannerError(err?.message || 'Rollback failed.');
     }
   }
+
+  const scopedContract = useMemo(
+    () => findScopedContract(evidenceNodes, spec, fnName),
+    [evidenceNodes, spec, fnName],
+  );
+  const boundContractLabel = useMemo(() => {
+    if (!scopedContract) return null;
+    const cid = (scopedContract.node_id || scopedContract.id || '').slice(0, 8);
+    const fn = scopedContract.metadata?.function_name || spec?.function_name || fnName;
+    return `Contract ${cid} · ${fn}() [${spec?.specification_id.slice(0, 6)}]`;
+  }, [scopedContract, spec, fnName]);
 
   const classifications = useMemo(
     () => (oracleResult?.classifications as any[]) || [],
@@ -513,7 +554,16 @@ export default function App() {
             idx: '06',
             name: 'ProofReceipt',
             sub: receipt ? `${receipt.status} · ${receipt.receipt_id.slice(0, 6)}` : 'SHA-256 Audit Log',
-            tone: receipt?.status === 'PASSED' || receipt?.status === 'PASS' ? 'ok' : receipt?.status === 'FAILED' ? 'bad' : receipt ? 'warn' : '',
+            tone:
+              receipt?.status === 'PASSED' ||
+              receipt?.status === 'PASS' ||
+              receipt?.status === 'VERIFIED_WITHIN_DECLARED_SCOPE'
+                ? 'ok'
+                : receipt?.status === 'FAILED'
+                  ? 'bad'
+                  : receipt
+                    ? 'warn'
+                    : '',
             active: rightTab === 'receipt',
             onClick: () => setRightTab('receipt'),
           },
@@ -535,7 +585,7 @@ export default function App() {
         ))}
       </section>
 
-      {(bannerError || bannerInfo || (activeJob && !['COMPLETED', 'FAILED', 'CANCELLED'].includes(activeJob.state))) && (
+      {(bannerError || bannerInfo || (activeJob && !TERMINAL_JOB_STATES.has(activeJob.state))) && (
         <div
           style={{
             display: 'flex',
@@ -551,14 +601,14 @@ export default function App() {
             <AlertCircle size={13} color={bannerError ? 'var(--bad)' : 'var(--accent)'} />
             {bannerError ||
               bannerInfo ||
-              `Job ${activeJob?.id.slice(0, 8)} · ${activeJob?.state} (${activeJob?.progress?.message || 'working'})`}
+              `Job ${(activeJob?.job_id || activeJob?.id || '').slice(0, 8)} · ${activeJob?.state} (${activeJob?.progress?.message || 'working'})`}
           </span>
           <div style={{ display: 'flex', gap: 6 }}>
-            {activeJob && !['COMPLETED', 'FAILED', 'CANCELLED'].includes(activeJob.state) && (
+            {activeJob && !TERMINAL_JOB_STATES.has(activeJob.state) && (
               <button
                 type="button"
                 className="btn btn-sm btn-danger"
-                onClick={() => api.cancelJob(activeJob.id)}
+                onClick={() => api.cancelJob(activeJob.job_id || activeJob.id)}
               >
                 <Square size={11} /> Cancel Job
               </button>
@@ -957,6 +1007,7 @@ export default function App() {
                   <div className="card-head"><span>Regression Unit Cases (JSON)</span></div>
                   <div className="card-body">
                     <textarea
+                      aria-label="Unit test cases JSON"
                       className="textarea mono"
                       value={unitCasesJson}
                       onChange={(e) => setUnitCasesJson(e.target.value)}
@@ -1123,13 +1174,23 @@ export default function App() {
                         disabled={!spec}
                         onClick={async () => {
                           if (!spec) return;
-                          const res = await api.runFaultExperiment({
-                            specification_id: spec.specification_id,
-                            buggy_source: initialCode,
-                            corrected_source: code,
-                            cases: JSON.parse(unitCasesJson),
-                          });
-                          setFaultExpResult(res);
+                          const parsedCases = parseUnitCases(unitCasesJson);
+                          if (!parsedCases.ok) {
+                            setBannerError(parsedCases.error);
+                            return;
+                          }
+                          setBannerError(null);
+                          try {
+                            const res = await api.runFaultExperiment({
+                              specification_id: spec.specification_id,
+                              buggy_source: initialCode,
+                              corrected_source: code,
+                              cases: parsedCases.cases,
+                            });
+                            setFaultExpResult(res);
+                          } catch (err: any) {
+                            setBannerError(err?.message || 'Fault-contamination check failed.');
+                          }
                         }}
                       >
                         Compare Initial vs Repaired Oracle Sensitivity
@@ -1269,6 +1330,7 @@ export default function App() {
           rapidcheckResult={rapidcheckResult}
           mutationResult={mutationResult}
           proofcraftResult={proofcraftResult}
+          boundContractLabel={boundContractLabel}
           veribenchReport={veribenchReport}
           oracletrustEval={oracletrustEval}
           busyAction={busyAction}
@@ -1305,9 +1367,15 @@ export default function App() {
               setBannerError('Extract and approve a specification before running mutation testing.');
               return;
             }
+            const parsedCases = parseUnitCases(unitCasesJson);
+            if (!parsedCases.ok) {
+              setBannerError(parsedCases.error);
+              return;
+            }
             setBusyAction('mut');
+            setBannerError(null);
             try {
-              setMutationResult(await api.runMutation(spec.specification_id, code, JSON.parse(unitCasesJson)));
+              setMutationResult(await api.runMutation(spec.specification_id, code, parsedCases.cases));
               setDrawerTab('tests');
               setDrawerExpanded(true);
             } catch (err: any) {
@@ -1320,18 +1388,20 @@ export default function App() {
             setBusyAction('z3');
             setBannerError(null);
             try {
-              const reviewedContract = evidenceNodes.find(
-                (n) => n.node_type === 'CONTRACT' && n.validation_state === 'VALIDATED' && n.origin === 'human_review',
-              );
-              const res = reviewedContract
+              const res = scopedContract && spec
                 ? await api.runProofCraft({
+                    specification_id: spec.specification_id,
                     requirement: outputContract || 'Bounded integer invariant',
                     property_expression: 'x <= hi',
                     variable_names: ['x', 'lo', 'hi'],
-                    assumptions: ['lo <= hi', 'x >= lo', 'x <= hi'],
-                    independent_contract_node_id: reviewedContract.node_id || reviewedContract.id,
+                    assumptions: scopedContract.metadata?.approved_assumptions || ['lo <= hi', 'x >= lo', 'x <= hi'],
+                    ...(scopedContract.metadata?.approved_array_bounds
+                      ? { array_bounds: scopedContract.metadata.approved_array_bounds }
+                      : {}),
+                    independent_contract_node_id: scopedContract.node_id || scopedContract.id,
                   })
                 : await api.runProofCraft({
+                    specification_id: spec?.specification_id || null,
                     requirement: 'Mathematical integer successor strictly increases',
                     property_expression: 'x + 1 > x',
                     variable_names: ['x'],

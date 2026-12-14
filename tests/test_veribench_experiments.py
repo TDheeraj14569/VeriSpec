@@ -102,6 +102,64 @@ class VeriBenchExperimentHelpersTests(unittest.TestCase):
                 probe_case = probe["probe_case"]
                 self.assertIs(type(probe_case["expected"]), bool)
 
+    def test_select_trusted_cases_rejects_unverified_and_mismatch_fail_closed(self):
+        with self.assertRaises(ValueError):
+            select_trusted_cases_with_oracletrust([], [], [{"case_id": "c1", "arguments": [1], "expected": 1}], [])
+
+        nodes = [
+            {"node_id": "req", "node_type": "CONTRACT", "content": "Spec rule", "source": "spec", "origin": "human_review", "validation_state": "VALIDATED"},
+            {"node_id": "t_ok", "node_type": "TEST_ASSERTION", "content": "Valid test", "source": "t", "origin": "user", "validation_state": "VALIDATED"},
+            {"node_id": "t_unver", "node_type": "TEST_ASSERTION", "content": "Unverified test", "source": "t", "origin": "user", "validation_state": "UNVERIFIED"},
+        ]
+        edges = [
+            {"relationship_id": "e1", "source_node": "req", "target_node": "t_ok", "relationship_type": "SUPPORTS", "validation_state": "VALIDATED"},
+        ]
+        cases = [
+            {"case_id": "ok", "arguments": [1], "expected": 1},
+            {"case_id": "unverified", "arguments": [2], "expected": 99},
+            {"case_id": "missing", "arguments": [3], "expected": 99},
+        ]
+        res = select_trusted_cases_with_oracletrust(nodes, edges, cases, ["t_ok", "t_unver", "nonexistent"])
+        self.assertEqual([c["case_id"] for c in res["accepted_cases"]], ["ok"])
+        self.assertIn("unverified", res["flagged_reasons"])
+        self.assertIn("missing", res["flagged_reasons"])
+
+    def test_execute_adaptive_plan_uses_real_properties_and_strict_allowlist(self):
+        from verispec.veribench_experiments import _execute_adaptive_plan, _task_formal_property
+
+        class FakeEval:
+            def run_static(self, *a, **kw):
+                return {"status": "STATIC_PASS"}
+            def run_unit(self, *a, **kw):
+                return {"status": "PASS"}
+            def run_boundary_crash_probe(self, *a, **kw):
+                return {"status": "BLOCKED"}
+            def run_sanitizers(self, *a, **kw):
+                return {"sanitizers": {"asan": {"status": "PASS"}}}
+
+        spec_bounded = {"function_name": "clamp_val", "parameter_types": ["int"], "input_domain": "x in [0, 100]", "preconditions": ["x in [0, 100]"]}
+        formal = _task_formal_property(spec_bounded)
+        self.assertIsNotNone(formal)
+        self.assertNotEqual(formal["property_expression"], "x == x")
+
+        res = _execute_adaptive_plan(
+            FakeEval(),
+            {"actions": [{"name": "static"}, {"name": "unit"}, {"name": "boundary"}, {"name": "asan"}, {"name": "z3"}]},
+            spec=spec_bounded,
+            source="int clamp_val(int x) { return x; }",
+            active_cases=[{"case_id": "c1", "arguments": [5], "expected": 5}],
+        )
+        # BLOCKED boundary probe MUST fail all_passed (strict allowlist)!
+        self.assertFalse(res["all_passed"])
+        self.assertEqual(res["action_outcomes"]["z3"], "VERIFIED_FOR_SPECIFIED_PROPERTY")
+        self.assertEqual(res["action_outcomes"]["boundary"], "BLOCKED")
+
+    def test_veribench_pipeline_has_zero_hidden_oracle_leakage(self):
+        # Verify static source inspection of veribench_experiments.py never passes first_correct / hidden_passed into planning.
+        src = Path("src/verispec/veribench_experiments.py").read_text(encoding="utf-8")
+        self.assertNotIn("existing_failures=(not first_correct)", src)
+        self.assertNotIn("x == x", src)
+
 
 if __name__ == "__main__":
     unittest.main()
