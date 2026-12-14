@@ -9,17 +9,17 @@
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {
-    "@types/cytoscape": "^3.21.9",
-    "@vitejs/plugin-react": "6.3.1",
     "cytoscape": "^3.35.1",
     "lucide-react": "^1.89.0",
     "react": "19.3.1",
-    "react-dom": "19.3.1",
-    "typescript": "7.0.2",
-    "vite": "8.4.1"
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@types/cytoscape": "^3.21.9",
     "@types/react": "19.3.3",
-    "@types/react-dom": "19.3.0"
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "typescript": "7.0.2",
+    "vite": "8.4.1"
   }
 }

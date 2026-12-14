@@ -215,28 +215,29 @@ def _evaluate_baseline(name: str, scenario: dict[str, Any]) -> str:
     return "ACCEPT_ORACLE"
 
 
-def _binary_metrics(predictions: list[str], truths: list[str], positive_label: str) -> dict[str, float]:
+def _binary_metrics(predictions: list[str], truths: list[str], positive_label: str) -> dict[str, Any]:
     tp = sum(p == positive_label and t == positive_label for p, t in zip(predictions, truths))
     fp = sum(p == positive_label and t != positive_label for p, t in zip(predictions, truths))
     tn = sum(p != positive_label and t != positive_label for p, t in zip(predictions, truths))
     fn = sum(p != positive_label and t == positive_label for p, t in zip(predictions, truths))
-    precision = tp / (tp + fp) if (tp + fp) else 0.0
-    recall = tp / (tp + fn) if (tp + fn) else 0.0
-    fpr = fp / (fp + tn) if (fp + tn) else 0.0
-    fnr = fn / (fn + tp) if (fn + tp) else 0.0
-    f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) else 0.0
+    precision: float | None = (tp / (tp + fp)) if (tp + fp) else None
+    recall: float | None = (tp / (tp + fn)) if (tp + fn) else None
+    fpr: float | None = (fp / (fp + tn)) if (fp + tn) else None
+    fnr: float | None = (fn / (fn + tp)) if (fn + tp) else None
+    f1 = (2 * precision * recall / (precision + recall)) if (precision is not None and recall is not None and (precision + recall)) else 0.0
     return {
         "tp": tp, "fp": fp, "tn": tn, "fn": fn,
-        "precision": round(precision, 4),
-        "recall": round(recall, 4),
-        "false_positive_rate": round(fpr, 4),
-        "false_negative_rate": round(fnr, 4),
+        "precision": round(precision, 4) if precision is not None else None,
+        "precision_label": f"{round(precision * 100, 1)}%" if precision is not None else "n/a (0 positive predictions)",
+        "recall": round(recall, 4) if recall is not None else None,
+        "false_positive_rate": round(fpr, 4) if fpr is not None else None,
+        "false_negative_rate": round(fnr, 4) if fnr is not None else None,
         "f1": round(f1, 4),
     }
 
 
 def run_oracletrust_baseline_comparison() -> dict[str, Any]:
-    """Run all 5 Section 6.6 baselines across the 45-scenario labeled OracleTrust dataset."""
+    """Run all 5 Section 6.6 baselines across the 50-scenario labeled OracleTrust dataset."""
     scenarios = build_labeled_oracletrust_scenarios()
     truths = [s["ground_truth"] for s in scenarios]
     baselines = [

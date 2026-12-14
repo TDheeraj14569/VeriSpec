@@ -54,7 +54,9 @@ export function DiagnosticsDrawer({
     'No compiler or sandbox output recorded yet.';
 
   const tokInfo = receipt?.token_count;
-  const latInfo = receipt?.inference_latency;
+  const latTps = receipt?.tokens_per_second ?? receipt?.inference_latency?.tokens_per_second;
+  const latSec = receipt?.inference_latency_seconds ?? receipt?.inference_latency?.total_elapsed_seconds;
+  const ttftSec = receipt?.inference_latency?.time_to_first_token_seconds;
 
   return (
     <section className={`drawer ${expanded ? 'expanded' : 'collapsed'}`} aria-label="Verification Diagnostics Drawer">
@@ -88,14 +90,14 @@ export function DiagnosticsDrawer({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          {latInfo?.tokens_per_second && (
+          {typeof latTps === 'number' && (
             <span className="pill accent mono">
-              {latInfo.tokens_per_second.toFixed(1)} tok/s · {tokInfo?.generated_tokens ?? 0} tok
+              {latTps.toFixed(1)} tok/s · {tokInfo?.generated_tokens ?? 0} tok
             </span>
           )}
-          {receipt?.execution_time ? (
+          {typeof receipt?.execution_time === 'number' && receipt.execution_time > 0 && (
             <span className="pill mono">{receipt.execution_time.toFixed(2)}s sandbox</span>
-          ) : null}
+          )}
           {expanded ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
         </div>
       </div>
@@ -106,7 +108,9 @@ export function DiagnosticsDrawer({
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                 <span className="pill">Status: {receipt?.compile_and_run?.status || 'NOT_RUN'}</span>
-                <span className="pill mono">Compiler: {receipt?.compiler_version || system?.sandbox?.compiler || 'not detected'}</span>
+                <span className="pill mono">
+                  Compiler: {receipt?.compiler_version || system?.tools?.cpp_compiler || system?.sandbox?.compiler || 'not detected'}
+                </span>
                 {(receipt?.compiler_flags || []).length > 0 && (
                   <span className="pill mono">{receipt?.compiler_flags?.join(' ')}</span>
                 )}
@@ -130,7 +134,7 @@ export function DiagnosticsDrawer({
                 <button type="button" className="btn btn-sm" disabled={busyAction !== null} onClick={() => onRunSanitizer('thread')}>
                   TSan Check
                 </button>
-                <button type="button" className="btn btn-sm btn-violet" disabled={busyAction !== null} onClick={onRunMutation}>
+                <button type="button" className="btn btn-sm btn-secondary" disabled={busyAction !== null} onClick={onRunMutation}>
                   6-Op Mutation Score
                 </button>
               </div>
@@ -255,7 +259,7 @@ export function DiagnosticsDrawer({
                         </td>
                         <td className="mono">{(c.false_acceptance_rate * 100).toFixed(1)}%</td>
                         <td className="mono">
-                          {c.fault_contaminating_test_detection_precision} / {c.fault_contaminating_test_detection_recall}
+                          {c.fault_contaminating_test_detection_precision ?? 'n/a'} / {c.fault_contaminating_test_detection_recall ?? 'n/a'}
                         </td>
                         <td className="mono">{c.median_latency_seconds}s</td>
                       </tr>
@@ -288,57 +292,63 @@ export function DiagnosticsDrawer({
             </div>
           )}
 
-          {tab === 'telemetry' && (
-            <div className="row-3">
-              <div className="card">
-                <div className="card-head"><span>Compute &amp; RAM</span></div>
-                <div className="card-body">
-                  <div className="kv-line">
-                    <span className="kv-key">CPU</span>
-                    <span className="kv-val">{system?.hardware?.cpu?.model_name || system?.platform || '-'}</span>
+          {tab === 'telemetry' && (() => {
+            const cpuName = system?.cpu?.model_name ?? system?.hardware?.cpu?.model_name ?? system?.platform ?? system?.os ?? '-';
+            const availBytes = system?.memory?.available_bytes ?? system?.hardware?.memory?.available_bytes;
+            const devices = system?.gpu_and_acceleration?.llama_server_devices ?? system?.hardware?.gpu_and_acceleration?.llama_server_devices ?? [];
+            const backends = system?.gpu_and_acceleration?.backends ?? system?.hardware?.gpu_and_acceleration?.backends;
+            const activeBackends = backends ? Object.entries(backends).filter(([, ok]) => ok).map(([k]) => k.toUpperCase()) : [];
+            const deviceLabel = devices.length > 0 ? devices.join(', ') : (activeBackends.length > 0 ? activeBackends.join(' + ') : 'CPU baseline');
+            return (
+              <div className="row-3">
+                <div className="card">
+                  <div className="card-head"><span>Compute &amp; RAM</span></div>
+                  <div className="card-body">
+                    <div className="kv-line">
+                      <span className="kv-key">CPU</span>
+                      <span className="kv-val">{cpuName}</span>
+                    </div>
+                    <div className="kv-line">
+                      <span className="kv-key">Available RAM</span>
+                      <span className="kv-val mono">
+                        {typeof availBytes === 'number'
+                          ? `${(availBytes / 1073741824).toFixed(2)} GiB`
+                          : '-'}
+                      </span>
+                    </div>
                   </div>
-                  <div className="kv-line">
-                    <span className="kv-key">Available RAM</span>
-                    <span className="kv-val mono">
-                      {system?.hardware?.memory?.available_bytes
-                        ? `${(system.hardware.memory.available_bytes / 1073741824).toFixed(2)} GiB`
-                        : '-'}
-                    </span>
+                </div>
+                <div className="card">
+                  <div className="card-head"><span>Inference Telemetry</span></div>
+                  <div className="card-body">
+                    <div className="kv-line">
+                      <span className="kv-key">Prompt / Generated</span>
+                      <span className="kv-val mono">
+                        {tokInfo?.prompt_tokens ?? '-'} / {tokInfo?.generated_tokens ?? '-'} tok
+                      </span>
+                    </div>
+                    <div className="kv-line">
+                      <span className="kv-key">TTFT / Latency / Speed</span>
+                      <span className="kv-val mono">
+                        {typeof ttftSec === 'number' ? `${ttftSec.toFixed(2)}s` : typeof latSec === 'number' ? `${latSec.toFixed(2)}s` : '-'}
+                        {' · '}
+                        {typeof latTps === 'number' ? `${latTps.toFixed(1)} t/s` : '-'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <div className="card">
+                  <div className="card-head"><span>Acceleration Backends</span></div>
+                  <div className="card-body">
+                    <div className="kv-line">
+                      <span className="kv-key">Devices</span>
+                      <span className="kv-val">{deviceLabel}</span>
+                    </div>
                   </div>
                 </div>
               </div>
-              <div className="card">
-                <div className="card-head"><span>Inference Telemetry</span></div>
-                <div className="card-body">
-                  <div className="kv-line">
-                    <span className="kv-key">Prompt / Generated</span>
-                    <span className="kv-val mono">
-                      {tokInfo?.prompt_tokens ?? '-'} / {tokInfo?.generated_tokens ?? '-'} tok
-                    </span>
-                  </div>
-                  <div className="kv-line">
-                    <span className="kv-key">TTFT / Speed</span>
-                    <span className="kv-val mono">
-                      {latInfo?.time_to_first_token_seconds ? `${latInfo.time_to_first_token_seconds.toFixed(2)}s` : '-'}
-                      {' · '}
-                      {latInfo?.tokens_per_second ? `${latInfo.tokens_per_second.toFixed(1)} t/s` : '-'}
-                    </span>
-                  </div>
-                </div>
-              </div>
-              <div className="card">
-                <div className="card-head"><span>Acceleration Backends</span></div>
-                <div className="card-body">
-                  <div className="kv-line">
-                    <span className="kv-key">Devices</span>
-                    <span className="kv-val">
-                      {(system?.hardware?.gpu_and_acceleration?.llama_server_devices || ['CPU baseline']).join(', ')}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
       )}
     </section>

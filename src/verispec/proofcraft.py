@@ -86,6 +86,42 @@ def check_integer_property(
     except (z3.Z3Exception, TypeError) as exc:
         return {**base, "status": "INVALID_SPECIFICATION", "reason": f"Incompatible expression types: {type(exc).__name__}."}
 
+    assump_solver = z3.Solver()
+    assump_solver.set(timeout=timeout_ms)
+    assump_solver.add(*constraints)
+    try:
+        assump_outcome = assump_solver.check()
+    except z3.Z3Exception as exc:
+        return {**base, "status": "UNKNOWN",
+                "reason": f"Z3 could not decide assumption satisfiability: {type(exc).__name__}.",
+                "elapsed_seconds": time.perf_counter() - started, "solver_version": z3.get_version_string()}
+
+    if assump_outcome == z3.unsat:
+        return {
+            **base,
+            "status": "INVALID_SPECIFICATION",
+            "intermediate_representation": {
+                "kind": "RestrictedIntegerAndBoundsIR-v1",
+                "variables": {name: "Int" for name in variable_names},
+                "assumptions": assumptions,
+                "array_index_bounds": ir_bounds,
+                "property": property_expression,
+                "smt2": assump_solver.to_smt2(),
+            },
+            "elapsed_seconds": time.perf_counter() - started,
+            "solver_version": z3.get_version_string(),
+            "reason": "Supplied assumptions or array-bound length constraints are contradictory (unsatisfiable); refusing vacuous proof.",
+        }
+    if assump_outcome == z3.unknown:
+        assump_reason = assump_solver.reason_unknown()
+        return {
+            **base,
+            "status": "TIMEOUT" if "timeout" in assump_reason.casefold() else "UNKNOWN",
+            "elapsed_seconds": time.perf_counter() - started,
+            "solver_version": z3.get_version_string(),
+            "reason": f"Could not decide assumption satisfiability: {assump_reason}",
+        }
+
     solver = z3.Solver()
     solver.set(timeout=timeout_ms)
     solver.add(*constraints)
@@ -97,7 +133,7 @@ def check_integer_property(
         "assumptions": assumptions,
         "array_index_bounds": ir_bounds,
         "property": property_expression,
-        "smt2": smt2[:16_000],
+        "smt2": smt2,
     }
 
     try:

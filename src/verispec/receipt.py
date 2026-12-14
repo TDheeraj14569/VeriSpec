@@ -1,31 +1,135 @@
-"""Structured ProofReceipt builder recording all required Section 13 verification evidence."""
+"""ProofReceipt verification report builder with honest status labels, compiler metadata, stage timings, and integrity digest."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from functools import lru_cache
 import hashlib
+import json
 import platform
-import shutil
+import subprocess
 from typing import Any
 from uuid import uuid4
 
 from .sandbox import find_cpp_compiler
 
 
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def _check_status_label(raw: str | None) -> str:
-    if not raw:
-        return "NOT_RUN"
-    upper = raw.upper()
-    if upper in {"PASS", "STATIC_PASS", "COMPLETED", "REPAIRED", "VERIFIED_FOR_SPECIFIED_PROPERTY", "VERIFIED_FOR_PROPERTY"}:
-        return "PASSED"
-    if upper in {"COMPILE_ONLY"}:
-        return "INCONCLUSIVE"
-    if upper in {"TIMEOUT"}:
-        return "TIMEOUT"
-    if upper in {"UNSUPPORTED"}:
-        return "UNSUPPORTED"
-    if upper in {"INCONCLUSIVE", "BLOCKED", "NOT_RUN"}:
-        return "INCONCLUSIVE" if upper == "INCONCLUSIVE" else "NOT_RUN" if upper == "NOT_RUN" else "INCONCLUSIVE"
-    return "FAILED"
+    mapping = {
+        "PASS": "PASSED",
+        "PASSED": "PASSED",
+        "STATIC_PASS": "PASSED",
+        "VERIFIED_FOR_SPECIFIED_PROPERTY": "PASSED",
+        "COMPLETED": "PASSED",
+        "REDUCED": "PASSED",
+        "REPAIRED": "PASSED",
+        "FAIL": "FAILED",
+        "FAILED": "FAILED",
+        "FAILED_RUNTIME": "FAILED",
+        "COMPILE_FAILED": "FAILED",
+        "RUN_FAILED": "FAILED",
+        "STATIC_FAIL": "FAILED",
+        "CRASH_FOUND": "FAILED",
+        "COUNTEREXAMPLE_FOUND": "FAILED",
+        "SANITIZER_FINDING": "FAILED",
+        "SIGNATURE_MISMATCH": "FAILED",
+        "PARSE_FAILED": "FAILED",
+        "TIMEOUT": "TIMEOUT",
+        "NOT_RUN": "NOT_RUN",
+        "SKIPPED": "NOT_RUN",
+        "UNSUPPORTED": "UNSUPPORTED",
+        "BLOCKED": "INCONCLUSIVE",
+        "UNKNOWN": "INCONCLUSIVE",
+        "INVALID_SPECIFICATION": "INCONCLUSIVE",
+        "INCONCLUSIVE": "INCONCLUSIVE",
+        "COMPILE_ONLY": "INCONCLUSIVE",
+    }
+    return mapping.get((raw or "").upper(), "INCONCLUSIVE")
+
+
+@lru_cache(maxsize=8)
+def _inspect_compiler_version(compiler_bin: str | None) -> str | None:
+    if not compiler_bin:
+        return None
+    try:
+        completed = subprocess.run(
+            [compiler_bin, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+            shell=False,
+            check=False,
+        )
+        text = (completed.stdout or completed.stderr or "").strip()
+        return text.splitlines()[0].strip() if text else compiler_bin
+    except (OSError, subprocess.TimeoutExpired):
+        return compiler_bin
+
+
+def _safe_float(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return round(float(value), 6)
+    return None
+
+
+def _collect_warnings_and_errors(
+    comp: dict[str, Any],
+    static: dict[str, Any],
+    ast_lock: dict[str, Any],
+    sanitizers: dict[str, dict[str, Any]],
+) -> tuple[list[str], list[str]]:
+    warnings: list[str] = []
+    errors: list[str] = []
+    for line in (static.get("warnings") or []):
+        warnings.append(str(line))
+    if isinstance(comp.get("stderr"), str) and comp["stderr"].strip():
+        for line in comp["stderr"].splitlines():
+            if "warning:" in line.lower():
+                warnings.append(line.strip())
+            elif "error:" in line.lower() or comp.get("status") in {"COMPILE_FAILED", "RUN_FAILED"}:
+                errors.append(line.strip())
+    if ast_lock.get("status") in {"SIGNATURE_MISMATCH", "PARSE_FAILED"} and ast_lock.get("diagnostics"):
+        errors.append(str(ast_lock["diagnostics"])[:400])
+    for name, san in sanitizers.items():
+        if san.get("status") in {"SANITIZER_FINDING", "FAILED", "RUN_FAILED", "COMPILE_FAILED"}:
+            errors.append(f"{name}: {san.get('reason') or san.get('stderr', '')[:300]}")
+    return warnings[:30], errors[:30]
+
+
+def _collect_timeouts(
+    comp: dict[str, Any],
+    static: dict[str, Any],
+    ast_lock: dict[str, Any],
+    sanitizers: dict[str, dict[str, Any]],
+    tests: dict[str, Any],
+    repair: dict[str, Any],
+    formal: list[dict[str, Any]],
+) -> list[str]:
+    timeouts: list[str] = []
+    if comp.get("status") == "TIMEOUT":
+        timeouts.append("compile_and_run")
+    if static.get("status") == "TIMEOUT":
+        timeouts.append("static_analysis")
+    if ast_lock.get("status") == "TIMEOUT":
+        timeouts.append("ast_lock")
+    for k, v in sanitizers.items():
+        if isinstance(v, dict) and v.get("status") == "TIMEOUT":
+            timeouts.append(f"sanitizer:{k}")
+    for k, v in tests.items():
+        if isinstance(v, dict) and (v.get("status") == "TIMEOUT" or (v.get("execution") or {}).get("status") == "TIMEOUT"):
+            timeouts.append(f"test:{k}")
+    for idx, att in enumerate(repair.get("attempts") or [], start=1):
+        if isinstance(att, dict) and att.get("status") in {"TIMEOUT", "BUDGET_EXHAUSTED"}:
+            timeouts.append(f"repair_attempt:{idx}:{att.get('status')}")
+    for prop in formal:
+        if isinstance(prop, dict) and prop.get("status") == "TIMEOUT":
+            timeouts.append(f"proofcraft:{prop.get('requirement') or 'property'}")
+    return timeouts
 
 
 def build_proof_receipt(
@@ -33,144 +137,229 @@ def build_proof_receipt(
     job_id: str,
     status: str,
     scope: str,
-    specification_hash: str | None = None,
+    specification_hash: str,
     model_status: dict[str, Any] | None = None,
     generation_metrics: dict[str, Any] | None = None,
-    prompt_version: str = "verispec-gen-v2",
-    initial_source: str | None = None,
-    final_source: str | None = None,
+    prompt_version: str = "verispec-cpp17-v1",
+    initial_source: str = "",
+    final_source: str = "",
     repair_history: dict[str, Any] | None = None,
     compile_and_run: dict[str, Any] | None = None,
     static_analysis: dict[str, Any] | None = None,
     ast_lock_result: dict[str, Any] | None = None,
-    sanitizer_results: dict[str, Any] | None = None,
+    sanitizer_results: dict[str, dict[str, Any]] | None = None,
     test_results: dict[str, Any] | None = None,
     formal_properties: list[dict[str, Any]] | None = None,
     verification_plan: dict[str, Any] | None = None,
     executed_checks: list[str] | None = None,
     skipped_checks: list[str] | None = None,
-    generation_attempts: list[dict[str, Any]] | None = None,
+    generation_attempts: int = 1,
     known_limitations: list[str] | None = None,
-    reason: str | None = None,
+    request_id: str | None = None,
 ) -> dict[str, Any]:
-    model_info = model_status or {}
-    gen = generation_metrics or {}
+    """Assemble a complete, honest, hash-verified ProofReceipt from actually executed verification stages."""
     comp = compile_and_run or {}
     static = static_analysis or {}
-    sans = sanitizer_results or {}
+    ast_lock = ast_lock_result or {}
+    sanitizers = sanitizer_results or {}
     tests = test_results or {}
+    repair = repair_history or {}
+    model = model_status or {}
+    gen = generation_metrics or {}
+    plan = verification_plan or {}
+    formal = list(formal_properties or [])
 
-    initial_hash = hashlib.sha256(initial_source.encode("utf-8")).hexdigest() if isinstance(initial_source, str) else None
-    final_hash = hashlib.sha256(final_source.encode("utf-8")).hexdigest() if isinstance(final_source, str) else None
+    warnings, errors = _collect_warnings_and_errors(comp, static, ast_lock, sanitizers)
 
-    timeouts: list[str] = []
-    if comp.get("status") == "TIMEOUT":
-        timeouts.append("compile_and_run")
-    if static.get("status") == "TIMEOUT":
-        timeouts.append("static_analysis")
-    for s_name, s_res in sans.items():
-        if isinstance(s_res, dict) and s_res.get("status") == "TIMEOUT":
-            timeouts.append(f"sanitizer_{s_name}")
+    comp_status = _check_status_label(comp.get("status")) if comp else "NOT_RUN"
+    san_statuses = {k: _check_status_label(v.get("status")) for k, v in sanitizers.items() if isinstance(v, dict)}
+    test_statuses = {k: _check_status_label(v.get("status")) for k, v in tests.items() if isinstance(v, dict)}
 
-    exec_time = 0.0
-    peak_mem: int | None = None
-    for block in (comp, static, *sans.values()):
-        if isinstance(block, dict):
-            if isinstance(block.get("elapsed_seconds"), (int, float)):
-                exec_time += float(block["elapsed_seconds"])
-            rm = block.get("resource_measurements") or {}
-            if isinstance(rm.get("peak_process_tree_rss_bytes"), int):
-                peak_mem = max(peak_mem or 0, int(rm["peak_process_tree_rss_bytes"]))
+    fuzz_info = tests.get("fuzz") if isinstance(tests.get("fuzz"), dict) else {}
+    mut_info = tests.get("mutation") if isinstance(tests.get("mutation"), dict) else {}
 
-    compiler_ver = comp.get("compiler") or static.get("compiler") or find_cpp_compiler()
-    compiler_flags = comp.get("compile_flags") or static.get("compile_flags") or []
-    warnings_and_errors = "\n".join(
-        part for part in (comp.get("stderr", ""), static.get("stderr", "")) if part
-    )[:20_000]
+    provenance: dict[str, str] = {}
+    for k, v in tests.items():
+        if isinstance(v, dict) and v.get("test_provenance"):
+            provenance[k] = str(v["test_provenance"])
 
-    fuzz_res = tests.get("fuzz") if isinstance(tests.get("fuzz"), dict) else None
-    mut_res = tests.get("mutation") if isinstance(tests.get("mutation"), dict) else None
+    compiler_path = comp.get("compiler") or static.get("compiler") or find_cpp_compiler()
+    compiler_version = _inspect_compiler_version(compiler_path)
+    compiler_flags = list(comp.get("compile_flags") or static.get("compile_flags") or [])
+    cpp_std = next((f.split("=", 1)[1].upper() for f in compiler_flags if isinstance(f, str) and f.startswith("-std=")), "C++17")
+
+    timeouts = _collect_timeouts(comp, static, ast_lock, sanitizers, tests, repair, formal)
+
+    # Aggregate genuine elapsed timings across stages without double-counting or fabricating missing data.
+    gen_elapsed = _safe_float(gen.get("elapsed_seconds"))
+    repair_gen_s = sum(
+        float((att.get("model_metrics") or {}).get("elapsed_seconds") or 0.0)
+        for att in (repair.get("attempts") or [])
+        if isinstance(att, dict) and isinstance((att.get("model_metrics") or {}).get("elapsed_seconds"), (int, float))
+    )
+    total_gen_s = round((gen_elapsed or 0.0) + repair_gen_s, 6) if (gen_elapsed is not None or repair_gen_s > 0) else None
+
+    sandbox_s = _safe_float(comp.get("elapsed_seconds"))
+    static_s = _safe_float(static.get("elapsed_seconds"))
+    ast_s = _safe_float(ast_lock.get("elapsed_seconds"))
+    san_s_list = [float(v["elapsed_seconds"]) for v in sanitizers.values() if isinstance(v, dict) and isinstance(v.get("elapsed_seconds"), (int, float))]
+    san_s = round(sum(san_s_list), 6) if san_s_list else None
+
+    fuzz_s = _safe_float(fuzz_info.get("elapsed_seconds"))
+    mut_s = _safe_float(mut_info.get("elapsed_seconds"))
+    test_s_vals = [
+        float(v.get("elapsed_seconds") or (v.get("execution") or {}).get("elapsed_seconds") or 0.0)
+        for k, v in tests.items()
+        if isinstance(v, dict) and k not in {"fuzz", "mutation"}
+        and isinstance(v.get("elapsed_seconds") or (v.get("execution") or {}).get("elapsed_seconds"), (int, float))
+    ]
+    test_s = round(sum(test_s_vals), 6) if test_s_vals else None
+    proof_s_vals = [float(p["elapsed_seconds"]) for p in formal if isinstance(p, dict) and isinstance(p.get("elapsed_seconds"), (int, float))]
+    proof_s = round(sum(proof_s_vals), 6) if proof_s_vals else None
+    repair_s = _safe_float(repair.get("elapsed_seconds"))
+
+    verif_components = [x for x in (sandbox_s, static_s, ast_s, san_s, test_s, fuzz_s, mut_s, proof_s) if x is not None]
+    total_verif_s = round(sum(verif_components), 6) if verif_components else 0.0
+    if repair_s is not None and repair_s > total_verif_s:
+        end_to_end_s = round((total_gen_s or 0.0) + total_verif_s + max(0.0, repair_s - (total_gen_s or 0.0)), 6)
+    else:
+        end_to_end_s = round((total_gen_s or 0.0) + total_verif_s, 6)
+
+    model_rss = gen.get("peak_rss_bytes") if isinstance(gen.get("peak_rss_bytes"), int) else None
+    sandbox_rss = comp.get("peak_rss_bytes") if isinstance(comp.get("peak_rss_bytes"), int) else None
+    rss_candidates = [x for x in (model_rss, sandbox_rss) if isinstance(x, int)]
+    peak_mem = max(rss_candidates) if rss_candidates else None
+
+    init_hash = _sha256_text(initial_source) if initial_source else None
+    final_hash = _sha256_text(final_source) if final_source else init_hash
+
+    limitations = list(known_limitations or [])
+    limitations.append("Zero observed defects demonstrates only that executed bounded checks passed; it does not prove universal program correctness.")
 
     receipt: dict[str, Any] = {
+        "receipt_schema_version": "verispec-receipt-v2",
         "receipt_id": str(uuid4()),
-        "request_id": job_id,
         "task_id": job_id,
+        "request_id": request_id or job_id,
+        "job_id": job_id,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "status": status,
         "scope": scope,
         "specification_hash": specification_hash,
-        "model_identity": model_info.get("model_identity") or gen.get("model_identity") or gen.get("model"),
-        "model_version": model_info.get("model_sha256") or gen.get("model_sha256"),
-        "model_sha256": model_info.get("model_sha256") or gen.get("model_sha256"),
+        "model_identity": model.get("model_identity") or gen.get("model_identity"),
+        "model_sha256": model.get("model_sha256") or gen.get("model_sha256"),
+        "model_version": model.get("model_sha256") or model.get("model_identity"),
         "model_configuration": {
-            key: model_info.get(key)
-            for key in ("runtime", "context_size", "threads", "gpu_layers", "parallel_slots",
-                        "batch_size", "default_temperature", "speculative_enabled")
+            "backend": model.get("backend") or model.get("runtime"),
+            "context_size": model.get("context_size") or model.get("context_length"),
+            "threads": model.get("threads"),
+            "gpu_layers": model.get("gpu_layers"),
+            "parallel_slots": model.get("parallel_slots"),
+            "temperature": gen.get("temperature"),
+            "speculative_decoding_enabled": bool(model.get("speculative_decoding_enabled", model.get("speculative_enabled", False))),
         },
         "prompt_version": prompt_version,
-        "generation_attempts": generation_attempts or gen.get("schema_attempts") or [],
-        "generation_metrics": {
-            key: gen.get(key)
-            for key in ("elapsed_seconds", "time_to_first_token_seconds", "prompt_tokens",
-                        "generated_tokens", "tokens_per_second", "temperature", "speculative_decoding",
-                        "context_estimate", "request_id", "streaming", "model_identity", "model_sha256")
+        "initial_code_hash": init_hash,
+        "final_code_hash": final_hash,
+        "artifact_hashes": {
+            "specification_sha256": specification_hash,
+            "initial_source_sha256": init_hash,
+            "final_source_sha256": final_hash,
+            "fuzzing_seed_corpus_sha256": fuzz_info.get("seed_corpus_sha256"),
+        },
+        "repair_history": {
+            "status": _check_status_label(repair.get("status")) if repair else "NOT_RUN",
+            "attempt_count": len(repair.get("attempts") or []),
+            "final_revision": repair.get("final_revision", 0),
+            "attempts": repair.get("attempts") or [],
+        },
+        "compiler_version": compiler_version,
+        "compiler_path": compiler_path,
+        "compiler_flags": compiler_flags,
+        "cpp_standard": cpp_std,
+        "target_platform": platform.platform(),
+        "compile_and_run": comp,
+        "static_analysis": static,
+        "compilation_status": comp_status,
+        "warnings": warnings,
+        "errors": errors,
+        "warnings_and_errors": "\n".join(errors + warnings) if (errors or warnings) else "",
+        "test_results": test_statuses,
+        "test_provenance": provenance,
+        "fuzzing_duration_seconds": fuzz_info.get("duration_seconds"),
+        "fuzzing_seed": fuzz_info.get("seed"),
+        "fuzzing_seed_corpus_sha256": fuzz_info.get("seed_corpus_sha256"),
+        "mutation_statistics": (
+            {
+                "mutants_generated": mut_info.get("mutants_generated", 0),
+                "mutants_killed": mut_info.get("mutants_killed", 0),
+                "mutants_survived": mut_info.get("mutants_survived", 0),
+                "invalid_mutants": mut_info.get("invalid_mutants", 0),
+                "mutation_score": mut_info.get("mutation_score"),
+            }
+            if mut_info
+            else None
+        ),
+        "sanitizer_results": san_statuses,
+        "static_analysis_results": {
+            "status": _check_status_label(static.get("status")) if static else "NOT_RUN",
+            "warning_count": len(static.get("warnings") or []),
+        },
+        "ast_lock_summary": {
+            "status": _check_status_label(ast_lock.get("status")) if ast_lock else "NOT_RUN",
+            "semantic_ast": ast_lock.get("semantic_ast"),
+            "signature_mismatches": ast_lock.get("signature_mismatches") or [],
+        },
+        "formal_properties_checked": [
+            {
+                "requirement": item.get("requirement"),
+                "property_expression": item.get("property_expression"),
+                "status": _check_status_label(item.get("status")),
+                "solver_version": item.get("solver_version"),
+            }
+            for item in formal
+        ],
+        "verification_plan_summary": {
+            "algorithm": plan.get("algorithm"),
+            "plan_status": plan.get("plan_status"),
+            "risks_detected": plan.get("risks_detected") or [],
+            "estimated_selected_seconds": plan.get("estimated_selected_seconds"),
+            "within_budget": plan.get("within_budget"),
+        } if plan else None,
+        "executed_checks": executed_checks or [],
+        "skipped_checks": skipped_checks or [],
+        "skipped_verification": skipped_checks or [],
+        "timeouts": timeouts,
+        "execution_time": round(total_verif_s, 6),
+        "stage_timings_seconds": {
+            "generation": total_gen_s,
+            "sandbox_compile_run": sandbox_s,
+            "static_analysis": static_s,
+            "ast_lock": ast_s,
+            "sanitizers": san_s,
+            "tests": test_s,
+            "fuzzing": fuzz_s,
+            "mutation": mut_s,
+            "proofcraft": proof_s,
+            "repair": repair_s,
+            "total_verification": total_verif_s,
+            "end_to_end": end_to_end_s,
         },
         "token_count": {
             "prompt_tokens": gen.get("prompt_tokens"),
             "generated_tokens": gen.get("generated_tokens"),
         },
-        "inference_latency": {
-            "time_to_first_token_seconds": gen.get("time_to_first_token_seconds"),
-            "total_elapsed_seconds": gen.get("elapsed_seconds"),
-            "tokens_per_second": gen.get("tokens_per_second"),
-        },
-        "initial_code_hash": initial_hash,
-        "final_code_hash": final_hash,
-        "repair_history": repair_history,
-        "compiler_version": compiler_ver,
-        "compiler_flags": compiler_flags,
-        "compilation_status": _check_status_label(comp.get("status")),
-        "warnings_and_errors": warnings_and_errors,
-        "compile_and_run": comp or None,
-        "ast_lock_result": ast_lock_result,
-        "static_analysis_results": static or None,
-        "sanitizer_results": sans,
-        "test_results": tests,
-        "test_provenance": (
-            tests.get("unit", {}).get("test_provenance")
-            if isinstance(tests.get("unit"), dict)
-            else "No independent unit test suite supplied; process exit alone does not establish contract correctness."
-        ),
-        "fuzzing_duration": fuzz_res.get("duration_seconds") if fuzz_res else None,
-        "fuzzing_seed_corpus_sha256": fuzz_res.get("seed_corpus_sha256") if fuzz_res else None,
-        "mutation_statistics": (
-            {
-                "total_generated": mut_res.get("total_generated"),
-                "killed": mut_res.get("killed"),
-                "survived": mut_res.get("survived"),
-                "invalid": mut_res.get("invalid"),
-                "suspected_equivalent": mut_res.get("suspected_equivalent"),
-                "mutation_score": mut_res.get("mutation_score"),
-            }
-            if mut_res else None
-        ),
-        "formal_properties_checked": formal_properties or [],
-        "verification_plan": verification_plan,
-        "executed_checks": executed_checks or [],
-        "skipped_checks": skipped_checks or [],
-        "timeouts": timeouts,
-        "execution_time": round(exec_time, 6),
+        "inference_latency_seconds": gen_elapsed,
+        "tokens_per_second": gen.get("tokens_per_second"),
+        "model_peak_rss_bytes": model_rss,
+        "sandbox_peak_rss_bytes": sandbox_rss,
         "peak_memory_bytes": peak_mem,
-        "environment": {
-            "platform": platform.platform(),
-            "python": platform.python_version(),
-            "compiler": compiler_ver,
-            "bubblewrap": shutil.which("bwrap"),
-        },
-        "known_limitations": known_limitations or [
-            "Zero observed defects in bounded checks is not proof of universal correctness."
-        ],
+        "peak_memory_scope": "Maximum observed RSS across recorded model or sandbox stages; child process peaks are not summed.",
+        "generation_attempts": generation_attempts,
+        "known_limitations": limitations,
     }
-    if reason:
-        receipt["reason"] = reason
+    receipt["receipt_sha256"] = hashlib.sha256(
+        json.dumps(receipt, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+    receipt["integrity_note"] = "SHA-256 tamper-evidence digest computed deterministically over canonical receipt JSON; not a cryptographic signature."
     return receipt

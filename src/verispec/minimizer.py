@@ -55,9 +55,65 @@ def _shrinks(value: Any) -> Iterator[Any]:
                 yield value[:index] + [smaller] + value[index + 1:]
 
 
+def _ddmin_sequence(
+    current: dict[str, Any],
+    argument_index: int,
+    failure_class: str,
+    failure_probe: Callable[[dict[str, Any]], str | None],
+    attempt_budget: int,
+    attempts: int,
+) -> tuple[dict[str, Any], int]:
+    """Zeller/Hildebrandt delta debugging (`ddmin`) for list/str sequence arguments."""
+    seq = current["arguments"][argument_index]
+    n = 2
+    while len(seq) >= 2 and attempts < attempt_budget:
+        chunk = max(1, len(seq) // n)
+        slices = [seq[i:min(len(seq), i + chunk)] for i in range(0, len(seq), chunk)]
+        reduced = False
+        # Try keeping each chunk (coarse granularity reduction first).
+        if len(slices) > 1:
+            for sub in slices:
+                if attempts >= attempt_budget:
+                    break
+                candidate = copy.deepcopy(current)
+                candidate["arguments"][argument_index] = sub
+                attempts += 1
+                if failure_probe(copy.deepcopy(candidate)) == failure_class:
+                    current = candidate
+                    seq = sub
+                    n = 2
+                    reduced = True
+                    break
+        if reduced:
+            continue
+        # Try removing each chunk (complement slices).
+        if len(slices) > 2:
+            for i in range(len(slices)):
+                if attempts >= attempt_budget:
+                    break
+                complement = seq[:0].join(slices[:i] + slices[i + 1:]) if isinstance(seq, str) else [
+                    x for j, sl in enumerate(slices) if j != i for x in sl
+                ]
+                candidate = copy.deepcopy(current)
+                candidate["arguments"][argument_index] = complement
+                attempts += 1
+                if failure_probe(copy.deepcopy(candidate)) == failure_class:
+                    current = candidate
+                    seq = complement
+                    n = max(n - 1, 2)
+                    reduced = True
+                    break
+        if reduced:
+            continue
+        if n >= len(seq):
+            break
+        n = min(len(seq), n * 2)
+    return current, attempts
+
+
 def minimize_test_case(case: dict[str, Any], failure_probe: Callable[[dict[str, Any]], str | None],
                        *, attempt_budget: int = 100) -> dict[str, Any]:
-    """Find a deterministic reduced reproducer; never claims global minimality."""
+    """Find a deterministic reduced reproducer via ddmin + value shrinking; verifies every reduction."""
     if not 1 <= attempt_budget <= 1000:
         raise ValueError("attempt_budget must be between 1 and 1000")
     original = copy.deepcopy(case)
@@ -76,7 +132,13 @@ def minimize_test_case(case: dict[str, Any], failure_probe: Callable[[dict[str, 
                 "reduced_case": original, "attempts": attempts,
                 "failure_class": failure_class, "elapsed_seconds": time.perf_counter() - started,
                 "minimality": "Only JSON cases with an arguments array are supported."}
+    used_ddmin = False
     for argument_index in range(len(arguments)):
+        if isinstance(current["arguments"][argument_index], (list, str)) and attempts < attempt_budget:
+            used_ddmin = True
+            current, attempts = _ddmin_sequence(
+                current, argument_index, failure_class, failure_probe, attempt_budget, attempts
+            )
         improved = True
         while improved and attempts < attempt_budget:
             improved = False
@@ -99,5 +161,6 @@ def minimize_test_case(case: dict[str, Any], failure_probe: Callable[[dict[str, 
     return {"status": "REDUCED" if current != original else "UNCHANGED",
             "initial_case": original, "reduced_case": current,
             "attempts": attempts, "failure_class": failure_class,
+            "method": "ddmin+value_shrink" if used_ddmin else "value_shrink",
             "elapsed_seconds": time.perf_counter() - started,
-            "minimality": "Bounded deterministic reduction only; global minimality is not established."}
+            "minimality": "Verified delta-debugged reduction (re-probed after every step); 1-minimality holds only up to attempt_budget."}

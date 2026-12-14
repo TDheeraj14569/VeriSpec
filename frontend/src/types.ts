@@ -30,15 +30,22 @@ export interface ModelStatus {
 }
 
 export interface SystemInfo {
-  platform: string;
+  platform?: string;
+  os?: string;
   python: string;
+  cpu?: { model_name?: string; logical_cores?: number; physical_cores?: number; avx2?: boolean };
+  memory?: { total_bytes?: number; available_bytes?: number; used_percent?: number };
+  disk?: { free_bytes?: number; total_bytes?: number };
+  gpu_and_acceleration?: { llama_server_devices?: string[]; backends?: Record<string, boolean> };
+  tools?: { cpp_compiler?: string | null; clang?: string | null; ['g++']?: string | null; bwrap?: string | null; z3?: string | null };
+  capabilities?: Record<string, boolean>;
   sandbox: {
-    ready: boolean;
+    ready?: boolean;
     platform: string;
     bubblewrap: string | null;
     systemd_run: string | null;
-    compiler: string | null;
-    non_root: boolean;
+    compiler?: string | null;
+    non_root?: boolean;
     reason?: string | null;
   };
   hardware?: {
@@ -149,9 +156,28 @@ export interface ProofReceiptData {
   compilation_status?: string | null;
   warnings_and_errors?: string;
   execution_time?: number;
+  stage_timings_seconds?: {
+    generation?: number | null;
+    sandbox_compile_run?: number | null;
+    static_analysis?: number | null;
+    ast_lock?: number | null;
+    sanitizers?: number | null;
+    tests?: number | null;
+    fuzzing?: number | null;
+    mutation?: number | null;
+    proofcraft?: number | null;
+    repair?: number | null;
+    total_verification?: number | null;
+    end_to_end?: number | null;
+  } | null;
+  receipt_sha256?: string | null;
+  integrity_note?: string | null;
+  tokens_per_second?: number | null;
+  inference_latency_seconds?: number | null;
   peak_memory_bytes?: number | null;
   executed_checks?: string[];
   skipped_checks?: string[];
+  skipped_verification?: string[];
   timeouts?: string[];
   test_provenance?: string | null;
   known_limitations?: string[];
@@ -172,11 +198,14 @@ export interface ProofReceiptData {
   formal_properties_checked?: Array<Record<string, unknown>>;
   verification_plan?: {
     algorithm?: string;
+    plan_status?: string;
     risk_indicators?: string[];
+    risks_detected?: string[];
     covered_risks?: string[];
     uncovered_risks?: string[];
-    actions?: Array<{ name: string; status: string; estimated_seconds: number; selection_reason: string; new_risk_coverage?: string[] }>;
-    unavailable_actions?: Array<{ name: string; reason: string; status: string }>;
+    actions?: Array<{ name: string; status?: string; estimated_seconds: number; selection_reason?: string; reason?: string; new_risk_coverage?: string[] }>;
+    unavailable_actions?: Array<{ name: string; reason: string; status?: string }>;
+    skipped?: Array<{ name: string; reason: string }>;
     escalated_actions?: string[];
   } | null;
   compile_and_run?: {
@@ -250,6 +279,12 @@ export interface JobRecord {
     source_code?: string;
     ast_lock?: ProofReceiptData["ast_lock_result"];
     oracletrust?: {
+      status?: string;
+      classifications?: Array<{ node_id: string; classification: string; authority_tier?: number }>;
+      contradictions?: Array<Record<string, unknown>>;
+      unresolved_count?: number;
+    };
+    oracletrust_analysis?: {
       status?: string;
       classifications?: Array<{ node_id: string; classification: string; authority_tier?: number }>;
       contradictions?: Array<Record<string, unknown>>;

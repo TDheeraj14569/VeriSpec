@@ -329,7 +329,10 @@ class LlamaCppAdapter(InferenceAdapter):
                 self.process.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 self.process.kill()
-                self.process.wait(timeout=5)
+                try:
+                    self.process.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    pass
         self.process = None
         self._close_log()
 
@@ -466,13 +469,23 @@ class LlamaCppAdapter(InferenceAdapter):
                 raise ModelUnavailable(f"llama.cpp returned HTTP {response.status}; inspect local runtime diagnostics.")
             result = json.loads(data)
         except (OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
-            if isinstance(exc, OSError) and connection.sock is None:
+            with self._active_lock:
+                was_cancelled = (
+                    request_id in self._cancelled
+                    or request_id not in self._active
+                    or not (self.process and self.process.poll() is None)
+                )
+            if isinstance(exc, OSError) and (was_cancelled or connection.sock is None):
                 raise GenerationCancelled("Local generation was interrupted.") from exc
             raise ModelUnavailable(f"Local llama.cpp request failed ({type(exc).__name__}).") from exc
         finally:
             connection.close()
             with self._active_lock:
                 self._active.pop(request_id, None)
+                cancelled = request_id in self._cancelled
+                self._cancelled.discard(request_id)
+        if cancelled:
+            raise GenerationCancelled("Local generation was interrupted.")
         elapsed = time.perf_counter() - started
         choices = result.get("choices")
         if not isinstance(choices, list) or not choices or not isinstance(choices[0].get("message", {}).get("content"), str):

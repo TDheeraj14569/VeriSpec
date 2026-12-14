@@ -3,10 +3,31 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import platform
 from typing import Any
 
+from dotenv import dotenv_values
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
+
+
+def load_workspace_dotenv(dotenv_path: Path | None = None) -> None:
+    """Load local .env settings without poisoning POSIX runs with Windows host paths."""
+    if os.getenv("PYTHON_DOTENV_DISABLED") == "1":
+        return
+    path = dotenv_path or (Path.cwd() / ".env")
+    if not path.is_file():
+        return
+    on_windows = platform.system() == "Windows"
+    for key, value in dotenv_values(path).items():
+        if not key or value is None or key in os.environ:
+            continue
+        trimmed = value.strip()
+        if not on_windows:
+            is_win_drive = len(trimmed) >= 3 and trimmed[0].isalpha() and trimmed[1] == ":" and trimmed[2] in ("/", "\\")
+            if is_win_drive or trimmed.lower().endswith(".exe"):
+                continue
+        os.environ[key] = value
 
 
 class SpeculativeConfig(BaseModel):

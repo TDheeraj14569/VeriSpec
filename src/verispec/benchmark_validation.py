@@ -9,8 +9,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from dotenv import load_dotenv
-
+from .config import load_workspace_dotenv
 from .sandbox import find_cpp_compiler
 from .veribench_tasks import TASKS, generate_argument_sets
 from .testoracle import _literal
@@ -36,7 +35,7 @@ def build_corpus_syntax_translation_unit() -> tuple[str, int]:
 
 
 def validate_corpus_cpp_syntax(*, compiler: str | None = None, timeout_seconds: int = 60) -> dict[str, Any]:
-    load_dotenv(dotenv_path=Path.cwd() / ".env", override=False)
+    load_workspace_dotenv()
     selected_compiler = compiler or find_cpp_compiler()
     if not selected_compiler:
         return {"status": "BLOCKED", "reason": "No configured C++ compiler is available.",
@@ -106,7 +105,7 @@ def validate_corpus_trusted_behavior(*, compiler: str | None = None,
     This deliberately does not accept source from a user, API request, or model.
     Candidate code remains behind the Linux bubblewrap execution path.
     """
-    load_dotenv(dotenv_path=Path.cwd() / ".env", override=False)
+    load_workspace_dotenv()
     selected_compiler = compiler or find_cpp_compiler()
     if not selected_compiler:
         return {"status": "BLOCKED", "reason": "No configured C++ compiler is available.",

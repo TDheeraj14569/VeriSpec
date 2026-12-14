@@ -31,7 +31,8 @@ export function Header({
   onOpenHardware,
 }: HeaderProps) {
   const modelOnline = Boolean(model?.available);
-  const sandboxReady = Boolean(system?.sandbox?.ready);
+  const sandboxReady = Boolean(system?.capabilities?.sandbox_execution_ready ?? system?.sandbox?.ready);
+  const hostPlatform = system?.sandbox?.platform || system?.platform || 'Host';
   const tps = model?.last_generation_metrics?.tokens_per_second;
 
   return (
@@ -63,7 +64,7 @@ export function Header({
         <span className={`pill ${sandboxReady ? 'ok' : 'warn'}`}>
           <span className="pill-dot" />
           <HardDrive size={12} />
-          {sandboxReady ? 'Linux Sandbox Ready' : 'Sandbox Fail-Closed (Windows)'}
+          {sandboxReady ? 'Linux Sandbox Ready' : `Sandbox Fail-Closed (${hostPlatform})`}
         </span>
 
         <span
@@ -72,7 +73,7 @@ export function Header({
               ? 'ok'
               : oracleStatus === 'BLOCKED_CONTRADICTION'
                 ? 'bad'
-                : 'violet'
+                : 'muted'
           }`}
         >
           <span className="pill-dot" />

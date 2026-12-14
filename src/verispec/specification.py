@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from typing import Any
+from typing import Any, Iterable
 
 from pydantic import ValidationError
 
@@ -12,6 +12,43 @@ from .schemas import SpecCreate, Specification
 
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _RANGE_RE = re.compile(r"\[\s*(-?\d+)\s*,\s*(-?\d+)\s*\]")
+_EVIDENCE_ID_RE = re.compile(r"evidence_id\s*=\s*([A-Za-z0-9_-]+)")
+
+
+def split_cpp_parameters(param_str: str) -> list[str]:
+    """Split a C++ parameter list honoring template angle brackets, parentheses, and array brackets."""
+    text = param_str.strip()
+    if not text or text == "void":
+        return []
+    params: list[str] = []
+    current: list[str] = []
+    angle_depth = 0
+    paren_depth = 0
+    bracket_depth = 0
+    for ch in text:
+        if ch == "<":
+            angle_depth += 1
+        elif ch == ">" and angle_depth > 0:
+            angle_depth -= 1
+        elif ch == "(":
+            paren_depth += 1
+        elif ch == ")" and paren_depth > 0:
+            paren_depth -= 1
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]" and bracket_depth > 0:
+            bracket_depth -= 1
+        elif ch == "," and angle_depth == 0 and paren_depth == 0 and bracket_depth == 0:
+            token = "".join(current).strip()
+            if token:
+                params.append(token)
+            current = []
+            continue
+        current.append(ch)
+    tail = "".join(current).strip()
+    if tail:
+        params.append(tail)
+    return params
 
 
 def infer_ambiguities(text: str) -> list[str]:
@@ -53,9 +90,7 @@ def detect_spec_contradictions(payload: SpecCreate) -> list[str]:
     if payload.parameter_types and payload.interface:
         param_section = re.search(r"\(([^)]*)\)", payload.interface)
         if param_section:
-            iface_params = [item.strip() for item in param_section.group(1).split(",") if item.strip()]
-            if iface_params == ["void"]:
-                iface_params = []
+            iface_params = split_cpp_parameters(param_section.group(1))
             if len(iface_params) != len(payload.parameter_types):
                 contradictions.append(
                     f"Interface parameter count ({len(iface_params)}) disagrees with parameter_types ({len(payload.parameter_types)})."
@@ -81,27 +116,87 @@ def detect_spec_contradictions(payload: SpecCreate) -> list[str]:
     return contradictions
 
 
-def classify_requirement_provenance(spec: Specification) -> dict[str, list[str]]:
-    """Separate explicit user requirements, evidence-supported clauses, and model assumptions."""
+def _extract_confirmed_field_map(decisions: Iterable[Any]) -> dict[str, str]:
+    confirmed: dict[str, str] = {}
+    for entry in decisions:
+        if isinstance(entry, dict):
+            key = str(entry.get("ambiguity_id") or entry.get("target") or "").strip().casefold()
+            decision = str(entry.get("decision") or "").strip()
+            if key and decision:
+                confirmed[key] = decision
+        elif isinstance(entry, str) and entry.strip():
+            text = entry.strip()
+            if ":" in text:
+                prefix, decision = text.split(":", 1)
+                confirmed[prefix.strip().casefold()] = decision.strip()
+            else:
+                confirmed[text.casefold()] = text
+    return confirmed
+
+
+def classify_requirement_provenance(
+    spec: Specification,
+    *,
+    available_evidence: Iterable[dict[str, Any]] | None = None,
+) -> dict[str, list[str]]:
+    """Separate explicit user requirements, verified evidence-supported clauses, and model assumptions."""
+    confirmed_map = _extract_confirmed_field_map(spec.user_confirmed_decisions)
+    confirmed_strings = [
+        json.dumps(item, sort_keys=True) if isinstance(item, dict) else str(item)
+        for item in spec.user_confirmed_decisions
+    ]
+
     if spec.origin == "model":
-        explicit_user = list(spec.user_confirmed_decisions) + list(spec.user_assumptions)
-        model_inferred = sorted(set(
-            list(spec.model_assumptions)
-            + ([spec.output_contract] if spec.output_contract and not spec.user_confirmed_decisions else [])
-            + list(spec.postconditions if not spec.user_confirmed_decisions else [])
-        ))
+        explicit_user = list(confirmed_strings) + list(spec.user_assumptions)
+        model_inferred_list: list[str] = list(spec.model_assumptions)
+        # Only remove output_contract / individual postconditions from model_inferred if explicitly confirmed.
+        if spec.output_contract and "output_contract" not in confirmed_map:
+            model_inferred_list.append(spec.output_contract)
+        for idx, post in enumerate(spec.postconditions):
+            key = f"postcondition_{idx}".casefold()
+            if key not in confirmed_map and post.casefold() not in confirmed_map:
+                model_inferred_list.append(post)
+        model_inferred = sorted(set(model_inferred_list))
     else:
         explicit_user = sorted(set(
-            list(spec.user_confirmed_decisions)
+            list(confirmed_strings)
             + list(spec.user_assumptions)
             + ([spec.output_contract] if spec.output_contract else [])
             + list(spec.preconditions)
             + list(spec.postconditions)
         ))
         model_inferred = list(spec.model_assumptions)
+
+    # Validate every cited source_reference against actual OracleTrust evidence context when provided.
+    valid_evidence_map: dict[str, dict[str, Any]] = {}
+    if available_evidence is not None:
+        for ev in available_evidence:
+            eid = str(ev.get("node_id") or ev.get("id") or "")
+            if eid:
+                valid_evidence_map[eid] = ev
+
+    evidence_supported: list[str] = []
+    rejected_refs: list[str] = []
+    for ref in spec.source_references:
+        ref_str = str(ref).strip()
+        match = _EVIDENCE_ID_RE.search(ref_str)
+        ref_id = match.group(1) if match else ref_str
+        node = valid_evidence_map.get(ref_id)
+        if (
+            node is not None
+            and str(node.get("validation_state", "")).upper() == "VALIDATED"
+            and not bool(node.get("transitively_stale"))
+            and str(node.get("node_type", "")).upper() != "MODEL_INFERENCE"
+            and str(node.get("classification", "")).upper() not in {"STALE", "CONTRADICTED", "INFERRED"}
+        ):
+            evidence_supported.append(ref_str)
+        else:
+            rejected_refs.append(ref_str)
+
     return {
         "explicit_user_requirements": explicit_user,
-        "evidence_supported_requirements": list(spec.source_references),
+        "evidence_supported_requirements": evidence_supported,
+        "rejected_source_references": rejected_refs,
         "model_inferred_assumptions": model_inferred,
     }
 
@@ -116,8 +211,15 @@ def build_spec(payload: SpecCreate) -> tuple[Specification, list[str]]:
     if not payload.output_contract and not payload.postconditions:
         issues.append("No explicit output contract or postcondition was supplied.")
     issues.extend(detect_spec_contradictions(payload))
-    ambiguity = sorted(set(payload.ambiguity_items + infer_ambiguities(payload.description)))
-    data["ambiguity_items"] = ambiguity
+
+    confirmed_map = _extract_confirmed_field_map(payload.user_confirmed_decisions)
+    raw_ambiguities = sorted(set(payload.ambiguity_items + infer_ambiguities(payload.description)))
+    unresolved_ambiguities = [
+        item for item in raw_ambiguities
+        if item.casefold() not in confirmed_map
+        and not any(k in item.casefold() for k in confirmed_map)
+    ]
+    data["ambiguity_items"] = unresolved_ambiguities
     canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     data["content_hash"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     spec = Specification(**data)
@@ -130,4 +232,5 @@ __all__ = [
     "classify_requirement_provenance",
     "detect_spec_contradictions",
     "infer_ambiguities",
+    "split_cpp_parameters",
 ]

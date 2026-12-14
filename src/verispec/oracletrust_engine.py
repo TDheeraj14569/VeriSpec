@@ -26,8 +26,17 @@ AUTHORITY_TIER: dict[str, int] = {
     EvidenceType.MODEL_INFERENCE.value: 7,
 }
 
-_RANGE_RE = re.compile(r"\[\s*(-?\d+)\s*,\s*(-?\d+)\s*\]")
-_ASSERT_RE = re.compile(r"([A-Za-z_]\w*)\s*\(([^()]*)\)\s*(?:==|->|returns?)\s*(-?\d+|true|false|\"[^\"]*\")")
+_RANGE_RE = re.compile(
+    r"((?:\b[A-Za-z_]\w*\b\s*){0,4})\[\s*(-?\d+)\s*,\s*(-?\d+)\s*\]"
+)
+_ASSERT_RE = re.compile(
+    r"([A-Za-z_]\w*)\s*\(([^()]*)\)\s*(?:==|->|returns?)\s*(-?\d+|true|false|\"[^\"]*\")"
+)
+_CALL_SUBJECT_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
+_GENERIC_SUBJECT_TOKENS = {
+    "if", "for", "while", "switch", "return", "sizeof", "alignof", "static_cast",
+    "std", "throw", "throws", "returns", "empty", "range", "domain", "valid",
+}
 
 
 @dataclass(frozen=True)
@@ -37,16 +46,59 @@ class ClaimSignature:
     source: str
     validation_state: str
     origin: str
-    intervals: tuple[tuple[int, int], ...]
+    subject: str
+    spec_id: str
+    intervals: tuple[tuple[str, int, int], ...]
     tags: frozenset[str]
     assertions: tuple[tuple[str, str, str], ...]
 
 
-def extract_claim_signature(node: dict[str, Any]) -> ClaimSignature:
-    text = str(node.get("content", "")).casefold()
-    intervals = tuple((int(m.group(1)), int(m.group(2))) for m in _RANGE_RE.finditer(text))
-    tags: set[str] = set()
+def _extract_subject(node: dict[str, Any], assertions: list[tuple[str, str, str]]) -> tuple[str, str]:
+    """Identify the specification_id and function/symbol subject so unrelated functions do not collide."""
+    metadata = node.get("metadata") if isinstance(node.get("metadata"), dict) else {}
+    spec_id = str(node.get("specification_id") or metadata.get("specification_id") or "").strip()
+    explicit_subject = str(
+        node.get("function_name")
+        or metadata.get("function_name")
+        or metadata.get("subject")
+        or ""
+    ).strip()
+    if explicit_subject:
+        return explicit_subject.casefold(), spec_id
+    if assertions:
+        return assertions[0][0].casefold(), spec_id
+    content = str(node.get("content", ""))
+    for match in _CALL_SUBJECT_RE.finditer(content):
+        cand = match.group(1)
+        if cand.casefold() not in _GENERIC_SUBJECT_TOKENS:
+            return cand.casefold(), spec_id
+    return "", spec_id
 
+
+_GENERIC_DOMAIN_LABELS = {
+    "domain", "inputs", "input", "range", "bounds", "value", "values",
+    "number", "numbers", "element", "elements", "item", "items",
+    "be", "is", "are", "was", "were", "lie", "lies", "fall", "falls", "stay", "stays",
+    "in", "within", "on", "of", "for", "with", "parameter", "param", "variable", "arg", "argument", "field",
+    "must", "between", "from", "to", "integers", "int", "integer", "and", "or", "the", "a", "an",
+}
+
+
+def extract_claim_signature(node: dict[str, Any]) -> ClaimSignature:
+    raw_content = str(node.get("content", ""))
+    text = raw_content.casefold()
+    intervals: list[tuple[str, int, int]] = []
+    for m in _RANGE_RE.finditer(text):
+        prefix_tokens = re.findall(r"[A-Za-z_]\w*", m.group(1) or "")
+        param_label = "_domain"
+        for tok in reversed(prefix_tokens):
+            t_low = tok.casefold()
+            if t_low not in _GENERIC_DOMAIN_LABELS:
+                param_label = t_low
+                break
+        intervals.append((param_label, int(m.group(2)), int(m.group(3))))
+
+    tags: set[str] = set()
     tag_patterns = {
         "empty_zero": r"\bempty\b[^.]{0,35}\b(?:returns?\s+(?:0|zero))\b",
         "empty_negative_one": r"\bempty\b[^.]{0,35}\b(?:returns?\s+-1)\b",
@@ -70,29 +122,59 @@ def extract_claim_signature(node: dict[str, Any]) -> ClaimSignature:
             tags.add(tag)
 
     assertions: list[tuple[str, str, str]] = []
-    for match in _ASSERT_RE.finditer(str(node.get("content", ""))):
+    for match in _ASSERT_RE.finditer(raw_content):
         fn_name = match.group(1)
         args = re.sub(r"\s+", "", match.group(2))
         expected = match.group(3).strip()
         assertions.append((fn_name, args, expected))
 
+    subject, spec_id = _extract_subject(node, assertions)
     return ClaimSignature(
         node_id=str(node.get("node_id") or node.get("id") or ""),
         node_type=str(node.get("node_type", "")),
         source=str(node.get("source", "")),
         validation_state=str(node.get("validation_state", "UNVERIFIED")),
         origin=str(node.get("origin", "user")),
-        intervals=intervals,
+        subject=subject,
+        spec_id=spec_id,
+        intervals=tuple(intervals),
         tags=frozenset(tags),
         assertions=tuple(assertions),
     )
+
+
+def _compatible_subjects(sig_a: ClaimSignature, sig_b: ClaimSignature) -> bool:
+    """Return False when two claims clearly refer to different specifications or symbols."""
+    if sig_a.spec_id and sig_b.spec_id and sig_a.spec_id != sig_b.spec_id:
+        return False
+    if sig_a.subject and sig_b.subject and sig_a.subject != sig_b.subject:
+        return False
+    return True
+
+
+def _authority_conflict_resolution(a: dict[str, Any], b: dict[str, Any], edge_validated: bool) -> tuple[str, set[str]]:
+    """Preserve validated high-authority provenance when attacked only by an unverified hypothesis."""
+    tier_a = AUTHORITY_TIER.get(str(a.get("node_type", "")), 7)
+    tier_b = AUTHORITY_TIER.get(str(b.get("node_type", "")), 7)
+    val_a = str(a.get("validation_state", "UNVERIFIED")) == "VALIDATED"
+    val_b = str(b.get("validation_state", "UNVERIFIED")) == "VALIDATED"
+    id_a = str(a.get("node_id") or a.get("id") or "")
+    id_b = str(b.get("node_id") or b.get("id") or "")
+
+    # An unverified low-authority claim cannot downgrade a validated high-authority contract/requirement.
+    if not edge_validated:
+        if val_a and tier_a <= 3 and (not val_b or tier_b == 7):
+            return "HIGH_AUTHORITY_PRESERVED_LOW_REJECTED", {id_b} if id_b else set()
+        if val_b and tier_b <= 3 and (not val_a or tier_a == 7):
+            return "HIGH_AUTHORITY_PRESERVED_LOW_REJECTED", {id_a} if id_a else set()
+    return "REQUIRES_HUMAN_DECISION", {nid for nid in (id_a, id_b) if nid}
 
 
 def detect_claim_contradictions(
     nodes: Iterable[dict[str, Any]],
     relationships: Iterable[dict[str, Any]] = (),
 ) -> list[dict[str, Any]]:
-    """Detect both explicit graph conflict edges and structural/semantic claim conflicts."""
+    """Detect explicit graph conflict edges and subject-scoped structural/semantic claim conflicts."""
     node_list = list(nodes)
     node_map = {str(item.get("node_id") or item.get("id")): item for item in node_list}
     conflicts: list[dict[str, Any]] = []
@@ -107,11 +189,14 @@ def detect_claim_contradictions(
             b = node_map.get(dst, {})
             key = (min(src, dst), max(src, dst), rel_type)
             seen_pairs.add(key)
+            edge_val = str(edge.get("validation_state", "UNVERIFIED"))
+            res_status, downgraded = _authority_conflict_resolution(a, b, edge_val == "VALIDATED")
             conflicts.append({
                 "kind": "EXPLICIT_GRAPH_EDGE",
                 "relationship_type": rel_type,
                 "relationship_id": edge.get("relationship_id") or edge.get("id"),
-                "validation_state": edge.get("validation_state", "UNVERIFIED"),
+                "validation_state": edge_val,
+                "effective_conflict": edge_val == "VALIDATED",
                 "source_node": src,
                 "target_node": dst,
                 "source_content": a.get("content"),
@@ -120,8 +205,9 @@ def detect_claim_contradictions(
                 "target_provenance": b.get("source"),
                 "source_authority_tier": AUTHORITY_TIER.get(str(a.get("node_type")), 7),
                 "target_authority_tier": AUTHORITY_TIER.get(str(b.get("node_type")), 7),
+                "downgraded_nodes": sorted(downgraded),
                 "justification": edge.get("justification", ""),
-                "resolution_status": "REQUIRES_HUMAN_DECISION",
+                "resolution_status": res_status,
             })
 
     signatures = [extract_claim_signature(item) for item in node_list]
@@ -142,6 +228,8 @@ def detect_claim_contradictions(
         for sig_b in signatures[i + 1:]:
             if not sig_a.node_id or not sig_b.node_id:
                 continue
+            if not _compatible_subjects(sig_a, sig_b):
+                continue
             pair_key = (min(sig_a.node_id, sig_b.node_id), max(sig_a.node_id, sig_b.node_id))
             reason: str | None = None
             conflict_kind: str | None = None
@@ -155,10 +243,12 @@ def detect_claim_contradictions(
                     break
 
             if reason is None and sig_a.intervals and sig_b.intervals:
-                for low_a, high_a in sig_a.intervals:
-                    for low_b, high_b in sig_b.intervals:
+                for label_a, low_a, high_a in sig_a.intervals:
+                    for label_b, low_b, high_b in sig_b.intervals:
+                        if label_a != label_b:
+                            continue
                         if low_a <= high_a and low_b <= high_b and (high_a < low_b or high_b < low_a):
-                            reason = f"Disjoint declared intervals [{low_a}, {high_a}] vs [{low_b}, {high_b}]"
+                            reason = f"Disjoint declared intervals on '{label_a}': [{low_a}, {high_a}] vs [{low_b}, {high_b}]"
                             conflict_kind = "DOMAIN_INTERVAL_CONFLICT"
                             break
                     if reason:
@@ -176,20 +266,26 @@ def detect_claim_contradictions(
 
             if reason and (*pair_key, conflict_kind) not in seen_pairs:
                 seen_pairs.add((*pair_key, str(conflict_kind)))
+                node_a = node_map[sig_a.node_id]
+                node_b = node_map[sig_b.node_id]
+                res_status, downgraded = _authority_conflict_resolution(node_a, node_b, False)
                 conflicts.append({
                     "kind": conflict_kind,
                     "relationship_type": "CONTRADICTS_INFERRED",
                     "validation_state": "DETECTED_BY_ORACLETRUST",
+                    "effective_conflict": res_status != "HIGH_AUTHORITY_PRESERVED_LOW_REJECTED",
                     "source_node": sig_a.node_id,
                     "target_node": sig_b.node_id,
-                    "source_content": node_map[sig_a.node_id].get("content"),
-                    "target_content": node_map[sig_b.node_id].get("content"),
+                    "subject_scope": sig_a.subject or sig_b.subject or None,
+                    "source_content": node_a.get("content"),
+                    "target_content": node_b.get("content"),
                     "source_provenance": sig_a.source,
                     "target_provenance": sig_b.source,
                     "source_authority_tier": AUTHORITY_TIER.get(sig_a.node_type, 7),
                     "target_authority_tier": AUTHORITY_TIER.get(sig_b.node_type, 7),
+                    "downgraded_nodes": sorted(downgraded),
                     "justification": reason,
-                    "resolution_status": "UNRESOLVED_DO_NOT_MAJORITY_VOTE",
+                    "resolution_status": res_status,
                 })
 
     return conflicts
@@ -199,7 +295,7 @@ def analyze_provenance_graph(
     nodes: Iterable[dict[str, Any]],
     relationships: Iterable[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Contextual evidence classification with transitive invalidation, provenance tracing, and conflicts."""
+    """Contextual evidence classification preserving validated authority while surfacing conflicts."""
     node_list = list(nodes)
     rel_list = list(relationships)
     node_map = {str(n.get("node_id") or n.get("id")): n for n in node_list}
@@ -240,7 +336,6 @@ def analyze_provenance_graph(
                     transitively_stale.add(dependent)
                     queue.append(dependent)
 
-    # Transitive support from a validated REQUIREMENT / CONTRACT / DOCUMENTATION root.
     validated_roots: set[str] = {
         nid for nid, n in node_map.items()
         if str(n.get("validation_state", "")) == "VALIDATED"
@@ -252,7 +347,7 @@ def analyze_provenance_graph(
         }
         and nid not in transitively_stale
     }
-    # Only validated roots with outgoing validated SUPPORTS/REFINES bestow support onto validated targets.
+    # Validated roots support targets via validated SUPPORTS/REFINES chains (matching oracletrust.classify_evidence).
     supported_via_chain: set[str] = set()
     support_queue: deque[str] = deque(validated_roots)
     while support_queue:
@@ -275,10 +370,20 @@ def analyze_provenance_graph(
         and str(c.get("target_node")) not in transitively_stale
     ]
     conflicted_nodes: set[str] = set()
+    disagreed_preserved_nodes: set[str] = set()
+    blocking_conflicts: list[dict[str, Any]] = []
     for c in active_conflicts:
-        if c.get("validation_state") == "VALIDATED" or c.get("kind") != "EXPLICIT_GRAPH_EDGE":
-            conflicted_nodes.add(str(c["source_node"]))
-            conflicted_nodes.add(str(c["target_node"]))
+        is_explicit = c.get("kind") == "EXPLICIT_GRAPH_EDGE"
+        if is_explicit and c.get("validation_state") != "VALIDATED":
+            continue
+        downgraded = {str(nid) for nid in (c.get("downgraded_nodes") or []) if nid}
+        conflicted_nodes.update(downgraded)
+        if c.get("resolution_status") == "HIGH_AUTHORITY_PRESERVED_LOW_REJECTED":
+            for end in (str(c["source_node"]), str(c["target_node"])):
+                if end and end not in downgraded:
+                    disagreed_preserved_nodes.add(end)
+        else:
+            blocking_conflicts.append(c)
 
     classifications: list[dict[str, Any]] = []
     for nid, n in node_map.items():
@@ -309,11 +414,13 @@ def analyze_provenance_graph(
             "source": n.get("source"),
             "content": n.get("content"),
             "transitively_stale": nid in transitively_stale,
+            "has_low_authority_disagreement": nid in disagreed_preserved_nodes,
         })
 
     return {
         "classifications": classifications,
         "contradictions": active_conflicts,
+        "blocking_contradictions": blocking_conflicts,
         "stale_superseded_conflicts": [c for c in all_conflicts if c not in active_conflicts],
         "supported_ids": [c["node_id"] for c in classifications if c["classification"] == EvidenceClass.SUPPORTED.value],
         "unresolved_count": sum(
@@ -325,15 +432,35 @@ def analyze_provenance_graph(
             }
             for c in classifications
         ),
-        "has_conflicts": bool(active_conflicts),
+        "has_conflicts": bool(blocking_conflicts),
+        "has_any_disagreements": bool(active_conflicts),
     }
+
+
+def _confirmed_ambiguity_map(spec: dict[str, Any]) -> dict[str, str]:
+    """Map resolved ambiguity identifiers/topics cleanly to individual human decisions."""
+    resolved: dict[str, str] = {}
+    for entry in spec.get("user_confirmed_decisions") or []:
+        if isinstance(entry, dict):
+            key = str(entry.get("ambiguity_id") or "").strip().casefold()
+            decision = str(entry.get("decision") or "").strip()
+            if key and decision:
+                resolved[key] = decision
+        elif isinstance(entry, str) and entry.strip():
+            text = entry.strip()
+            if ":" in text:
+                prefix, decision = text.split(":", 1)
+                resolved[prefix.strip().casefold()] = decision.strip()
+            else:
+                resolved[text.casefold()] = text
+    return resolved
 
 
 def generate_counterfactual_challenges(
     spec: dict[str, Any],
     evidence_nodes: Iterable[dict[str, Any]] = (),
 ) -> dict[str, Any]:
-    """Generate concrete discriminating inputs for ambiguous or competing contract interpretations."""
+    """Generate concrete discriminating inputs for ambiguous interpretations; cite validated non-inferred evidence only."""
     description = " ".join([
         str(spec.get("description", "")),
         str(spec.get("output_contract") or ""),
@@ -343,20 +470,52 @@ def generate_counterfactual_challenges(
     param_types = [str(p).casefold() for p in (spec.get("parameter_types") or [])]
     fn_name = str(spec.get("function_name") or "target_fn")
     nodes = list(evidence_nodes)
+    resolved_map = _confirmed_ambiguity_map(spec)
 
-    challenges: list[dict[str, Any]] = []
+    def _is_trustworthy_for_support(n: dict[str, Any]) -> bool:
+        val_state = str(n.get("validation_state", "UNVERIFIED")).upper()
+        node_type = str(n.get("node_type", "")).upper()
+        origin = str(n.get("origin", "")).casefold()
+        classification = str(n.get("classification", "")).upper()
+        if val_state != "VALIDATED":
+            return False
+        if bool(n.get("transitively_stale")) or classification in {
+            EvidenceClass.STALE.value,
+            EvidenceClass.INFERRED.value,
+            EvidenceClass.UNVERIFIED.value,
+            EvidenceClass.CONTRADICTED.value,
+        }:
+            return False
+        if node_type == EvidenceType.MODEL_INFERENCE.value or origin in {"model", "llm", "model_inference"}:
+            return False
+        return True
 
     def matching_evidence(keywords: tuple[str, ...]) -> list[str]:
         matched = []
         for n in nodes:
+            if not _is_trustworthy_for_support(n):
+                continue
+            meta = n.get("metadata") if isinstance(n.get("metadata"), dict) else {}
+            ev_fn = str(n.get("function_name") or meta.get("function_name") or "").strip()
+            if ev_fn and fn_name != "target_fn" and ev_fn.casefold() != fn_name.casefold():
+                continue
             txt = str(n.get("content", "")).casefold()
             if any(kw in txt for kw in keywords):
                 matched.append(str(n.get("node_id") or n.get("id") or ""))
         return [m for m in matched if m]
 
+    challenges: list[dict[str, Any]] = []
+
+    def _resolution_for(challenge_id: str, dimension: str, fallback_text: str = "") -> str | None:
+        for candidate_key in (challenge_id.casefold(), dimension.casefold(), fallback_text.casefold()):
+            if candidate_key and candidate_key in resolved_map:
+                return resolved_map[candidate_key]
+        return None
+
     has_vector_or_str = any("vector" in p or "string" in p for p in param_types)
     if has_vector_or_str or any(w in description for w in ("empty", "array", "vector", "string")):
         sample_args = ["[]" if "vector" in p else '""' if "string" in p else "0" for p in param_types] or ["[]"]
+        res = _resolution_for("CF-EMPTY-INPUT", "empty_container_behavior", "empty")
         challenges.append({
             "challenge_id": "CF-EMPTY-INPUT",
             "dimension": "empty_container_behavior",
@@ -369,12 +528,15 @@ def generate_counterfactual_challenges(
                 {"interpretation": "Return sentinel error code (e.g. -1)",
                  "supporting_evidence_ids": matching_evidence(("-1", "absent", "sentinel"))},
             ],
-            "authoritative_resolution": None,
-            "status": "UNRESOLVED_IF_UNSPECIFIED",
+            "authoritative_resolution": res,
+            "status": "RESOLVED_BY_REVIEW" if res else "UNRESOLVED_IF_UNSPECIFIED",
         })
 
-    if any(t in p for p in param_types for t in ("int", "long")) and any(w in description for w in ("negative", "below zero", "signed", "div", "mod", "factorial")):
+    if any(t in p for p in param_types for t in ("int", "long")) and any(
+        w in description for w in ("negative", "below zero", "signed", "div", "mod", "factorial")
+    ):
         sample_args = ["-7" if ("int" in p or "long" in p) else "0" for p in param_types] or ["-7"]
+        res = _resolution_for("CF-NEGATIVE-DOMAIN", "negative_input_semantics", "negative")
         challenges.append({
             "challenge_id": "CF-NEGATIVE-DOMAIN",
             "dimension": "negative_input_semantics",
@@ -385,12 +547,13 @@ def generate_counterfactual_challenges(
                 {"interpretation": "Reject negative values (precondition violation / throw / 0)",
                  "supporting_evidence_ids": matching_evidence(("non-negative", "nonnegative", ">= 0"))},
             ],
-            "authoritative_resolution": None,
-            "status": "UNRESOLVED_IF_UNSPECIFIED",
+            "authoritative_resolution": res,
+            "status": "RESOLVED_BY_REVIEW" if res else "UNRESOLVED_IF_UNSPECIFIED",
         })
 
     if any("vector" in p for p in param_types) or "duplicate" in description:
         sample_args = ["[2, 2, 1]" if "vector" in p else "2" for p in param_types] or ["[2, 2, 1]"]
+        res = _resolution_for("CF-DUPLICATES", "duplicate_element_handling", "duplicate")
         challenges.append({
             "challenge_id": "CF-DUPLICATES",
             "dimension": "duplicate_element_handling",
@@ -401,12 +564,15 @@ def generate_counterfactual_challenges(
                 {"interpretation": "Deduplicate or fail strict monotonicity check",
                  "supporting_evidence_ids": matching_evidence(("unique", "distinct", "strictly"))},
             ],
-            "authoritative_resolution": None,
-            "status": "UNRESOLVED_IF_UNSPECIFIED",
+            "authoritative_resolution": res,
+            "status": "RESOLVED_BY_REVIEW" if res else "UNRESOLVED_IF_UNSPECIFIED",
         })
 
-    if any(t in p for p in param_types for t in ("int", "long")) and any(w in description for w in ("sum", "overflow", "factorial", "fibonacci", "lcm", "square")):
+    if any(t in p for p in param_types for t in ("int", "long")) and any(
+        w in description for w in ("sum", "overflow", "factorial", "fibonacci", "lcm", "square")
+    ):
         sample_args = ["2147483647" if "int" in p else "1000000000" for p in param_types] or ["2147483647"]
+        res = _resolution_for("CF-NUMERIC-OVERFLOW", "signed_overflow_boundary", "overflow")
         challenges.append({
             "challenge_id": "CF-NUMERIC-OVERFLOW",
             "dimension": "signed_overflow_boundary",
@@ -417,19 +583,33 @@ def generate_counterfactual_challenges(
                 {"interpretation": "Widen intermediate arithmetic to long long / uint64_t or clamp/throw on overflow",
                  "supporting_evidence_ids": matching_evidence(("long long", "overflow", "wide"))},
             ],
-            "authoritative_resolution": None,
-            "status": "UNRESOLVED_IF_UNSPECIFIED",
+            "authoritative_resolution": res,
+            "status": "RESOLVED_BY_REVIEW" if res else "UNRESOLVED_IF_UNSPECIFIED",
         })
 
-    confirmed = bool(spec.get("user_confirmed_decisions")) or (
-        spec.get("validation_state") == "VALIDATED" and not spec.get("ambiguity_items")
-    )
+    ambiguity_items = [str(item) for item in (spec.get("ambiguity_items") or []) if str(item).strip()]
+    unresolved_items = [
+        item for item in ambiguity_items
+        if item.casefold() not in resolved_map
+        and not any(item_key in item.casefold() for item_key in resolved_map)
+    ]
+    unresolved_challenges = [c for c in challenges if c["authoritative_resolution"] is None]
+    if spec.get("validation_state") == "VALIDATED" and not ambiguity_items and not unresolved_challenges:
+        all_resolved = True
+    elif ambiguity_items:
+        all_resolved = len(unresolved_items) == 0 and len(unresolved_challenges) == 0
+    elif challenges:
+        all_resolved = len(unresolved_challenges) == 0
+    else:
+        all_resolved = spec.get("validation_state") == "VALIDATED"
+
     return {
         "specification_id": spec.get("specification_id"),
-        "specification_status": "RESOLVED_BY_REVIEW" if confirmed else "UNRESOLVED",
+        "specification_status": "RESOLVED_BY_REVIEW" if all_resolved else "UNRESOLVED",
+        "unresolved_ambiguities": unresolved_items,
         "challenge_count": len(challenges),
         "challenges": challenges,
-        "policy": "Never silently invent intended behaviour; surface discriminating inputs for explicit user/evidence resolution.",
+        "policy": "Never silently invent intended behaviour; surface discriminating inputs for explicit per-ambiguity resolution.",
     }
 
 
@@ -482,10 +662,23 @@ def run_fault_contamination_experiment(
             "corrected_execution": corrected_run,
         }
 
+    # Verify that the two versions actually diverge cleanly on the same individual test case assertions
+    # rather than crashing or hitting an infrastructure mismatch on unrelated inputs.
+    buggy_cases = {str(r.get("case_id")): r.get("status") for r in (buggy_run.get("case_results") or [])}
+    corr_cases = {str(r.get("case_id")): r.get("status") for r in (corrected_run.get("case_results") or [])}
+    matching_behavioral_diff = any(
+        cid in corr_cases
+        and buggy_cases[cid] in {"PASS", "FAIL"}
+        and corr_cases[cid] in {"PASS", "FAIL"}
+        and buggy_cases[cid] != corr_cases[cid]
+        for cid in buggy_cases
+    )
     exercises_relevant = (
         buggy_compile
         and corrected_compile
-        and (test_on_buggy != test_on_corrected or buggy_run.get("case_results") != corrected_run.get("case_results"))
+        and buggy_run.get("status") != "TIMEOUT"
+        and corrected_run.get("status") != "TIMEOUT"
+        and matching_behavioral_diff
     )
     decision = classify_fault_contamination(
         buggy_compile=buggy_compile,
@@ -508,7 +701,7 @@ def run_fault_contamination_experiment(
         "specification_id": specification.get("specification_id"),
         "independent_contract_node_id": contract_evidence_id if independent_contract_reviewed else None,
         "confidence_limitations": (
-            "Classification is conditioned on the supplied unit cases and the reviewed contract node."
+            "Classification requires both implementations to compile and diverge on at least one shared evaluated case."
         ),
         "buggy_execution": buggy_run,
         "corrected_execution": corrected_run,

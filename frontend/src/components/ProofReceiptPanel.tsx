@@ -25,7 +25,7 @@ export function ProofReceiptPanel({ receipt, recentReceipts, onSelectReceipt }: 
             <span className="pill">NOT_RUN</span>
           </div>
           <div className="card-body" style={{ color: 'var(--text-secondary)', fontSize: 11 }}>
-            Run a verification pipeline, sandbox compile, or repair job to produce a cryptographically hashed ProofReceipt.
+            Run a verification pipeline, sandbox compile, or repair job to produce a SHA-256 tamper-evident ProofReceipt.
           </div>
         </div>
 
@@ -88,12 +88,24 @@ export function ProofReceiptPanel({ receipt, recentReceipts, onSelectReceipt }: 
             </span>
           </div>
           <div className="kv-line">
+            <span className="kv-key">Compiler</span>
+            <span className="kv-val mono">{receipt.compiler_version || 'not recorded'}</span>
+          </div>
+          <div className="kv-line">
             <span className="kv-key">Exec Time / Peak RSS</span>
             <span className="kv-val mono">
               {typeof receipt.execution_time === 'number' ? `${receipt.execution_time.toFixed(2)}s` : '-'}
               {receipt.peak_memory_bytes ? ` · ${(receipt.peak_memory_bytes / 1048576).toFixed(1)} MiB` : ''}
             </span>
           </div>
+          {receipt.receipt_sha256 && (
+            <div className="kv-line">
+              <span className="kv-key">Receipt Digest</span>
+              <span className="kv-val mono" title={receipt.integrity_note || undefined}>
+                {receipt.receipt_sha256.slice(0, 16)}
+              </span>
+            </div>
+          )}
         </div>
       </div>
 
@@ -106,15 +118,15 @@ export function ProofReceiptPanel({ receipt, recentReceipts, onSelectReceipt }: 
             ))}
             {(receipt.executed_checks || []).length === 0 && <span className="pill">none</span>}
           </div>
-          {(receipt.skipped_checks || []).length > 0 && (
+          {(receipt.skipped_checks || receipt.skipped_verification || []).length > 0 && (
             <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>
-              Skipped: {receipt.skipped_checks?.join(', ')}
+              Skipped: {(receipt.skipped_checks || receipt.skipped_verification || []).join(', ')}
             </div>
           )}
         </div>
       </div>
 
-      {receipt.test_provenance && (
+      {receipt.test_provenance && typeof receipt.test_provenance === 'string' && (
         <div className="card">
           <div className="card-head"><span>Oracle Provenance &amp; Known Limitations</span></div>
           <div className="card-body" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>

@@ -26,12 +26,16 @@ def _revision(number: int, source: str, result: dict[str, Any] | None = None) ->
             "verification": result}
 
 
+ACCEPTED_EXTRA_STATUSES = {"PASS", "STATIC_PASS", "VERIFIED_FOR_SPECIFIED_PROPERTY"}
+
+
 def validate_patch_structure(
     candidate: str,
     previous: str,
     *,
     specification: dict[str, Any] | None = None,
     ast_validator: Callable[[str], dict[str, Any]] | None = None,
+    require_ast_pass: bool = False,
 ) -> tuple[bool, dict[str, Any], str | None]:
     """Validate candidate patch size, diff sanity, unsafe operations, and optional AST signature."""
     nonempty = bool(candidate.strip())
@@ -57,10 +61,17 @@ def validate_patch_structure(
 
     ast_summary: dict[str, Any] | None = None
     if ast_validator is not None:
-        ast_summary = ast_validator(candidate)
-        if ast_summary.get("status") == "SIGNATURE_MISMATCH":
+        ast_summary = ast_validator(candidate) or {}
+        ast_status = str(ast_summary.get("status") or "").upper()
+        if ast_status == "SIGNATURE_MISMATCH":
             return False, {"nonempty": True, "size_within_limit": True, "ast_lock": ast_summary}, \
                 "Patch rejected: AST-Lock detected a function signature mismatch against the approved specification."
+        if ast_status == "PARSE_FAILED":
+            return False, {"nonempty": True, "size_within_limit": True, "ast_lock": ast_summary}, \
+                "Patch rejected: AST-Lock failed to parse candidate C++ translation unit."
+        if require_ast_pass and ast_status != "PASS":
+            return False, {"nonempty": True, "size_within_limit": True, "ast_lock": ast_summary}, \
+                f"Patch blocked/inconclusive: mandatory AST-Lock returned {ast_status or 'MISSING_STATUS'}."
 
     return True, {"nonempty": True, "size_within_limit": True, "changed": True, "ast_lock": ast_summary}, None
 
@@ -70,6 +81,7 @@ def bounded_repair(*, specification: dict[str, Any], source: str, max_attempts: 
                    generate_candidate: Callable[[str, dict[str, Any], int], dict[str, Any]],
                    minimize_failure: Callable[[dict[str, Any], str], dict[str, Any] | None] | None = None,
                    ast_validator: Callable[[str], dict[str, Any]] | None = None,
+                   require_ast_pass: bool = False,
                    additional_verify: Callable[[str], dict[str, Any]] | None = None,
                    time_budget_seconds: float | None = None) -> dict[str, Any]:
     """Generate/test at most three scoped source revisions; never alters specs or repository files."""
@@ -109,14 +121,18 @@ def bounded_repair(*, specification: dict[str, Any], source: str, max_attempts: 
 
     for attempt_number in range(1, max_attempts + 1):
         if time_budget_seconds is not None and (time.perf_counter() - started) >= time_budget_seconds:
-            attempts.append({"attempt": attempt_number, "status": "REJECTED",
+            attempts.append({"attempt": attempt_number, "status": "TIMEOUT",
                              "reason": "Repair time budget exhausted before generating candidate."})
             break
         generated = generate_candidate(current, failure, attempt_number)
         candidate = generated.get("source_code")
         candidate_text = candidate if isinstance(candidate, str) else ""
         valid_struct, structural, reject_reason = validate_patch_structure(
-            candidate_text, current, specification=specification, ast_validator=ast_validator
+            candidate_text,
+            current,
+            specification=specification,
+            ast_validator=ast_validator,
+            require_ast_pass=require_ast_pass,
         )
         if not valid_struct:
             attempts.append({"attempt": attempt_number, "status": "REJECTED",
@@ -125,15 +141,33 @@ def bounded_repair(*, specification: dict[str, Any], source: str, max_attempts: 
                              "model_metrics": generated.get("model_metrics")})
             continue
 
+        if time_budget_seconds is not None and (time.perf_counter() - started) >= time_budget_seconds:
+            attempts.append({"attempt": attempt_number, "status": "TIMEOUT",
+                             "reason": "Repair time budget exhausted before test execution."})
+            break
+
         verification = test_candidate(candidate_text)
+        case_rows = verification.get("case_results")
         now_passing_ids = {
             str(row.get("case_id"))
-            for row in (verification.get("case_results") or [])
+            for row in (case_rows or [])
             if row.get("status") == "PASS" and row.get("case_id") is not None
         }
-        regressed_cases = sorted(passing_baseline_ids - now_passing_ids) if verification.get("case_results") else []
-        extra_checks = additional_verify(candidate_text) if (verification.get("status") == "PASS" and additional_verify) else None
-        extra_failed = bool(extra_checks and extra_checks.get("status") in {"SANITIZER_FINDING", "COMPILE_FAILED", "RUN_FAILED", "FAILED"})
+        regressed_cases = sorted(passing_baseline_ids - now_passing_ids) if case_rows else sorted(passing_baseline_ids)
+        missing_regression_detail = bool(passing_baseline_ids and not case_rows)
+
+        extra_checks: dict[str, Any] | None = None
+        extra_passed = True
+        if verification.get("status") == "PASS" and additional_verify is not None:
+            if time_budget_seconds is not None and (time.perf_counter() - started) >= time_budget_seconds:
+                extra_checks = {"status": "TIMEOUT", "reason": "Repair time budget exhausted before additional verification."}
+                extra_passed = False
+            else:
+                extra_checks = additional_verify(candidate_text)
+                extra_passed = (
+                    isinstance(extra_checks, dict)
+                    and str(extra_checks.get("status") or "").upper() in ACCEPTED_EXTRA_STATUSES
+                )
 
         revision_id = len(revisions)
         revisions.append(_revision(revision_id, candidate_text, {
@@ -144,8 +178,21 @@ def bounded_repair(*, specification: dict[str, Any], source: str, max_attempts: 
                                              candidate_text.splitlines(keepends=True),
                                              fromfile=f"revision-{revision_id - 1}", tofile=f"revision-{revision_id}"))
 
-        accepted = verification.get("status") == "PASS" and not regressed_cases and not extra_failed
-        attempt_status = "ACCEPTED" if accepted else "REJECTED_REGRESSION" if regressed_cases else "FAILED"
+        accepted = (
+            verification.get("status") == "PASS"
+            and not regressed_cases
+            and not missing_regression_detail
+            and extra_passed
+        )
+        extra_status = str((extra_checks or {}).get("status") or "").upper()
+        if accepted:
+            attempt_status = "ACCEPTED"
+        elif regressed_cases or missing_regression_detail:
+            attempt_status = "REJECTED_REGRESSION"
+        elif extra_checks is not None and extra_status in {"BLOCKED", "TIMEOUT", "UNSUPPORTED", "INCONCLUSIVE"}:
+            attempt_status = extra_status
+        else:
+            attempt_status = "FAILED"
         attempt = {
             "attempt": attempt_number,
             "status": attempt_status,
@@ -167,8 +214,14 @@ def bounded_repair(*, specification: dict[str, Any], source: str, max_attempts: 
                     "elapsed_seconds": time.perf_counter() - started,
                     "scope": "The final revision passed the supplied regression tests and configured additional checks; this does not prove general correctness."}
 
-        # Do not advance `current` to a candidate that broke previously passing regression cases or failed to compile.
-        if not regressed_cases and verification.get("status") not in {"COMPILE_FAILED", "BLOCKED", "TIMEOUT"}:
+        # Do not advance `current` to a candidate that broke previously passing regression cases,
+        # failed to compile, or whose mandatory additional verification was blocked/timed out.
+        if (
+            not regressed_cases
+            and not missing_regression_detail
+            and verification.get("status") not in {"COMPILE_FAILED", "BLOCKED", "TIMEOUT"}
+            and extra_status not in {"BLOCKED", "TIMEOUT", "UNSUPPORTED", "INCONCLUSIVE"}
+        ):
             current = candidate_text
             current_revision = revision_id
             failure = verification

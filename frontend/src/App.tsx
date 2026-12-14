@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -19,9 +19,12 @@ import {
 import { api } from './api';
 import { CodeDiffViewer } from './components/CodeDiffViewer';
 import { DiagnosticsDrawer, type DrawerTab } from './components/DiagnosticsDrawer';
-import { EvidenceGraph } from './components/EvidenceGraph';
 import { Header } from './components/Header';
 import { ProofReceiptPanel } from './components/ProofReceiptPanel';
+
+const LazyEvidenceGraph = lazy(() =>
+  import('./components/EvidenceGraph').then((m) => ({ default: m.EvidenceGraph })),
+);
 import type {
   CounterfactualReport,
   EvidenceNodeRecord,
@@ -167,7 +170,9 @@ export default function App() {
           if (r?.initial_source_code) setInitialCode(r.initial_source_code);
           if (r?.source_code) setCode(r.source_code);
           if (r?.ast_lock) setAstResult(r.ast_lock);
-          if (r?.oracletrust) setOracleResult(r.oracletrust);
+          if (r?.oracletrust_analysis || r?.oracletrust) {
+            setOracleResult(r.oracletrust_analysis || r.oracletrust);
+          }
           if (r?.verification_plan) setVerificationPlan(r.verification_plan);
           if (r?.repair) setRepairResult(r.repair);
           if (latest.receipt || r?.receipt) {
@@ -310,6 +315,15 @@ export default function App() {
     setBannerInfo(null);
     setBusyAction('job');
     try {
+      let parsedCases: any[] = [];
+      if (unitCasesJson.trim()) {
+        try {
+          const cand = JSON.parse(unitCasesJson);
+          if (Array.isArray(cand)) parsedCases = cand;
+        } catch {
+          parsedCases = [];
+        }
+      }
       const res = await api.submitJob({
         request: taskPrompt,
         language: 'C++',
@@ -317,8 +331,9 @@ export default function App() {
         time_budget_seconds: timeBudget,
         temperature,
         evidence_ids: selectedEvidenceIds,
+        verification_cases: parsedCases,
         execute_plan: true,
-        run_repair: Boolean(spec && unitCasesJson.trim()),
+        run_repair: Boolean(parsedCases.length || spec),
       });
       setActiveJob({ id: res.job_id, state: res.state });
       setBannerInfo(`Submitted verification job ${res.job_id.slice(0, 8)}...`);
@@ -612,7 +627,7 @@ export default function App() {
                       </div>
                     )}
                     {(spec.model_assumptions || []).length > 0 && (
-                      <div style={{ fontSize: 11, color: 'var(--accent-secondary)' }}>
+                      <div style={{ fontSize: 11, color: 'var(--warn)' }}>
                         <strong>Model Assumptions:</strong> {spec.model_assumptions.join(' · ')}
                       </div>
                     )}
@@ -764,7 +779,7 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  className="btn btn-sm btn-violet"
+                  className="btn btn-sm btn-secondary"
                   disabled={busyAction !== null}
                   onClick={() => handleRunUnitOrRepair('repair')}
                 >
@@ -992,13 +1007,22 @@ export default function App() {
             <div className="pane-scroll">
               {rightTab === 'evidence' && (
                 <>
-                  <EvidenceGraph
-                    nodes={evidenceNodes}
-                    relationships={relationships}
-                    classifications={classifications}
-                    onValidateNode={handleValidateEvidenceNode}
-                    onRefresh={refreshAll}
-                  />
+                  <Suspense
+                    fallback={
+                      <div className="graph-box" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, color: 'var(--text-muted)' }}>
+                        Loading OracleTrust provenance graph...
+                      </div>
+                    }
+                  >
+                    <LazyEvidenceGraph
+                      theme={theme}
+                      nodes={evidenceNodes}
+                      relationships={relationships}
+                      classifications={classifications}
+                      onValidateNode={handleValidateEvidenceNode}
+                      onRefresh={refreshAll}
+                    />
+                  </Suspense>
 
                   {oracleResult?.contradictions?.length > 0 && (
                     <div className="card">
@@ -1022,7 +1046,7 @@ export default function App() {
                     <div className="card-body">
                       <button
                         type="button"
-                        className="btn btn-sm btn-violet"
+                        className="btn btn-sm btn-secondary"
                         disabled={!spec}
                         onClick={async () => {
                           if (!spec) return;
@@ -1080,22 +1104,24 @@ export default function App() {
                   {verificationPlan && (
                     <div className="card">
                       <div className="card-head">
-                        <span>Planned Checks</span>
+                        <span>Planned Checks {verificationPlan.plan_status ? `· ${verificationPlan.plan_status}` : ''}</span>
                         <span className="pill">{verificationPlan.actions?.length || 0} selected</span>
                       </div>
                       <div className="card-body">
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                          {(verificationPlan.risk_indicators || []).map((r) => (
+                          {(verificationPlan.risks_detected || verificationPlan.risk_indicators || []).map((r) => (
                             <span key={r} className="pill warn">risk:{r}</span>
                           ))}
                         </div>
                         {(verificationPlan.actions || []).map((a) => (
                           <div key={a.name} className="kv-line">
                             <span className="mono">{a.name} ({a.estimated_seconds}s)</span>
-                            <span className="kv-val" style={{ color: 'var(--text-muted)' }}>{a.selection_reason}</span>
+                            <span className="kv-val" style={{ color: 'var(--text-muted)' }}>
+                              {a.reason || a.selection_reason}
+                            </span>
                           </div>
                         ))}
-                        {(verificationPlan.unavailable_actions || []).map((u) => (
+                        {(verificationPlan.skipped || verificationPlan.unavailable_actions || []).map((u) => (
                           <div key={u.name} className="kv-line">
                             <span className="mono" style={{ color: 'var(--text-muted)' }}>{u.name} [SKIP]</span>
                             <span className="kv-val" style={{ color: 'var(--text-muted)' }}>{u.reason}</span>
@@ -1107,28 +1133,52 @@ export default function App() {
 
                   {strataCompare?.strategies && (
                     <div className="card">
-                      <div className="card-head"><span>4-Strategy Budget Evaluation</span></div>
+                      <div className="card-head">
+                        <span>4-Strategy Budget Evaluation</span>
+                        {strataCompare.execution_status && (
+                          <span className={`pill ${strataCompare.execution_status === 'EXECUTED' ? 'ok' : 'warn'}`}>
+                            {strataCompare.execution_status}
+                          </span>
+                        )}
+                      </div>
                       <div className="card-body">
-                        {strataCompare.strategies.map((s: any) => (
-                          <div key={s.strategy} style={{ marginBottom: 6 }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
-                              <span className="mono">{s.strategy}</span>
-                              <span className="mono">{s.defects_detected}/{s.cases} · {s.total_estimated_cost_seconds}s</span>
+                        {strataCompare.strategies.map((s: any) => {
+                          const totalCases =
+                            Array.isArray(s.cases) && s.cases.length > 0
+                              ? s.cases.length
+                              : typeof s.cases === 'number' && s.cases > 0
+                                ? s.cases
+                                : strataCompare.case_count ?? 6;
+                          const wallOrEst =
+                            typeof s.actual_wall_seconds === 'number' && s.actual_wall_seconds > 0
+                              ? `${s.actual_wall_seconds.toFixed(1)}s wall`
+                              : `${s.estimated_total_seconds ?? s.total_estimated_cost_seconds ?? 0}s est`;
+                          return (
+                            <div key={s.strategy} style={{ marginBottom: 6 }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
+                                <span className="mono">{s.strategy}</span>
+                                <span className="mono">{s.defects_detected}/{totalCases} · {wallOrEst}</span>
+                              </div>
+                              <div className="bar-track">
+                                <div
+                                  className="bar-fill"
+                                  style={{
+                                    width: `${(s.detection_rate || 0) * 100}%`,
+                                    background:
+                                      s.strategy === 'strataroute_adaptive'
+                                        ? 'var(--ok)'
+                                        : 'var(--accent-secondary)',
+                                  }}
+                                />
+                              </div>
                             </div>
-                            <div className="bar-track">
-                              <div
-                                className="bar-fill"
-                                style={{
-                                  width: `${s.detection_rate * 100}%`,
-                                  background:
-                                    s.strategy === 'strataroute_adaptive'
-                                      ? 'var(--ok)'
-                                      : 'var(--accent)',
-                                }}
-                              />
-                            </div>
+                          );
+                        })}
+                        {strataCompare.disclaimer && (
+                          <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 4 }}>
+                            {strataCompare.disclaimer}
                           </div>
-                        ))}
+                        )}
                       </div>
                     </div>
                   )}

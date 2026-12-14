@@ -7,11 +7,10 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from dotenv import load_dotenv
 import uvicorn
 
 from .ast_lock import index_translation_unit
-from .config import load_config
+from .config import load_config, load_workspace_dotenv
 from .hardware import detect_hardware_capabilities
 from .proofcraft import check_integer_property
 from .repograph import index_repository
@@ -57,7 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    load_dotenv(dotenv_path=Path.cwd() / ".env", override=False)
+    load_workspace_dotenv()
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command in (None, "serve"):

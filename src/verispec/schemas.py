@@ -5,7 +5,7 @@ from enum import StrEnum
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class StrictModel(BaseModel):
@@ -39,7 +39,7 @@ class SpecCreate(StrictModel):
     unspecified_requirements: list[str] = Field(default_factory=list)
     ambiguity_items: list[str] = Field(default_factory=list)
     source_references: list[str] = Field(default_factory=list)
-    user_confirmed_decisions: list[str] = Field(default_factory=list)
+    user_confirmed_decisions: list[str | dict[str, Any]] = Field(default_factory=list)
     origin: str = "user"
 
     @field_validator("origin")
@@ -52,8 +52,8 @@ class SpecCreate(StrictModel):
     @field_validator("language_standard")
     @classmethod
     def known_cpp_standard(cls, value: str) -> str:
-        if value not in {"C++17", "C++20", "C++23"}:
-            raise ValueError("language_standard must be one of C++17, C++20, or C++23")
+        if value != "C++17":
+            raise ValueError("Only C++17 language_standard is supported in this release.")
         return value
 
 
@@ -85,7 +85,7 @@ class Specification(StrictModel):
     unspecified_requirements: list[str] = Field(default_factory=list)
     ambiguity_items: list[str]
     source_references: list[str]
-    user_confirmed_decisions: list[str] = Field(default_factory=list)
+    user_confirmed_decisions: list[str | dict[str, Any]] = Field(default_factory=list)
     origin: str
     version: int = 1
     content_hash: str
@@ -166,8 +166,10 @@ class FaultContaminationRequest(StrictModel):
 
 class UnitTestCase(StrictModel):
     case_id: str = Field(min_length=1, max_length=120)
-    arguments: list[Any] = Field(min_length=1, max_length=32)
+    arguments: list[Any] = Field(default_factory=list, max_length=32)
     expected: Any
+    atol: float | None = Field(default=None, ge=0.0)
+    rtol: float | None = Field(default=None, ge=0.0)
 
 
 class UnitSuiteRequest(StrictModel):
@@ -182,6 +184,12 @@ class UnitSuiteRequest(StrictModel):
 class IntegerRange(StrictModel):
     minimum: int = Field(ge=-(2**63), le=2**64 - 1)
     maximum: int = Field(ge=-(2**63), le=2**64 - 1)
+
+    @model_validator(mode="after")
+    def ordered_bounds(self) -> "IntegerRange":
+        if self.minimum > self.maximum:
+            raise ValueError("IntegerRange minimum must be <= maximum.")
+        return self
 
 
 class PropertySuiteRequest(StrictModel):
@@ -275,6 +283,10 @@ class JobCreate(StrictModel):
     execute_plan: bool = True
     run_repair: bool = False
     evidence_ids: list[str] = Field(default_factory=list, max_length=500)
+    verification_cases: list[UnitTestCase] = Field(default_factory=list, max_length=200)
+    property_expression: str | None = Field(default=None, max_length=1024)
+    parameter_ranges: list[IntegerRange] = Field(default_factory=list, max_length=32)
+    differential_reference: str | None = Field(default=None, max_length=1024)
 
     @field_validator("evidence_ids")
     @classmethod
@@ -295,8 +307,8 @@ class JobCreate(StrictModel):
     @field_validator("language_standard")
     @classmethod
     def supported_language_standard(cls, value: str) -> str:
-        if value not in {"C++17", "C++20", "C++23"}:
-            raise ValueError("language_standard must be one of C++17, C++20, or C++23")
+        if value != "C++17":
+            raise ValueError("Only C++17 language_standard is supported in this release.")
         return value
 
 

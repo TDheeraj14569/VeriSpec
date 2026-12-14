@@ -84,9 +84,15 @@ def _literal(value: Any, type_name: str) -> str:
             raise TestOracleError(f"Integer test value is outside {type_name} range.")
         return str(value)
     if type_name in _FLOAT_TYPES:
-        if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value):
-            raise TestOracleError(f"Expected a finite JSON number for {type_name}.")
-        return repr(float(value))
+        if isinstance(value, bool) or not isinstance(value, (float, int)):
+            raise TestOracleError(f"Expected a numeric value for {type_name}.")
+        fval = float(value)
+        if math.isnan(fval):
+            return f"std::numeric_limits<{type_name}>::quiet_NaN()"
+        if math.isinf(fval):
+            sign = "-" if fval < 0 else ""
+            return f"({sign}std::numeric_limits<{type_name}>::infinity())"
+        return f"{repr(fval)}f" if type_name == "float" else repr(fval)
     if type_name in _STRING_TYPES:
         if not isinstance(value, str):
             raise TestOracleError(f"Expected a JSON string for {type_name}.")
@@ -99,38 +105,65 @@ def _specification_fields(spec: dict[str, Any]) -> tuple[str, list[str], str]:
     if not isinstance(function, str) or not _FUNCTION_RE.fullmatch(function):
         raise TestOracleError("The specification must contain a simple C++ function_name.")
     parameter_types = spec.get("parameter_types")
-    if not isinstance(parameter_types, list) or not parameter_types:
-        raise TestOracleError("The specification must list at least one parameter type.")
+    if not isinstance(parameter_types, list):
+        raise TestOracleError("The specification parameter_types must be a list.")
     params = [_valid_type(str(item)) for item in parameter_types]
     result_type = _valid_type(str(spec.get("return_type") or "int"), allow_vector=True)
     return function, params, result_type
 
 
-def build_unit_harness(spec: dict[str, Any], cases: Sequence[dict[str, Any]]) -> tuple[str, str]:
+def build_unit_harness(spec: dict[str, Any], cases: Sequence[dict[str, Any]], *,
+                       fail_fast: bool = False) -> tuple[str, str]:
     if not cases or len(cases) > 500:
         raise TestOracleError("A unit suite must contain 1 to 500 test cases.")
     function, parameter_types, result_type = _specification_fields(spec)
     if result_type == "void":
         raise TestOracleError("Void-returning functions need an explicit observation adapter, which this runner does not yet support.")
     nonce = secrets.token_hex(12)
-    lines = ["#include <cmath>", "#include <cstdint>", "#include <iostream>", "#include <string>", "#include <vector>",
+    lines = ["#include <cmath>", "#include <cstdint>", "#include <iostream>", "#include <limits>",
+             "#include <string>", "#include <vector>",
              "int main() {", "  int checks = 0;"]
     for index, case in enumerate(cases):
         arguments = case.get("arguments")
+        if arguments is None:
+            arguments = []
         if not isinstance(arguments, list) or len(arguments) != len(parameter_types):
             raise TestOracleError(f"Case {index + 1} must provide {len(parameter_types)} arguments.")
-        expected = _literal(case.get("expected"), result_type)
+        raw_expected = case.get("expected")
+        expected = _literal(raw_expected, result_type)
         args = ", ".join(_literal(value, type_name) for value, type_name in zip(arguments, parameter_types))
         actual_name = f"vs_actual_{index}"
         lines.append(f"  const auto {actual_name} = {function}({args});")
         if result_type in _FLOAT_TYPES:
-            comparison = f"std::fabs(static_cast<double>({actual_name}) - static_cast<double>({expected})) <= 1e-9"
+            fval = float(raw_expected)
+            if math.isnan(fval):
+                comparison = f"std::isnan(static_cast<double>({actual_name}))"
+            elif math.isinf(fval):
+                comparison = f"(static_cast<double>({actual_name}) == static_cast<double>({expected}))"
+            else:
+                default_tol = 1e-5 if result_type == "float" else 1e-9
+                atol = float(case["atol"]) if case.get("atol") is not None else default_tol
+                rtol = float(case["rtol"]) if case.get("rtol") is not None else default_tol
+                comparison = (
+                    f"(std::isfinite(static_cast<double>({actual_name})) && "
+                    f"std::fabs(static_cast<double>({actual_name}) - static_cast<double>({expected})) <= "
+                    f"({repr(atol)} + {repr(rtol)} * std::fabs(static_cast<double>({expected}))))"
+                )
         else:
             comparison = f"({actual_name} == {expected})"
         marker = f"VSPEC_{nonce}_{index}"
-        lines.extend([f"  if (!({comparison})) {{ std::cout << \"{marker}_FAIL\\n\"; return {100 + index % 100}; }}",
-                      f"  std::cout << \"{marker}_PASS\\n\";", "  ++checks;"])
-    lines.extend([f"  return checks == {len(cases)} ? 0 : 90;", "}"])
+        if fail_fast:
+            lines.extend([
+                f"  if (!({comparison})) {{ std::cout << \"{marker}_FAIL\\n\"; return {100 + index % 100}; }}",
+                f"  std::cout << \"{marker}_PASS\\n\";",
+                "  ++checks;",
+            ])
+        else:
+            lines.extend([
+                f"  if ({comparison}) {{ std::cout << \"{marker}_PASS\\n\"; ++checks; }}",
+                f"  else {{ std::cout << \"{marker}_FAIL\\n\"; }}",
+            ])
+    lines.extend([f"  return checks == {len(cases)} ? 0 : 1;", "}"])
     return "\n".join(lines), nonce
 
 
@@ -140,8 +173,8 @@ def _combine_candidate_and_harness(source: str, harness: str, nonce: str) -> str
 
 
 def run_unit_suite(spec: dict[str, Any], source: str, cases: Sequence[dict[str, Any]], *,
-                   timeout_seconds: int = 30) -> dict[str, Any]:
-    harness, nonce = build_unit_harness(spec, cases)
+                   timeout_seconds: int = 30, fail_fast: bool = False) -> dict[str, Any]:
+    harness, nonce = build_unit_harness(spec, cases, fail_fast=fail_fast)
     run = verify_cpp(_combine_candidate_and_harness(source, harness, nonce), timeout_seconds=timeout_seconds,
                      run_seconds=min(timeout_seconds, 10))
     markers = [f"VSPEC_{nonce}_{index}" for index in range(len(cases))]
@@ -194,6 +227,8 @@ def build_property_harness(spec: dict[str, Any], examples: Sequence[Sequence[int
                            *, reference_expression: str | None = None,
                            transformed_arguments: Sequence[Sequence[int]] | None = None) -> tuple[str, str]:
     function, parameter_types, result_type = _specification_fields(spec)
+    if not parameter_types:
+        raise TestOracleError("Property generation requires at least one parameter.")
     if len(examples) > 2000 or not examples:
         raise TestOracleError("Property suite must contain 1 to 2000 examples.")
     if any(_vector_element(kind) or kind not in _INT_LIMITS and kind not in _BOOL_TYPES for kind in parameter_types):

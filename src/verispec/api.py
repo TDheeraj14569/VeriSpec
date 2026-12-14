@@ -21,10 +21,10 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
-from dotenv import load_dotenv
 
 from . import __version__
 from .ast_lock import validate_generated_against_index
+from .config import load_workspace_dotenv
 from .database import Database
 from .hardware import detect_hardware_capabilities
 from .inference import GenerationCancelled, LlamaCppAdapter, ModelUnavailable
@@ -46,7 +46,7 @@ from .schemas import (EvidenceCreate, FaultContaminationRequest, JobCreate, JobS
                       MetamorphicSuiteRequest, MutationSuiteRequest, FuzzSuiteRequest,
                       ProofCraftRequest, RepairRequest, RepairCandidate, RepairRollbackRequest,
                       GeneratedResponse, BenchmarkTaskEvaluationRequest, UnitTestCase)
-from .specification import build_spec
+from .specification import build_spec, classify_requirement_provenance
 from .strataroute import compare_planner_strategies, escalate_on_failure, plan_verification
 from .testoracle import (TestOracleError, generate_integer_examples, run_generated_property_suite,
                          run_mutation_suite, run_rapidcheck_suite, run_unit_suite)
@@ -55,7 +55,7 @@ from .veribench_tasks import (development_catalog, evaluate_development_task,
                               get_development_task, public_task)
 
 logging.basicConfig(level=os.getenv("VERISPEC_LOG_LEVEL", "INFO"))
-load_dotenv(dotenv_path=Path.cwd() / ".env", override=False)
+load_workspace_dotenv()
 logger = logging.getLogger("verispec")
 
 
@@ -140,6 +140,27 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         database.initialize()
+        non_terminal = ("CREATED", "VALIDATING", "GENERATING", "ANALYZING", "COMPILING", "VERIFYING", "REPAIRING")
+        placeholders = ",".join("?" for _ in non_terminal)
+        recovered_at = now()
+        recovery_msg = "Server restarted before background job completed; orphaned job marked FAILED during startup recovery."
+        with database.connect() as connection:
+            orphan_rows = connection.execute(
+                f"SELECT id, state FROM jobs WHERE state IN ({placeholders})", non_terminal
+            ).fetchall()
+            if orphan_rows:
+                connection.execute(
+                    f"UPDATE jobs SET state=?, error=?, updated_at=?, progress_json=? WHERE state IN ({placeholders})",
+                    (
+                        JobState.FAILED.value,
+                        recovery_msg,
+                        recovered_at,
+                        json.dumps({"phase": "interrupted", "message": recovery_msg, "percent": 100}),
+                        *non_terminal,
+                    ),
+                )
+        for orphan in orphan_rows:
+            database.audit("job_startup_recovery", {"job_id": orphan["id"], "previous_state": orphan["state"]})
         try:
             yield
         finally:
@@ -258,6 +279,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 raise HTTPException(status_code=404, detail="Specification not found.")
             connection.execute("UPDATE specifications SET validation_state='VALIDATED',reviewer=?,review_note=?,reviewed_at=? WHERE id=?",
                                (payload.reviewer, payload.review_note, reviewed_at, specification_id))
+        database.audit("specification_human_reviewed", {"id": specification_id, "reviewer": payload.reviewer})
+        return {"specification_id": specification_id, "validation_state": "VALIDATED",
+                "reviewer": payload.reviewer, "reviewed_at": reviewed_at,
+                "review_trust_boundary": "local_operator_confirmation_unauthenticated"}
         database.audit("specification_human_reviewed", {"specification_id": specification_id,
                                                           "reviewer": payload.reviewer})
         return {"specification_id": specification_id, "validation_state": "VALIDATED",
@@ -314,7 +339,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             connection.execute("UPDATE evidence_nodes SET validation_state='VALIDATED', origin='human_review', metadata_json=? WHERE id=?",
                                (json.dumps(metadata, sort_keys=True), node_id))
         database.audit("evidence_human_reviewed", {"node_id": node_id, "reviewer": payload.reviewer})
-        return {"node_id": node_id, "validation_state": "VALIDATED", "reviewer": payload.reviewer}
+        return {"node_id": node_id, "validation_state": "VALIDATED", "reviewer": payload.reviewer,
+                "review_trust_boundary": "local_operator_confirmation_unauthenticated"}
 
     @app.post("/api/v1/oracletrust/relationships", status_code=201)
     def add_relationship(payload: RelationshipCreate) -> dict:
@@ -340,36 +366,55 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             connection.execute("UPDATE evidence_relationships SET validation_state='VALIDATED', reviewer=?, review_note=?, reviewed_at=? WHERE id=?",
                                (payload.reviewer, payload.review_note, now(), relationship_id))
         database.audit("relationship_human_reviewed", {"relationship_id": relationship_id, "reviewer": payload.reviewer})
-        return {"relationship_id": relationship_id, "validation_state": "VALIDATED", "reviewer": payload.reviewer}
+        return {"relationship_id": relationship_id, "validation_state": "VALIDATED", "reviewer": payload.reviewer,
+                "review_trust_boundary": "local_operator_confirmation_unauthenticated"}
 
-    @app.post("/api/v1/oracletrust/analyze")
-    def oracle_analyze(payload: OracleAnalyzeRequest) -> dict:
+    def _run_oracletrust_context(evidence_ids: list[str] | None, *, strict_missing: bool = False) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+        """Shared provenance-graph loader and classifier used consistently across analyze, jobs, and counterfactuals."""
         with database.connect() as connection:
-            if payload.evidence_ids:
-                placeholders = ",".join("?" for _ in payload.evidence_ids)
-                rows = connection.execute(f"SELECT * FROM evidence_nodes WHERE id IN ({placeholders})", payload.evidence_ids).fetchall()
+            if evidence_ids:
+                placeholders = ",".join("?" for _ in evidence_ids)
+                rows = connection.execute(
+                    f"SELECT * FROM evidence_nodes WHERE id IN ({placeholders})", evidence_ids
+                ).fetchall()
+                if strict_missing and len(rows) != len(evidence_ids):
+                    raise ValueError("One or more selected OracleTrust evidence identifiers no longer exist.")
+                row_map = {row["id"]: row for row in rows}
+                ordered_rows = [row_map[eid] for eid in evidence_ids if eid in row_map]
                 all_edges = connection.execute(
                     f"SELECT * FROM evidence_relationships WHERE source_node IN ({placeholders}) OR target_node IN ({placeholders})",
-                    (*payload.evidence_ids, *payload.evidence_ids),
+                    (*evidence_ids, *evidence_ids),
                 ).fetchall()
-            else:
-                rows = connection.execute("SELECT * FROM evidence_nodes ORDER BY created_at DESC LIMIT 500").fetchall()
+            elif evidence_ids is None:
+                ordered_rows = connection.execute("SELECT * FROM evidence_nodes ORDER BY created_at DESC LIMIT 500").fetchall()
                 all_edges = connection.execute("SELECT * FROM evidence_relationships ORDER BY created_at DESC LIMIT 1000").fetchall()
+            else:
+                ordered_rows = []
+                all_edges = []
 
         node_dicts = [{
             "node_id": row["id"], "node_type": row["node_type"], "content": row["content"],
             "source": row["source"], "source_path": row["source_path"], "line_reference": row["line_reference"],
             "content_hash": row["content_hash"], "version": row["version"], "origin": row["origin"],
             "validation_state": row["validation_state"],
-        } for row in rows]
+            "metadata": json.loads(row["metadata_json"]) if row["metadata_json"] else {},
+        } for row in ordered_rows]
         edge_dicts = [{
             "relationship_id": edge["id"], "source_node": edge["source_node"],
             "target_node": edge["target_node"], "relationship_type": edge["relationship_type"],
             "justification": edge["justification"], "validation_state": edge["validation_state"],
         } for edge in all_edges]
         graph = analyze_provenance_graph(node_dicts, edge_dicts) if node_dicts else {
-            "classifications": [], "contradictions": [], "supported_ids": [], "unresolved_count": 0, "has_conflicts": False
+            "classifications": [], "contradictions": [], "blocking_contradictions": [],
+            "stale_superseded_conflicts": [], "supported_ids": [], "unresolved_count": 0,
+            "has_conflicts": False, "has_any_disagreements": False,
         }
+        return node_dicts, edge_dicts, graph
+
+    @app.post("/api/v1/oracletrust/analyze")
+    def oracle_analyze(payload: OracleAnalyzeRequest) -> dict:
+        target_ids = payload.evidence_ids if payload.evidence_ids else None
+        node_dicts, _, graph = _run_oracletrust_context(target_ids, strict_missing=False)
         status = ("NO_EVIDENCE" if not node_dicts else
                   "BLOCKED_CONTRADICTION" if graph["has_conflicts"] else
                   "SUPPORTED_CONTEXT" if graph["supported_ids"] else "INCONCLUSIVE")
@@ -377,8 +422,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             "status": status,
             "classifications": graph["classifications"],
             "contradictions": graph["contradictions"],
+            "blocking_contradictions": graph.get("blocking_contradictions", []),
             "supported_ids": graph["supported_ids"],
-            "method": "OracleTrust provenance graph + transitive invalidation + structural/domain conflict detection",
+            "method": "OracleTrust provenance graph + authority-preserving conflict detection + subject scoping",
             "unresolved_count": graph["unresolved_count"],
         }
         identifier = str(uuid4())
@@ -413,8 +459,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                                 and bool(review.get("reviewer")) and bool(review.get("review_note")))
         result = classify_fault_contamination(**data, independent_contract=trusted_contract)
         return {"classification": result.classification.value, "rationale": result.rationale,
+                "mode": "classification_only_no_sandbox_execution",
                 "independent_contract_node_id": contract_id if trusted_contract else None,
-                "analysis_scope": "classifies caller-supplied compile and test outcomes; this endpoint did not execute either variant or test"}
+                "analysis_scope": "classifies caller-supplied compile and test outcomes; use /api/v1/oracletrust/fault-experiment for real sandbox execution"}
 
     @app.post("/api/v1/repositories/index")
     def repository_index(payload: RepoIndexRequest) -> dict:
@@ -491,78 +538,67 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def analyze_job_evidence(job_id: str, evidence_ids: list[str]) -> dict[str, Any]:
         analysis_id = str(uuid4())
         selected_ids = list(evidence_ids)
+        node_dicts, _, graph_result = _run_oracletrust_context(selected_ids, strict_missing=True)
         classifications: list[dict[str, Any]] = []
         supported_claims: list[dict[str, Any]] = []
-        contradictions: list[dict[str, Any]] = []
-        with database.connect() as connection:
-            rows: list[sqlite3.Row] = []
-            edges: list[sqlite3.Row] = []
-            if selected_ids:
-                placeholders = ",".join("?" for _ in selected_ids)
-                rows = connection.execute(f"SELECT * FROM evidence_nodes WHERE id IN ({placeholders})", selected_ids).fetchall()
-                if len(rows) != len(selected_ids):
-                    raise ValueError("One or more selected OracleTrust evidence identifiers no longer exist.")
-                edges = connection.execute(f"SELECT * FROM evidence_relationships WHERE source_node IN ({placeholders}) "
-                    f"OR target_node IN ({placeholders})", (*selected_ids, *selected_ids)).fetchall()
-                contradiction_rows = connection.execute(f"""SELECT r.id AS relationship_id,r.source_node,r.target_node,
-                    a.content AS source_content,b.content AS target_content,a.source AS source_provenance,
-                    b.source AS target_provenance,r.relationship_type,r.justification,r.validation_state
-                    FROM evidence_relationships r JOIN evidence_nodes a ON a.id=r.source_node
-                    JOIN evidence_nodes b ON b.id=r.target_node
-                    WHERE r.relationship_type IN ('CONTRADICTS','INVALIDATES')
-                    AND r.validation_state='VALIDATED'
-                    AND (r.source_node IN ({placeholders}) OR r.target_node IN ({placeholders}))""",
-                    (*selected_ids, *selected_ids)).fetchall()
-                contradictions = [dict(row) for row in contradiction_rows]
-        node_dicts = [{
-            "node_id": row["id"], "node_type": row["node_type"], "content": row["content"],
-            "source": row["source"], "source_path": row["source_path"], "line_reference": row["line_reference"],
-            "content_hash": row["content_hash"], "version": row["version"], "origin": row["origin"],
-            "validation_state": row["validation_state"],
-        } for row in sorted(rows, key=lambda item: selected_ids.index(item["id"]))]
-        edge_dicts = [{
-            "relationship_id": edge["id"], "source_node": edge["source_node"],
-            "target_node": edge["target_node"], "relationship_type": edge["relationship_type"],
-            "justification": edge["justification"], "validation_state": edge["validation_state"],
-        } for edge in edges]
-        graph_result = analyze_provenance_graph(node_dicts, edge_dicts) if node_dicts else {
-            "classifications": [], "contradictions": [], "has_conflicts": False, "unresolved_count": 0
-        }
-        graph_class_by_id = {c["node_id"]: c["classification"] for c in graph_result["classifications"]}
-        for row in sorted(rows, key=lambda item: selected_ids.index(item["id"])):
-            related = [edge for edge in edges if edge["source_node"] == row["id"] or edge["target_node"] == row["id"]]
-            classification = graph_class_by_id.get(row["id"]) or evidence_classification(row, related)
-            record = {"node_id": row["id"], "node_type": row["node_type"], "content": row["content"],
-                "source": row["source"], "source_path": row["source_path"], "line_reference": row["line_reference"],
-                "content_hash": row["content_hash"], "version": row["version"], "origin": row["origin"],
-                "validation_state": row["validation_state"], "classification": classification}
+        node_by_id = {n["node_id"]: n for n in node_dicts}
+        for c in graph_result.get("classifications", []):
+            nid = c["node_id"]
+            src_node = node_by_id.get(nid, {})
+            record = {
+                "node_id": nid,
+                "node_type": c["node_type"],
+                "content": src_node.get("content"),
+                "source": src_node.get("source"),
+                "source_path": src_node.get("source_path"),
+                "line_reference": src_node.get("line_reference"),
+                "content_hash": src_node.get("content_hash"),
+                "version": src_node.get("version"),
+                "origin": c["origin"],
+                "validation_state": c["validation_state"],
+                "classification": c["classification"],
+                "has_low_authority_disagreement": c.get("has_low_authority_disagreement", False),
+            }
             classifications.append(record)
-            if classification == "SUPPORTED":
-                supported_claims.append({key: record[key] for key in
-                    ("node_id", "node_type", "content", "source", "source_path", "line_reference", "content_hash", "version")})
-        # Include any detected structural/domain/oracle conflicts or validated explicit conflict edges.
-        seen_conflict_keys = {(c.get("relationship_id"), c.get("source_node"), c.get("target_node")) for c in contradictions}
-        for c in graph_result.get("contradictions", []):
-            if c.get("kind") != "EXPLICIT_GRAPH_EDGE" or c.get("validation_state") == "VALIDATED":
-                key = (c.get("relationship_id"), c.get("source_node"), c.get("target_node"))
-                if key not in seen_conflict_keys:
-                    seen_conflict_keys.add(key)
-                    contradictions.append(c)
-        status = ("NO_EVIDENCE" if not selected_ids else
-                  "BLOCKED_CONTRADICTION" if contradictions else
-                  "SUPPORTED_CONTEXT" if supported_claims else "INCONCLUSIVE")
-        analysis = {"analysis_id": analysis_id, "job_id": job_id, "created_at": now(),
-            "status": status, "generation_allowed": status != "BLOCKED_CONTRADICTION",
-            "method": "OracleTrust provenance graph + transitive invalidation + structural/domain conflict detection + human-review gating.",
-            "classifications": classifications, "supported_claims": supported_claims,
+            if record["classification"] == "SUPPORTED":
+                supported_claims.append({
+                    key: record[key]
+                    for key in ("node_id", "node_type", "content", "source", "source_path", "line_reference", "content_hash", "version")
+                })
+        contradictions = list(graph_result.get("contradictions", []))
+        blocking_contradictions = list(graph_result.get("blocking_contradictions", []))
+        status = (
+            "NO_EVIDENCE"
+            if not selected_ids
+            else "BLOCKED_CONTRADICTION"
+            if blocking_contradictions
+            else "SUPPORTED_CONTEXT"
+            if supported_claims
+            else "INCONCLUSIVE"
+        )
+        analysis = {
+            "analysis_id": analysis_id,
+            "job_id": job_id,
+            "created_at": now(),
+            "status": status,
+            "generation_allowed": status != "BLOCKED_CONTRADICTION",
+            "method": "OracleTrust provenance graph + authority-preserving conflict detection + subject scoping + human-review gating.",
+            "classifications": classifications,
+            "supported_claims": supported_claims,
             "contradictions": contradictions,
-            "unresolved_count": sum(item["classification"] != "SUPPORTED" for item in classifications)}
+            "blocking_contradictions": blocking_contradictions,
+            "unresolved_count": sum(item["classification"] != "SUPPORTED" for item in classifications),
+        }
         with database.connect() as connection:
-            connection.execute("INSERT INTO oracle_analyses VALUES (?, ?, ?)",
-                (analysis_id, json.dumps(analysis), analysis["created_at"]))
-        database.audit("job_oracletrust_analyzed", {"job_id": job_id, "analysis_id": analysis_id,
-            "status": status, "evidence_count": len(classifications), "supported_count": len(supported_claims),
-            "contradiction_count": len(contradictions)})
+            connection.execute("INSERT INTO oracle_analyses VALUES (?, ?, ?)", (analysis_id, json.dumps(analysis), analysis["created_at"]))
+        database.audit("job_oracletrust_analyzed", {
+            "job_id": job_id,
+            "analysis_id": analysis_id,
+            "status": status,
+            "evidence_count": len(classifications),
+            "supported_count": len(supported_claims),
+            "contradiction_count": len(contradictions),
+        })
         return analysis
 
     def run_job(job_id: str, payload: JobCreate) -> None:
@@ -804,7 +840,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 executed_checks.append("ast_lock")
             static_result: dict[str, Any] | None = None
             sanitizer_results: dict[str, Any] = {}
+            test_results: dict[str, Any] = {}
             repair_history: dict[str, Any] | None = None
+            spec_provenance = classify_requirement_provenance(
+                spec, available_evidence=evidence_analysis.get("classifications", [])
+            )
 
             try:
                 with app.state.resources.track("job_compile_and_run") as measurements:
@@ -835,12 +875,44 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             elif checks["status"] == "COMPILE_ONLY":
                 executed_checks.append("compile_only")
 
+            supplied_cases = [c.model_dump() for c in payload.verification_cases] if payload.verification_cases else []
+            if supplied_cases and checks["status"] in {"PASS", "COMPILE_ONLY", "RUN_FAILED"}:
+                try:
+                    unit_res = run_unit_suite(
+                        specification_json, source, supplied_cases,
+                        timeout_seconds=min(max(1, int(job_deadline - time.monotonic())), 45),
+                    )
+                except TestOracleError as exc:
+                    unit_res = {"mode": "unit", "status": "UNSUPPORTED", "reason": str(exc), "case_results": []}
+                test_results["unit"] = unit_res
+                executed_checks.append("unit_tests")
+
+            if (
+                payload.property_expression
+                and payload.parameter_ranges
+                and checks["status"] in {"PASS", "COMPILE_ONLY", "RUN_FAILED"}
+                and (job_deadline - time.monotonic()) > 15
+            ):
+                bounds = [r.model_dump() for r in payload.parameter_ranges]
+                try:
+                    prop_res = run_generated_property_suite(
+                        specification_json, source, bounds, payload.property_expression,
+                        mode="differential" if payload.differential_reference else "property",
+                        reference_expression=payload.differential_reference,
+                        timeout_seconds=min(max(1, int(job_deadline - time.monotonic())), 45),
+                    )
+                except TestOracleError as exc:
+                    prop_res = {"mode": "property", "status": "UNSUPPORTED", "reason": str(exc)}
+                test_results["differential" if payload.differential_reference else "property"] = prop_res
+                executed_checks.append("differential_tests" if payload.differential_reference else "property_tests")
+
             # Execute selected StrataRoute actions when isolated Linux sandbox is active.
-            if payload.execute_plan and isolated and checks["status"] in {"PASS", "RUN_FAILED"}:
+            if payload.execute_plan and isolated and checks["status"] in {"PASS", "COMPILE_ONLY", "RUN_FAILED"}:
                 planned_names = {a["name"] for a in plan["actions"]}
-                if checks["status"] != "PASS":
+                unit_failed = test_results.get("unit", {}).get("status") not in {None, "PASS", "UNSUPPORTED"}
+                if checks["status"] != "PASS" or unit_failed:
                     escalated = escalate_on_failure(
-                        checks["status"],
+                        "FAILED" if unit_failed else checks["status"],
                         remaining_budget_seconds=max(0.0, job_deadline - time.monotonic()),
                         already_executed=set(executed_checks),
                         available_tools=available_tools,
@@ -868,13 +940,23 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                         except ResourceUnavailable:
                             pass
 
-            if payload.run_repair and checks.get("status") in {"COMPILE_FAILED", "RUN_FAILED"} and spec.output_contract:
+            unit_failing = bool(test_results.get("unit") and test_results["unit"].get("status") not in {"PASS", "UNSUPPORTED"})
+            prop_key = "differential" if payload.differential_reference else "property"
+            prop_failing = bool(test_results.get(prop_key) and test_results[prop_key].get("status") not in {"PASS", "UNSUPPORTED"})
+            needs_repair = checks.get("status") in {"COMPILE_FAILED", "RUN_FAILED"} or unit_failing or prop_failing
+
+            if payload.run_repair and needs_repair and spec.output_contract:
                 set_job(job_id, JobState.REPAIRING,
                         progress={"phase": "repair", "message": "Running bounded self-repair on failing implementation.", "percent": 86})
 
                 def _job_test(candidate_src: str) -> dict[str, Any]:
-                    r = verify_cpp(candidate_src, timeout_seconds=min(payload.time_budget_seconds, 30))
-                    return r
+                    if supplied_cases:
+                        try:
+                            return run_unit_suite(candidate_src_spec := specification_json, candidate_src, supplied_cases,
+                                                  timeout_seconds=min(payload.time_budget_seconds, 30))
+                        except TestOracleError as exc:
+                            return {"status": "UNSUPPORTED", "reason": str(exc)}
+                    return verify_cpp(candidate_src, timeout_seconds=min(payload.time_budget_seconds, 30))
 
                 def _job_gen(prev_src: str, failure_info: dict[str, Any], attempt: int) -> dict[str, Any]:
                     repair_prompt = (
@@ -903,40 +985,76 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     test_candidate=_job_test,
                     generate_candidate=_job_gen,
                     ast_validator=lambda c: validate_generated_against_index(c, specification=specification_json),
+                    additional_verify=(
+                        (lambda c: verify_cpp_sanitized(c, "address", timeout_seconds=25, run_seconds=8))
+                        if isolated and sanitizer_results.get("address") is not None
+                        else None
+                    ),
                     time_budget_seconds=max(10.0, job_deadline - time.monotonic()),
                 )
                 if repair_history.get("status") == "REPAIRED" and repair_history.get("final_source_code"):
                     source = repair_history["final_source_code"]
                     final_source_hash = hashlib.sha256(source.encode()).hexdigest()
-                    checks = repair_history["revisions"][-1].get("verification") or checks
+                    repaired_ver = repair_history["revisions"][-1].get("verification") or checks
+                    if supplied_cases:
+                        test_results["unit"] = repaired_ver
+                        if checks.get("status") in {"COMPILE_FAILED", "RUN_FAILED"}:
+                            checks = repaired_ver.get("execution") or checks
+                    else:
+                        checks = repaired_ver
                     executed_checks.append("bounded_repair")
 
             if cancelled():
                 return
             san_finding = any(isinstance(r, dict) and r.get("status") in {"SANITIZER_FINDING", "RUN_FAILED"}
                               for r in sanitizer_results.values())
-            final_status = (ReceiptStatus.BLOCKED.value if checks["status"] == "BLOCKED" else
-                            ReceiptStatus.FAILED.value if (checks["status"] not in {"PASS", "COMPILE_ONLY"} or san_finding) else
-                            ReceiptStatus.PARTIALLY_VERIFIED.value)
+            unit_status = test_results.get("unit", {}).get("status") if test_results.get("unit") else None
+            prop_status = test_results.get(prop_key, {}).get("status") if test_results.get(prop_key) else None
+            any_test_failed = (
+                (unit_status is not None and unit_status not in {"PASS", "UNSUPPORTED"})
+                or (prop_status is not None and prop_status not in {"PASS", "UNSUPPORTED"})
+            )
+            independent_tests_passed = unit_status == "PASS" or prop_status == "PASS"
+            if checks["status"] == "BLOCKED" or unit_status == "BLOCKED" or prop_status == "BLOCKED":
+                final_status = ReceiptStatus.BLOCKED.value
+            elif checks["status"] not in {"PASS", "COMPILE_ONLY"} or san_finding or any_test_failed:
+                final_status = ReceiptStatus.FAILED.value
+            elif independent_tests_passed:
+                final_status = ReceiptStatus.VERIFIED_WITHIN_DECLARED_SCOPE.value
+            else:
+                final_status = ReceiptStatus.PARTIALLY_VERIFIED.value
+
             skipped_list = [
                 a["name"] for a in plan["actions"]
                 if a["name"] not in set(executed_checks)
                 and not (a["name"] == "static" and ("static_analysis" in executed_checks or checks["status"] == "COMPILE_ONLY"))
+                and not (a["name"] == "unit" and "unit_tests" in executed_checks)
+                and not (a["name"] == "property" and "property_tests" in executed_checks)
+                and not (a["name"] == "differential" and "differential_tests" in executed_checks)
                 and not (a["name"] == "asan" and "sanitizer_address" in executed_checks)
                 and not (a["name"] == "ubsan" and "sanitizer_undefined" in executed_checks)
             ]
-            for extra_skip in ("independent unit tests", "fuzzing", "mutation testing", "ProofCraft"):
-                if extra_skip not in skipped_list:
-                    skipped_list.append(extra_skip)
-            if checks["status"] == "COMPILE_ONLY":
+            for label, flag in (
+                ("independent unit tests", "unit" in test_results),
+                ("property tests", "property" in test_results),
+                ("differential tests", "differential" in test_results),
+                ("fuzzing", False),
+                ("mutation testing", False),
+                ("ProofCraft", False),
+            ):
+                if not flag and label not in skipped_list:
+                    skipped_list.append(label)
+            if checks["status"] == "COMPILE_ONLY" and "unit" not in test_results:
                 skipped_list.insert(0, "runtime execution")
 
             receipt = build_proof_receipt(
                 job_id=job_id,
                 status=final_status,
                 scope=(
-                    "Function-only source compiled in sandbox; runtime and behavioral suite skipped."
-                    if checks["status"] == "COMPILE_ONLY"
+                    "Independent TestOracle checks and sandboxed compilation passed within the declared scope."
+                    if final_status == ReceiptStatus.VERIFIED_WITHIN_DECLARED_SCOPE.value
+                    else "Function-only source compiled in sandbox; runtime and behavioral suite skipped."
+                    if checks["status"] == "COMPILE_ONLY" and not independent_tests_passed
                     else "Sandboxed compilation, execution, and selected StrataRoute checks completed; independent unit cases were not supplied."
                 ),
                 specification_hash=spec.content_hash,
@@ -950,32 +1068,40 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 static_analysis=static_result,
                 ast_lock_result=ast_lock_result,
                 sanitizer_results=sanitizer_results,
+                test_results=test_results,
                 verification_plan=plan,
                 executed_checks=executed_checks,
                 skipped_checks=skipped_list,
                 generation_attempts=schema_attempts,
                 known_limitations=(
                     ["Function-only source was compiled but not executed because it lacked a main entry point.",
-                     "Compilation does not establish semantic correctness."] if checks["status"] == "COMPILE_ONLY" else
-                    ["A clean compile/sanitizer exit without independent specification tests does not prove semantic correctness."]
+                     "Compilation does not establish semantic correctness."] if checks["status"] == "COMPILE_ONLY" and not independent_tests_passed else
+                    ["Verified strictly for the supplied bounded test cases/properties; zero observed defects is not proof of universal correctness."]
                 ),
             )
+            receipt["specification_provenance"] = spec_provenance
             receipt["planned_but_not_executed_actions"] = [
                 action["name"] for action in plan["actions"]
                 if action["name"] not in ({"compile", "static"} if checks["status"] == "COMPILE_ONLY" else set(executed_checks) | {"compile"})
             ]
-            result = {"specification": specification_json, "source_code": source,
-                      "initial_source_code": initial_source,
+            result = {"specification": specification_json, "specification_provenance": spec_provenance,
+                      "source_code": source, "initial_source_code": initial_source,
                       "explanation": parsed.explanation, "assumptions": parsed.assumptions,
                       "approach": parsed.approach, "complexity": parsed.complexity,
                       "potential_risks": parsed.potential_risks,
                       "recommended_tests": parsed.recommended_tests, "verification": checks,
+                      "test_results": test_results,
                       "ast_lock": ast_lock_result, "static_analysis": static_result,
                       "sanitizers": sanitizer_results, "repair": repair_history,
                       "verification_plan": plan, "receipt": receipt, "model_metrics": generated,
                       "oracletrust_analysis": evidence_analysis}
-            final_job_state = (JobState.BLOCKED if checks["status"] == "BLOCKED" else
-                               JobState.COMPLETED if (checks["status"] in {"PASS", "COMPILE_ONLY"} and not san_finding) else JobState.FAILED)
+            final_job_state = (
+                JobState.BLOCKED if final_status == ReceiptStatus.BLOCKED.value else
+                JobState.COMPLETED if final_status in {
+                    ReceiptStatus.VERIFIED_WITHIN_DECLARED_SCOPE.value,
+                    ReceiptStatus.PARTIALLY_VERIFIED.value,
+                } else JobState.FAILED
+            )
             set_job(job_id, final_job_state, result=result,
                     receipt=receipt,
                     progress={"phase": "complete", "message": f"Job finished with {final_status}.", "percent": 100})
@@ -1399,27 +1525,91 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.post("/api/v1/proofcraft/check", status_code=201)
     def run_proofcraft(payload: ProofCraftRequest) -> dict:
         specification_id = payload.specification_id
-        if specification_id:
-            load_specification(specification_id, require_review=True)
-        assumptions_validated = not payload.assumptions
+        spec_obj = load_specification(specification_id, require_review=True) if specification_id else None
+        needs_contract = bool(payload.assumptions or payload.array_bounds)
+        assumptions_validated = not needs_contract
+        contract_binding_error: str | None = None
+        approved_assumptions_sha256: str | None = None
         contract_id = payload.independent_contract_node_id
+
         if contract_id:
             with database.connect() as connection:
-                row = connection.execute("SELECT node_type,validation_state,origin,metadata_json FROM evidence_nodes WHERE id=?",
-                                         (contract_id,)).fetchone()
+                row = connection.execute(
+                    "SELECT node_type,validation_state,origin,content,metadata_json FROM evidence_nodes WHERE id=?",
+                    (contract_id,),
+                ).fetchone()
             if not row:
                 raise HTTPException(status_code=422, detail="Reviewed contract evidence node was not found.")
             metadata = json.loads(row["metadata_json"])
             review = metadata.get("human_review")
-            assumptions_validated = (row["node_type"] == "CONTRACT" and row["validation_state"] == "VALIDATED"
-                and row["origin"] == "human_review" and isinstance(review, dict)
-                and bool(review.get("reviewer")) and bool(review.get("review_note")))
-        result = check_integer_property(requirement=payload.requirement,
-            property_expression=payload.property_expression, variable_names=payload.variable_names,
-            assumptions=payload.assumptions, assumptions_validated=assumptions_validated,
+            base_trusted = (
+                row["node_type"] == "CONTRACT"
+                and row["validation_state"] == "VALIDATED"
+                and row["origin"] == "human_review"
+                and isinstance(review, dict)
+                and bool(review.get("reviewer"))
+                and bool(review.get("review_note"))
+            )
+            binding_ok = True
+            # Verify the contract is bound to the target specification/function and submitted assumptions.
+            meta_spec = metadata.get("specification_id")
+            if meta_spec and specification_id and str(meta_spec) != specification_id:
+                binding_ok = False
+                contract_binding_error = "Reviewed contract belongs to a different specification_id."
+            meta_fn = metadata.get("function_name")
+            if binding_ok and meta_fn and spec_obj and spec_obj.get("function_name"):
+                if str(meta_fn).casefold() != str(spec_obj["function_name"]).casefold():
+                    binding_ok = False
+                    contract_binding_error = "Reviewed contract targets a different function_name."
+            if binding_ok and needs_contract:
+                approved_list = metadata.get("approved_assumptions")
+                norm_content = "".join(str(row["content"] or "").casefold().split())
+                if isinstance(approved_list, list):
+                    norm_approved = {"".join(str(item).casefold().split()) for item in approved_list}
+                    missing = [a for a in payload.assumptions if "".join(a.casefold().split()) not in norm_approved]
+                    if missing:
+                        binding_ok = False
+                        contract_binding_error = f"Contract metadata does not cover submitted assumptions: {missing}"
+                else:
+                    # Without explicit approved_assumptions metadata, verify each submitted assumption/bound matches contract text.
+                    for item in payload.assumptions:
+                        compact = "".join(item.casefold().split())
+                        if compact not in norm_content:
+                            binding_ok = False
+                            contract_binding_error = f"Reviewed contract content does not explicitly authorize assumption '{item}'."
+                            break
+                if binding_ok and payload.array_bounds:
+                    approved_arrays = metadata.get("approved_arrays")
+                    if isinstance(approved_arrays, list):
+                        if any(arr not in approved_arrays for arr in payload.array_bounds):
+                            binding_ok = False
+                            contract_binding_error = "Reviewed contract does not authorize all submitted array_bounds."
+                    elif any(str(arr).casefold() not in norm_content for arr in payload.array_bounds):
+                        binding_ok = False
+                        contract_binding_error = "Reviewed contract content does not cover all submitted array_bounds identifiers."
+            assumptions_validated = base_trusted and binding_ok
+            if assumptions_validated:
+                approved_assumptions_sha256 = hashlib.sha256(
+                    json.dumps(
+                        {"assumptions": payload.assumptions, "array_bounds": payload.array_bounds},
+                        sort_keys=True,
+                    ).encode("utf-8")
+                ).hexdigest()
+
+        result = check_integer_property(
+            requirement=payload.requirement,
+            property_expression=payload.property_expression,
+            variable_names=payload.variable_names,
+            assumptions=payload.assumptions,
+            assumptions_validated=assumptions_validated,
             array_bounds=payload.array_bounds,
-            timeout_ms=payload.timeout_ms)
+            timeout_ms=payload.timeout_ms,
+        )
+        if contract_binding_error:
+            result["reason"] = f"{result.get('reason', '')} ({contract_binding_error})".strip()
+            result["contract_binding_error"] = contract_binding_error
         result["assumption_evidence_id"] = contract_id if assumptions_validated else None
+        result["approved_assumptions_sha256"] = approved_assumptions_sha256
         identifier = str(uuid4())
         result["proof_check_id"] = identifier
         with database.connect() as connection:
@@ -1551,11 +1741,25 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return json.loads(row["receipt_json"])
 
     @app.post("/api/v1/specifications/{specification_id}/counterfactuals")
-    def specification_counterfactuals(specification_id: str) -> dict:
+    def specification_counterfactuals(specification_id: str, payload: OracleAnalyzeRequest | None = None) -> dict:
         spec = load_specification(specification_id)
-        with database.connect() as connection:
-            rows = connection.execute("SELECT id AS node_id, node_type, content, source, origin, validation_state FROM evidence_nodes ORDER BY created_at DESC LIMIT 200").fetchall()
-        return generate_counterfactual_challenges(spec, [dict(r) for r in rows])
+        selected = payload.evidence_ids if (payload and payload.evidence_ids) else None
+        try:
+            node_dicts, _, graph = _run_oracletrust_context(selected, strict_missing=bool(selected))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        class_by_id = {c["node_id"]: c for c in graph.get("classifications", [])}
+        enriched_nodes = [
+            {
+                **n,
+                "classification": class_by_id.get(n["node_id"], {}).get("classification"),
+                "transitively_stale": class_by_id.get(n["node_id"], {}).get("transitively_stale", False),
+            }
+            for n in node_dicts
+        ]
+        result = generate_counterfactual_challenges(spec, enriched_nodes)
+        result["scoped_evidence_ids"] = selected or [n["node_id"] for n in node_dicts]
+        return result
 
     @app.post("/api/v1/oracletrust/fault-experiment", status_code=201)
     def fault_contamination_experiment(payload: FaultExperimentRequest) -> dict:

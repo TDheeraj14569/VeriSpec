@@ -73,6 +73,54 @@ def _normalize_cpp_type(spelling: str | None) -> str:
     return cleaned
 
 
+_ALLOWED_FLAG_PREFIXES = ("-I", "-isystem", "-D", "-U", "-std=")
+
+
+def sanitize_compile_flags(flags: list[str] | None, *, base_dir: Path | None = None) -> list[str]:
+    """Filter compiler flags from compile_commands.json to safe include/define/std options."""
+    if not flags:
+        return []
+    safe: list[str] = []
+    i = 0
+    while i < len(flags):
+        flag = str(flags[i]).strip()
+        if not flag or any(bad in flag for bad in ("\n", "\r", "\x00", ";", "`", "$(", "|", "&")):
+            i += 1
+            continue
+        if flag in {"-I", "-isystem", "-D", "-U"} and i + 1 < len(flags):
+            arg = str(flags[i + 1]).strip()
+            if flag in {"-I", "-isystem"} and base_dir is not None:
+                p = Path(arg)
+                arg = str((base_dir / p).resolve()) if not p.is_absolute() else str(p.resolve())
+            safe.extend([flag, arg])
+            i += 2
+            continue
+        if flag.startswith(_ALLOWED_FLAG_PREFIXES):
+            if flag.startswith("-I") and len(flag) > 2 and base_dir is not None:
+                raw_dir = flag[2:]
+                p = Path(raw_dir)
+                norm_dir = str((base_dir / p).resolve()) if not p.is_absolute() else str(p.resolve())
+                safe.append(f"-I{norm_dir}")
+            elif flag.startswith("-std="):
+                if flag in {"-std=c++17", "-std=gnu++17"}:
+                    safe.append("-std=c++17")
+            else:
+                safe.append(flag)
+        i += 1
+    return safe
+
+
+def _with_ast_limits(command: list[str], *, timeout_seconds: int) -> list[str]:
+    """Wrap Linux AST extraction subprocesses with OS CPU/memory bounds via prlimit when present."""
+    if os.name != "posix":
+        return command
+    prlimit = shutil.which("prlimit")
+    if not prlimit:
+        return command
+    cpu = max(1, int(timeout_seconds))
+    return [prlimit, f"--cpu={cpu}:{cpu + 1}", "--as=2000000000:2000000000", "--core=0:0", "--", *command]
+
+
 def _index_with_libtooling(
     tool_path: str,
     source_path: Path,
@@ -80,12 +128,15 @@ def _index_with_libtooling(
     *,
     timeout_seconds: int,
     started: float,
+    compile_flags: list[str] | None = None,
 ) -> dict[str, Any] | None:
     """Use compiled Clang LibTooling binary so standard library headers do not bloat AST JSON."""
     source_size = source_path.stat().st_size
+    extra_flags = [f for f in (compile_flags or []) if not f.startswith("-std=")]
+    base_cmd = [tool_path, str(source_path), "--", "-std=c++17", *extra_flags, "-fsyntax-only"]
     try:
         proc = subprocess.run(
-            [tool_path, str(source_path), "--", "-std=c++17", "-fsyntax-only"],
+            _with_ast_limits(base_cmd, timeout_seconds=timeout_seconds),
             cwd=source_path.parent,
             capture_output=True,
             text=True,
@@ -201,7 +252,8 @@ def _index_with_libtooling(
 
 
 def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
-                           max_ast_bytes: int = MAX_AST_BYTES) -> dict[str, Any]:
+                           max_ast_bytes: int = MAX_AST_BYTES,
+                           compile_flags: list[str] | None = None) -> dict[str, Any]:
     """Extract compiler AST for one bounded C++ translation unit via LibTooling or clang++ JSON."""
     source_path = Path(path).resolve(strict=True)
     if not source_path.is_file() or source_path.stat().st_size > MAX_SOURCE_BYTES:
@@ -210,14 +262,18 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
         raise ValueError("AST-Lock limits are outside the allowed range.")
     source_text = source_path.read_text(encoding="utf-8", errors="replace")
     includes = _INCLUDE_RE.findall(source_text)
+    clean_flags = sanitize_compile_flags(compile_flags, base_dir=source_path.parent)
+    extra_non_std = [f for f in clean_flags if not f.startswith("-std=")]
     started = time.perf_counter()
 
     libtooling_bin = find_libtooling_binary()
     if libtooling_bin and not os.getenv("VERISPEC_DISABLE_LIBTOOLING"):
         lt_result = _index_with_libtooling(
-            libtooling_bin, source_path, includes, timeout_seconds=timeout_seconds, started=started
+            libtooling_bin, source_path, includes,
+            timeout_seconds=timeout_seconds, started=started, compile_flags=clean_flags,
         )
         if lt_result is not None:
+            lt_result["compile_flags"] = clean_flags
             return lt_result
 
     compiler = find_clangxx()
@@ -227,8 +283,10 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
     with tempfile.TemporaryDirectory(prefix="verispec-ast-", ignore_cleanup_errors=True) as temporary:
         output_path = Path(temporary) / "ast.json"
         error_path = Path(temporary) / "diagnostics.txt"
-        command = [compiler, "-std=c++17", "-fsyntax-only", "-fno-color-diagnostics",
-                   "-Xclang", "-ast-dump=json", str(source_path)]
+        command = _with_ast_limits([
+            compiler, "-std=c++17", *extra_non_std, "-fsyntax-only", "-fno-color-diagnostics",
+            "-Xclang", "-ast-dump=json", str(source_path),
+        ], timeout_seconds=timeout_seconds)
         with output_path.open("wb") as out, error_path.open("wb") as err:
             try:
                 popen_kwargs: dict[str, Any] = {
@@ -291,11 +349,11 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
                 seen_ids: set[str] = set()
                 decoder = json.JSONDecoder()
                 for sym in hint_names[:6]:
-                    filtered_cmd = [
-                        compiler, "-std=c++17", "-fsyntax-only", "-fno-color-diagnostics",
+                    filtered_cmd = _with_ast_limits([
+                        compiler, "-std=c++17", *extra_non_std, "-fsyntax-only", "-fno-color-diagnostics",
                         "-Xclang", "-ast-dump=json", "-Xclang", "-ast-dump-filter", "-Xclang", sym,
                         str(source_path),
-                    ]
+                    ], timeout_seconds=max(8, timeout_seconds // 2))
                     try:
                         proc = subprocess.run(
                             filtered_cmd, cwd=source_path.parent, capture_output=True, text=True,
@@ -544,7 +602,30 @@ def validate_generated_against_index(
         "records": ast_result["records"],
         "namespaces": ast_result["namespaces"],
         "calls": ast_result["calls"],
+        "references": ast_result.get("references", []),
         "signature_mismatches": signature_mismatches,
         "unknown_symbol_references": unknown_symbol_references,
         "diagnostics": ast_result.get("diagnostics", ""),
     }
+
+
+def extract_cpp_signature(declaration: str) -> dict[str, Any] | None:
+    """Extract parameter types and return type for a C++ declaration using Clang AST when available."""
+    decl = declaration.strip()
+    if not decl:
+        return None
+    if not decl.endswith(";") and "{" not in decl:
+        decl = decl + ";"
+    with tempfile.TemporaryDirectory(prefix="verispec-sig-") as temporary:
+        path = Path(temporary) / "decl.cpp"
+        path.write_text("#include <cstddef>\n#include <cstdint>\n#include <string>\n#include <utility>\n#include <vector>\n" + decl + "\n", encoding="utf-8")
+        res = index_translation_unit(path, timeout_seconds=10)
+    if res.get("status") == "PASS" and res.get("functions"):
+        fn = res["functions"][0]
+        return {
+            "function_name": fn.get("name"),
+            "parameter_types": [p.get("type") for p in fn.get("parameters", []) if p.get("type")],
+            "return_type": _extract_return_type(fn.get("qualified_type")),
+            "source": "clang_ast",
+        }
+    return None
