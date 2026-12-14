@@ -3,12 +3,12 @@
     "audit_name":  "security_static_and_isolation",
     "status":  "PASSED",
     "metadata":  {
-                     "audit_timestamp":  "2026-12-14T20:33:06.5801032+05:30",
-                     "git_commit":  "e4a647ddc642ba8fed00c70b0ece4b29fd91bf1d",
+                     "audit_timestamp":  "2026-12-14T22:22:15.8524938+05:30",
+                     "git_commit":  "6b50c03feb9c242e5c8522bec5e6b93f8ecab1a0",
                      "git_dirty":  false,
-                     "source_hash":  "4304fc2eeceb6a7e31e090639b43797f42daf5c6da0907f530c6edbc2654e8bd",
+                     "source_hash":  "833f290f309dd7b65dd13e1a5559487f7232f84eedde4d226a3bab25d7568acc",
                      "source_hash_scope":  "SHA-256 over sorted POSIX relative paths and raw bytes across src, native, tests, scripts, frontend source/config, config, benchmarks, .github, CMakeLists.txt, CMakePresets.json, pyproject.toml, requirements.lock, and .env.example.",
-                     "file_count_hashed":  259,
+                     "file_count_hashed":  265,
                      "wsl_checks_executed":  true
                  },
     "checks":  [
@@ -16,22 +16,22 @@
                        "check":  "static_security_leak_and_palette_audit",
                        "exit_code":  0,
                        "status":  "PASSED",
-                       "duration_seconds":  0.163,
-                       "output_tail":  "Verified 30 Python modules, 0 leaks, 0 forbidden UI tokens."
+                       "duration_seconds":  0.195,
+                       "output_tail":  "Verified 31 Python modules, 0 leaks, 0 forbidden UI tokens."
                    },
                    {
                        "check":  "frontend_offline_bundle_check",
                        "exit_code":  0,
                        "status":  "PASSED",
-                       "duration_seconds":  0.469,
+                       "duration_seconds":  0.538,
                        "output_tail":  "Verified 0 external CDN URLs in frontend/dist."
                    },
                    {
                        "check":  "wsl_pytest_full_suite",
                        "exit_code":  0,
                        "status":  "PASSED",
-                       "duration_seconds":  182.742,
-                       "output_tail":  "...................................................................s.... [ 61%]\n..............................................                           [100%]\n117 passed, 1 skipped in 173.21s (0:02:53)"
+                       "duration_seconds":  175.139,
+                       "output_tail":  ".....................................................................s.. [ 58%]\n....................................................                     [100%]\n123 passed, 1 skipped in 165.41s (0:02:45)"
                    }
                ]
 }
