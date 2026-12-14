@@ -42,7 +42,10 @@ export function Header({
           <ShieldCheck size={17} />
         </div>
         <div>
-          <div className="brand-title">VeriSpec</div>
+          <div className="brand-title-row">
+            <span className="brand-title">VeriSpec</span>
+            <span className="brand-chip">C++17 · OFFLINE</span>
+          </div>
           <div className="brand-sub">
             Evidence-Aware C++17 Verification &amp; OracleTrust Studio
           </div>
@@ -73,7 +76,7 @@ export function Header({
               ? 'ok'
               : oracleStatus === 'BLOCKED_CONTRADICTION'
                 ? 'bad'
-                : 'muted'
+                : 'violet'
           }`}
         >
           <span className="pill-dot" />

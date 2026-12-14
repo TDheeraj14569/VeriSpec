@@ -49,9 +49,37 @@ export function ProofReceiptPanel({ receipt, recentReceipts, onSelectReceipt }: 
   }
 
   const cls = badgeClass(receipt.status);
+  const execCount = (receipt.executed_checks || []).length;
+  const skipCount = (receipt.skipped_checks || receipt.skipped_verification || []).length;
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-      <div className="card">
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+      <div className="stat-grid">
+        <div className="stat-card">
+          <div className="stat-label">Verdict</div>
+          <div className="stat-value" style={{ fontSize: 14, color: `var(--${cls === 'accent' ? 'accent' : cls})` }}>
+            {receipt.status}
+          </div>
+          <div className="stat-note">Honest status</div>
+        </div>
+        <div className="stat-card">
+          <div className="stat-label">Sandbox</div>
+          <div className="stat-value mono" style={{ fontSize: 15 }}>
+            {typeof receipt.execution_time === 'number' ? `${receipt.execution_time.toFixed(2)}s` : '-'}
+          </div>
+          <div className="stat-note">
+            {receipt.peak_memory_bytes ? `${(receipt.peak_memory_bytes / 1048576).toFixed(1)} MiB RSS` : 'No RSS sample'}
+          </div>
+        </div>
+        <div className="stat-card">
+          <div className="stat-label">Coverage</div>
+          <div className="stat-value mono" style={{ fontSize: 15, color: 'var(--accent)' }}>
+            {execCount}/{execCount + skipCount}
+          </div>
+          <div className="stat-note">Checks executed</div>
+        </div>
+      </div>
+
+      <div className="card card-highlight">
         <div className="card-head">
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             {cls === 'ok' ? <CheckCircle2 size={13} color="var(--ok)" /> :

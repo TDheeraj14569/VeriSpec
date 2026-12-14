@@ -5,7 +5,7 @@
 > [!IMPORTANT]
 > **Execution & Hardware Scope:** Untrusted C++17 compilation, sanitizer runs, differential harnesses, fuzzing, and mutation tests fail closed as `BLOCKED` on native Windows unless routed through Linux/WSL2 `bubblewrap` isolation. Local CPU `llama.cpp` inference (`Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf`, `4.68 GB` disk, `~7.90–8.03 GiB` total benchmark peak RSS) is the primary baseline; experimental GPU acceleration (Vulkan/speculative decoding) is only used when hardware measurements fit cleanly within memory budgets.
 
-![VeriSpec Studio — Graphite, Warm Off-White & Forest Green Workspace](docs/assets/verispec-workspace.png)
+![VeriSpec Studio — Obsidian, Sky-Blue & Violet Offline C++17 Verification Studio](docs/assets/verispec-workspace.png)
 
 ---
 
@@ -29,7 +29,7 @@ VeriSpec runs as a **local, modular monolithic** Python + C++17 engine (`llama.c
 6. **Bounded Self-Repair & ProofReceipt** — `src/verispec/repair.py`, `src/verispec/receipt.py`
    - Configurable bounded repair loop (`max_attempts=2..3`) with fail-closed acceptance allowlists, regression preservation, AST-Lock validation, rollback on regression or budget exhaustion, and full reproducible JSON/SHA-256 verification receipts (`PASSED`, `FAILED`, `NOT_RUN`, `UNSUPPORTED`, `INCONCLUSIVE`, `TIMEOUT` — no synthetic "correctness %").
 7. **Sandboxed C++17 Execution & Offline Studio** — `src/verispec/sandbox.py`, `frontend/`
-   - Fail-closed non-root Linux `bubblewrap` (`--unshare-user --unshare-net --ro-bind` runtime filesystem, compiler-only write scope, stripped host env), optional `systemd-run` memory/CPU bounds, `shell=False` everywhere, and a custom **Graphite (`#202522`) / Warm Off-White (`#F4F2EC`) / Muted Forest Green (`#245B4B`)** offline workspace (with split vendor chunks < 500 kB and zero external CDN requests).
+   - Fail-closed non-root Linux `bubblewrap` (`--unshare-user --unshare-net --ro-bind` runtime filesystem, compiler-only write scope, stripped host env), optional `systemd-run` memory/CPU bounds, `shell=False` everywhere, and a glowing **Obsidian (`#0a0a0a`) / Sky-Blue (`#58a6ff`) / Violet (`#8b5cf6`)** offline C++17 syntax-highlighted studio (plus `#f8fafc` Ice Light mode, split vendor chunks < 500 kB, and zero external CDN requests).
 
 ---
 

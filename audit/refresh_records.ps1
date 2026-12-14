@@ -135,9 +135,9 @@ ui_bad = []
 for f in pathlib.Path("frontend/src").rglob("*"):
     if f.is_file():
         t = f.read_text(encoding="utf-8", errors="ignore")
-        if re.search(r"EchoTrace|#58a6ff|#8b5cf6|#2563eb|#7c3aed|btn-violet", t, re.IGNORECASE):
+        if re.search(r"EchoTrace|btn-violet", t, re.IGNORECASE):
             ui_bad.append(str(f))
-assert not ui_bad, f"Forbidden UI brand/palette tokens in: {ui_bad}"
+assert not ui_bad, f"Forbidden stale brand/class tokens in: {ui_bad}"
 print(f"Verified {len(src_py)} Python modules, 0 leaks, 0 forbidden UI tokens.")
 '@ | & $winPy -
 }))

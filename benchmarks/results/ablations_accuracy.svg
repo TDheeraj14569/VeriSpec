@@ -1,22 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="760" height="284" viewBox="0 0 760 284">
-<rect width="100%" height="100%" fill="#202522"/>
-<text x="20" y="30" fill="#F4F2EC" font-family="system-ui,sans-serif" font-size="15" font-weight="600">VeriBench Complete vs Component Ablations (%)</text>
-<text x="20" y="70" fill="#C7CCC8" font-family="monospace" font-size="12">G complete system</text>
-<rect x="260" y="54" width="323" height="22" rx="3" fill="#3B7A68"/>
-<text x="593" y="70" fill="#F4F2EC" font-family="monospace" font-size="12">85.0%</text>
-<text x="20" y="106" fill="#C7CCC8" font-family="monospace" font-size="12">ablation no oracletrust</text>
-<rect x="260" y="90" width="323" height="22" rx="3" fill="#3B7A68"/>
-<text x="593" y="106" fill="#F4F2EC" font-family="monospace" font-size="12">85.0%</text>
-<text x="20" y="142" fill="#C7CCC8" font-family="monospace" font-size="12">ablation no ast lock</text>
-<rect x="260" y="126" width="323" height="22" rx="3" fill="#3B7A68"/>
-<text x="593" y="142" fill="#F4F2EC" font-family="monospace" font-size="12">85.0%</text>
-<text x="20" y="178" fill="#C7CCC8" font-family="monospace" font-size="12">ablation no testoracle</text>
-<rect x="260" y="162" width="323" height="22" rx="3" fill="#3B7A68"/>
-<text x="593" y="178" fill="#F4F2EC" font-family="monospace" font-size="12">85.0%</text>
-<text x="20" y="214" fill="#C7CCC8" font-family="monospace" font-size="12">ablation no adaptive verific</text>
-<rect x="260" y="198" width="323" height="22" rx="3" fill="#3B7A68"/>
-<text x="593" y="214" fill="#F4F2EC" font-family="monospace" font-size="12">85.0%</text>
-<text x="20" y="250" fill="#C7CCC8" font-family="monospace" font-size="12">ablation no repair</text>
-<rect x="260" y="234" width="304" height="22" rx="3" fill="#3B7A68"/>
-<text x="574" y="250" fill="#F4F2EC" font-family="monospace" font-size="12">80.0%</text>
+<rect width="100%" height="100%" fill="#0a0a0a"/>
+<text x="20" y="30" fill="#ededed" font-family="system-ui,sans-serif" font-size="15" font-weight="600">VeriBench Complete vs Component Ablations (%)</text>
+<text x="20" y="70" fill="#a1a1aa" font-family="monospace" font-size="12">G complete system</text>
+<rect x="260" y="54" width="323" height="22" rx="3" fill="#8b5cf6"/>
+<text x="593" y="70" fill="#ededed" font-family="monospace" font-size="12">85.0%</text>
+<text x="20" y="106" fill="#a1a1aa" font-family="monospace" font-size="12">ablation no oracletrust</text>
+<rect x="260" y="90" width="323" height="22" rx="3" fill="#8b5cf6"/>
+<text x="593" y="106" fill="#ededed" font-family="monospace" font-size="12">85.0%</text>
+<text x="20" y="142" fill="#a1a1aa" font-family="monospace" font-size="12">ablation no ast lock</text>
+<rect x="260" y="126" width="323" height="22" rx="3" fill="#8b5cf6"/>
+<text x="593" y="142" fill="#ededed" font-family="monospace" font-size="12">85.0%</text>
+<text x="20" y="178" fill="#a1a1aa" font-family="monospace" font-size="12">ablation no testoracle</text>
+<rect x="260" y="162" width="323" height="22" rx="3" fill="#8b5cf6"/>
+<text x="593" y="178" fill="#ededed" font-family="monospace" font-size="12">85.0%</text>
+<text x="20" y="214" fill="#a1a1aa" font-family="monospace" font-size="12">ablation no adaptive verific</text>
+<rect x="260" y="198" width="323" height="22" rx="3" fill="#8b5cf6"/>
+<text x="593" y="214" fill="#ededed" font-family="monospace" font-size="12">85.0%</text>
+<text x="20" y="250" fill="#a1a1aa" font-family="monospace" font-size="12">ablation no repair</text>
+<rect x="260" y="234" width="304" height="22" rx="3" fill="#8b5cf6"/>
+<text x="574" y="250" fill="#ededed" font-family="monospace" font-size="12">80.0%</text>
 </svg>

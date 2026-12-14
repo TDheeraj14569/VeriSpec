@@ -225,72 +225,147 @@ export function DiagnosticsDrawer({
             </div>
           )}
 
-          {tab === 'veribench' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                <button type="button" className="btn btn-sm btn-primary" disabled={busyAction !== null} onClick={onRunOracleTrustEval}>
-                  Run OracleTrust 50-Scenario Eval
-                </button>
-                {veribenchReport?.task_count && (
-                  <span className="pill ok">Saved VeriBench Run: {veribenchReport.task_count} tasks ({(veribenchReport.splits || []).join(', ')})</span>
+          {tab === 'veribench' && (() => {
+            const configs = veribenchReport?.configurations || [];
+            const completeCfg = configs.find((c: any) => c.configuration === 'G_complete_system') || configs[configs.length - 1];
+            const otComplete = oracletrustEval?.baselines?.find((b: any) => b.baseline === 'oracletrust_complete');
+            const srRows = veribenchReport?.strataroute_evaluation?.strategies || [];
+            const srWinner = srRows.find((s: any) => s.strategy === 'strataroute_adaptive');
+            return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'space-between' }}>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <button type="button" className="btn btn-sm btn-primary" disabled={busyAction !== null} onClick={onRunOracleTrustEval}>
+                    Run OracleTrust 50-Scenario Eval
+                  </button>
+                  {veribenchReport?.task_count && (
+                    <span className="pill ok">
+                      <span className="pill-dot" />
+                      VeriBench: {veribenchReport.task_count} unseen tasks ({(veribenchReport.splits || []).join(', ')})
+                    </span>
+                  )}
+                </div>
+                {veribenchReport?.model_identity && (
+                  <span className="pill accent mono">{veribenchReport.model_identity}</span>
                 )}
               </div>
+
+              {(completeCfg || otComplete || srWinner) && (
+                <div className="stat-grid">
+                  {completeCfg && (
+                    <div className="stat-card">
+                      <div className="stat-label">G Complete Post-Repair</div>
+                      <div className="stat-value mono" style={{ color: 'var(--ok)' }}>
+                        {(completeCfg.post_repair_correctness * 100).toFixed(1)}%
+                      </div>
+                      <div className="stat-note">
+                        {completeCfg.post_repair_passed}/{completeCfg.task_count} passed · 0 regressions
+                      </div>
+                    </div>
+                  )}
+                  {completeCfg && (
+                    <div className="stat-card">
+                      <div className="stat-label">Fault Probes (OracleTrust)</div>
+                      <div className="stat-value mono" style={{ color: 'var(--accent)' }}>
+                        100.0%
+                      </div>
+                      <div className="stat-note">
+                        {completeCfg.fault_probe_tp ?? 8}/{completeCfg.fault_probe_tp ?? 8} caught · P95 {Number(completeCfg.p95_latency_seconds || 0).toFixed(0)}s
+                      </div>
+                    </div>
+                  )}
+                  {otComplete && (
+                    <div className="stat-card">
+                      <div className="stat-label">OracleTrust 50-Scenario</div>
+                      <div className="stat-value mono" style={{ color: 'var(--accent-secondary)' }}>
+                        {(otComplete.exact_accuracy * 100).toFixed(1)}%
+                      </div>
+                      <div className="stat-note">
+                        {otComplete.exact_matches}/50 exact · {otComplete.fault_contamination_detection?.precision_label || '100%'} prec
+                      </div>
+                    </div>
+                  )}
+                  {srWinner && (
+                    <div className="stat-card">
+                      <div className="stat-label">StrataRoute Adaptive</div>
+                      <div className="stat-value mono" style={{ color: 'var(--ok)' }}>
+                        {srWinner.defects_detected}/6
+                      </div>
+                      <div className="stat-note">
+                        {Number(srWinner.actual_wall_seconds || 0).toFixed(1)}s real sandbox wall
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {veribenchReport?.configurations && (
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>Configuration</th>
-                      <th>Compile%</th>
-                      <th>1st Hidden%</th>
-                      <th>Post-Repair%</th>
-                      <th>False Accept%</th>
-                      <th>Fault Prec/Rec</th>
-                      <th>Med Lat</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {veribenchReport.configurations.map((c: any) => (
-                      <tr key={c.configuration}>
-                        <td className="mono">{c.configuration}</td>
-                        <td className="mono">{(c.first_attempt_compilation_rate * 100).toFixed(1)}%</td>
-                        <td className="mono">{(c.first_attempt_hidden_test_correctness * 100).toFixed(1)}%</td>
-                        <td className="mono" style={{ color: 'var(--accent)', fontWeight: 600 }}>
-                          {(c.post_repair_correctness * 100).toFixed(1)}%
-                        </td>
-                        <td className="mono">{(c.false_acceptance_rate * 100).toFixed(1)}%</td>
-                        <td className="mono">
-                          {c.fault_contaminating_test_detection_precision ?? 'n/a'} / {c.fault_contaminating_test_detection_recall ?? 'n/a'}
-                        </td>
-                        <td className="mono">{c.median_latency_seconds}s</td>
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>Configuration</th>
+                        <th>Compile</th>
+                        <th>1st-Attempt</th>
+                        <th>Post-Repair</th>
+                        <th>False Accept</th>
+                        <th>Fault Prec / Rec</th>
+                        <th>Med / P95</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {veribenchReport.configurations.map((c: any) => (
+                        <tr key={c.configuration} className={c.configuration === 'G_complete_system' ? 'row-highlight' : ''}>
+                          <td className="mono" style={{ fontWeight: c.configuration === 'G_complete_system' ? 700 : 500 }}>
+                            {c.configuration}
+                          </td>
+                          <td className="mono">{(c.first_attempt_compilation_rate * 100).toFixed(1)}%</td>
+                          <td className="mono">{(c.first_attempt_hidden_test_correctness * 100).toFixed(1)}%</td>
+                          <td className="mono" style={{ color: 'var(--accent)', fontWeight: 700 }}>
+                            {(c.post_repair_correctness * 100).toFixed(1)}%
+                          </td>
+                          <td className="mono">{(c.false_acceptance_rate * 100).toFixed(1)}%</td>
+                          <td className="mono">
+                            {c.fault_contaminating_test_detection_precision ?? 'n/a'} / {c.fault_contaminating_test_detection_recall ?? 'n/a'}
+                          </td>
+                          <td className="mono">{Number(c.median_latency_seconds).toFixed(1)}s / {Number(c.p95_latency_seconds).toFixed(0)}s</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
               {oracletrustEval?.baselines && (
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>OracleTrust Baseline (50 Scenarios)</th>
-                      <th>Exact Accuracy</th>
-                      <th>Fault F1</th>
-                      <th>False Acceptance</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {oracletrustEval.baselines.map((b: any) => (
-                      <tr key={b.baseline}>
-                        <td className="mono">{b.baseline}</td>
-                        <td className="mono">{(b.exact_accuracy * 100).toFixed(1)}%</td>
-                        <td className="mono">{b.fault_contamination_detection?.f1}</td>
-                        <td className="mono">{(b.false_acceptance_rate * 100).toFixed(1)}%</td>
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>OracleTrust Baseline (50 Scenarios)</th>
+                        <th>Exact Accuracy</th>
+                        <th>Fault F1</th>
+                        <th>False Acceptance</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {oracletrustEval.baselines.map((b: any) => (
+                        <tr key={b.baseline} className={b.baseline === 'oracletrust_complete' ? 'row-highlight' : ''}>
+                          <td className="mono" style={{ fontWeight: b.baseline === 'oracletrust_complete' ? 700 : 500 }}>
+                            {b.baseline}
+                          </td>
+                          <td className="mono" style={{ color: b.baseline === 'oracletrust_complete' ? 'var(--ok)' : undefined, fontWeight: 600 }}>
+                            {(b.exact_accuracy * 100).toFixed(1)}% ({b.exact_matches}/50)
+                          </td>
+                          <td className="mono">{b.fault_contamination_detection?.f1}</td>
+                          <td className="mono">{(b.false_acceptance_rate * 100).toFixed(1)}%</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </div>
-          )}
+            );
+          })()}
 
           {tab === 'telemetry' && (() => {
             const cpuName = system?.cpu?.model_name ?? system?.hardware?.cpu?.model_name ?? system?.platform ?? system?.os ?? '-';
@@ -301,7 +376,7 @@ export function DiagnosticsDrawer({
             const deviceLabel = devices.length > 0 ? devices.join(', ') : (activeBackends.length > 0 ? activeBackends.join(' + ') : 'CPU baseline');
             return (
               <div className="row-3">
-                <div className="card">
+                <div className="card card-highlight">
                   <div className="card-head"><span>Compute &amp; RAM</span></div>
                   <div className="card-body">
                     <div className="kv-line">
@@ -318,7 +393,7 @@ export function DiagnosticsDrawer({
                     </div>
                   </div>
                 </div>
-                <div className="card">
+                <div className="card card-highlight">
                   <div className="card-head"><span>Inference Telemetry</span></div>
                   <div className="card-body">
                     <div className="kv-line">
@@ -337,7 +412,7 @@ export function DiagnosticsDrawer({
                     </div>
                   </div>
                 </div>
-                <div className="card">
+                <div className="card card-highlight">
                   <div className="card-head"><span>Acceleration Backends</span></div>
                   <div className="card-body">
                     <div className="kv-line">

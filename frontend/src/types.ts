@@ -37,7 +37,7 @@ export interface SystemInfo {
   memory?: { total_bytes?: number; available_bytes?: number; used_percent?: number };
   disk?: { free_bytes?: number; total_bytes?: number };
   gpu_and_acceleration?: { llama_server_devices?: string[]; backends?: Record<string, boolean> };
-  tools?: { cpp_compiler?: string | null; clang?: string | null; ['g++']?: string | null; bwrap?: string | null; z3?: string | null };
+  tools?: Record<string, any>;
   capabilities?: Record<string, boolean>;
   sandbox: {
     ready?: boolean;
@@ -53,6 +53,7 @@ export interface SystemInfo {
     memory?: { total_bytes?: number; available_bytes?: number; used_percent?: number };
     disk?: { free_bytes?: number };
     gpu_and_acceleration?: { llama_server_devices?: string[]; backends?: Record<string, boolean> };
+    tools?: Record<string, any>;
     capabilities?: Record<string, boolean>;
     model?: { fits_available_cpu_ram?: boolean; estimated_cpu_runtime_ram_bytes?: number };
   };

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { api } from './api';
 import { CodeDiffViewer } from './components/CodeDiffViewer';
+import { CppCodeEditor } from './components/CppCodeEditor';
 import { DiagnosticsDrawer, type DrawerTab } from './components/DiagnosticsDrawer';
 import { Header } from './components/Header';
 import { ProofReceiptPanel } from './components/ProofReceiptPanel';
@@ -144,7 +145,15 @@ export default function App() {
       setEvidenceNodes(ev.evidence || ev.evidence_nodes || []);
       setRelationships(ev.relationships || []);
       setDevTasks(tasks.tasks || []);
-      if (rpts && rpts.configurations) setVeribenchReport(rpts);
+      if (rpts && rpts.configurations) {
+        setVeribenchReport(rpts);
+        if (rpts.oracletrust_evaluation) {
+          setOracletrustEval((prev: any) => prev ?? rpts.oracletrust_evaluation);
+        }
+        if (rpts.strataroute_evaluation) {
+          setStrataCompare((prev: any) => prev ?? rpts.strataroute_evaluation);
+        }
+      }
       setRecentReceipts(recList.receipts || []);
     } catch (err: any) {
       setBannerError(err?.message || 'Failed to connect to local VeriSpec backend.');
@@ -440,6 +449,7 @@ export default function App() {
   );
 
   const oracleStatusLabel = oracleResult?.status || 'NO_EVIDENCE';
+  const [showRawHw, setShowRawHw] = useState(false);
 
   return (
     <div className="app-shell">
@@ -453,6 +463,77 @@ export default function App() {
         onToggleModel={handleToggleModel}
         onOpenHardware={() => setHardwareModal(true)}
       />
+
+      <section className="pipeline-strip" aria-label="Verification Pipeline Spotlight">
+        {[
+          {
+            idx: '01',
+            name: 'Spec Contract',
+            sub: spec ? `${spec.validation_state || 'DRAFT'} · ${fnName}` : `Draft · ${fnName || 'C++17'}`,
+            tone: spec?.validation_state === 'VALIDATED' ? 'ok' : spec ? 'warn' : '',
+            active: false,
+            onClick: () => handleExtractSpec(),
+          },
+          {
+            idx: '02',
+            name: 'OracleTrust',
+            sub: `${oracleStatusLabel === 'BLOCKED_CONTRADICTION' ? 'BLOCKED' : oracleStatusLabel} (${evidenceNodes.length} nodes)`,
+            tone: oracleStatusLabel === 'SUPPORTED_CONTEXT' ? 'ok' : oracleStatusLabel === 'BLOCKED_CONTRADICTION' ? 'bad' : 'warn',
+            active: rightTab === 'evidence',
+            onClick: () => setRightTab('evidence'),
+          },
+          {
+            idx: '03',
+            name: 'AST-Lock',
+            sub: astResult?.status ? `Semantic: ${astResult.status}` : 'LibTooling + Repo',
+            tone: astResult?.status === 'PASS' ? 'ok' : astResult?.status ? 'bad' : '',
+            active: centerTab === 'ast',
+            onClick: () => setCenterTab('ast'),
+          },
+          {
+            idx: '04',
+            name: 'TestOracle',
+            sub: unitResult?.status ? `Unit: ${unitResult.status}` : mutationResult ? `Mut: ${(mutationResult.mutation_score * 100).toFixed(0)}%` : 'Unit · RC · Mut',
+            tone: unitResult?.status === 'PASS' ? 'ok' : unitResult?.status ? 'bad' : '',
+            active: drawerExpanded && drawerTab === 'tests',
+            onClick: () => {
+              setDrawerTab('tests');
+              setDrawerExpanded(true);
+            },
+          },
+          {
+            idx: '05',
+            name: 'StrataRoute',
+            sub: verificationPlan?.plan_status || (strataCompare?.execution_status ? '4 Strategies Ready' : `Budget ${timeBudget}s`),
+            tone: strataCompare?.execution_status === 'EXECUTED' ? 'ok' : '',
+            active: rightTab === 'plan',
+            onClick: () => setRightTab('plan'),
+          },
+          {
+            idx: '06',
+            name: 'ProofReceipt',
+            sub: receipt ? `${receipt.status} · ${receipt.receipt_id.slice(0, 6)}` : 'SHA-256 Audit Log',
+            tone: receipt?.status === 'PASSED' || receipt?.status === 'PASS' ? 'ok' : receipt?.status === 'FAILED' ? 'bad' : receipt ? 'warn' : '',
+            active: rightTab === 'receipt',
+            onClick: () => setRightTab('receipt'),
+          },
+        ].map((st) => (
+          <button
+            key={st.idx}
+            type="button"
+            className={`stage-node ${st.tone} ${st.active ? 'active' : ''}`}
+            onClick={st.onClick}
+          >
+            <div className="stage-left">
+              <span className="stage-index">{st.idx}</span>
+              <div className="stage-meta">
+                <span className="stage-name">{st.name}</span>
+                <span className="stage-sub mono">{st.sub}</span>
+              </div>
+            </div>
+          </button>
+        ))}
+      </section>
 
       {(bannerError || bannerInfo || (activeJob && !['COMPLETED', 'FAILED', 'CANCELLED'].includes(activeJob.state))) && (
         <div
@@ -608,7 +689,7 @@ export default function App() {
               </div>
 
               {spec && (
-                <div className="card">
+                <div className="card card-highlight">
                   <div className="card-head">
                     <span>Specification · {(spec.content_hash || spec.specification_id || '').slice(0, 8)}</span>
                     <span className={`pill ${spec.validation_state === 'VALIDATED' ? 'ok' : 'warn'}`}>
@@ -733,10 +814,10 @@ export default function App() {
               <div className="tab-bar">
                 {([
                   ['editor', 'Editor', <Code2 key="i1" size={12} />],
-                  ['diff', 'Side-by-Side Diff', <GitCompare key="i2" size={12} />],
-                  ['initial', 'Initial Code', <History key="i3" size={12} />],
-                  ['repair', 'Repair History', <Wrench key="i4" size={12} />],
-                  ['ast', 'AST-Lock & Repo', <FolderTree key="i5" size={12} />],
+                  ['diff', 'Diff View', <GitCompare key="i2" size={12} />],
+                  ['initial', 'Initial', <History key="i3" size={12} />],
+                  ['repair', 'Repairs', <Wrench key="i4" size={12} />],
+                  ['ast', 'AST & Repo', <FolderTree key="i5" size={12} />],
                 ] as [CenterTab, string, ReactNode][]).map(([key, label, icon]) => (
                   <button
                     key={key}
@@ -749,10 +830,11 @@ export default function App() {
                   </button>
                 ))}
               </div>
+              <span className="pill accent mono">{codeLineCount}L · C++17</span>
             </div>
 
             <div className="code-toolbar">
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   className="btn btn-sm btn-primary"
@@ -786,24 +868,14 @@ export default function App() {
                   Bounded Self-Repair
                 </button>
               </div>
-              <span className="pill mono">{codeLineCount} lines · C++17</span>
             </div>
 
             {centerTab === 'editor' && (
-              <div className="code-wrap">
-                <div className="code-gutter" aria-hidden="true">
-                  {Array.from({ length: codeLineCount }, (_, i) => (
-                    <div key={i}>{i + 1}</div>
-                  ))}
-                </div>
-                <textarea
-                  className="code-editor-textarea"
-                  value={code}
-                  onChange={(e) => setCode(e.target.value)}
-                  spellCheck={false}
-                  aria-label="Editable C++17 Implementation"
-                />
-              </div>
+              <CppCodeEditor
+                value={code}
+                onChange={setCode}
+                ariaLabel="Editable C++17 Implementation"
+              />
             )}
 
             {centerTab === 'diff' && (
@@ -1019,6 +1091,7 @@ export default function App() {
                       nodes={evidenceNodes}
                       relationships={relationships}
                       classifications={classifications}
+                      contradictions={oracleResult?.contradictions || []}
                       onValidateNode={handleValidateEvidenceNode}
                       onRefresh={refreshAll}
                     />
@@ -1132,7 +1205,7 @@ export default function App() {
                   )}
 
                   {strataCompare?.strategies && (
-                    <div className="card">
+                    <div className="card card-highlight">
                       <div className="card-head">
                         <span>4-Strategy Budget Evaluation</span>
                         {strataCompare.execution_status && (
@@ -1156,19 +1229,15 @@ export default function App() {
                           return (
                             <div key={s.strategy} style={{ marginBottom: 6 }}>
                               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
-                                <span className="mono">{s.strategy}</span>
+                                <span className="mono" style={{ fontWeight: s.strategy === 'strataroute_adaptive' ? 700 : 500, color: s.strategy === 'strataroute_adaptive' ? 'var(--ok)' : undefined }}>
+                                  {s.strategy}
+                                </span>
                                 <span className="mono">{s.defects_detected}/{totalCases} · {wallOrEst}</span>
                               </div>
                               <div className="bar-track">
                                 <div
-                                  className="bar-fill"
-                                  style={{
-                                    width: `${(s.detection_rate || 0) * 100}%`,
-                                    background:
-                                      s.strategy === 'strataroute_adaptive'
-                                        ? 'var(--ok)'
-                                        : 'var(--accent-secondary)',
-                                  }}
+                                  className={`bar-fill ${s.strategy === 'strataroute_adaptive' ? 'bar-fill-winner' : ''}`}
+                                  style={{ width: `${(s.detection_rate || 0) * 100}%` }}
                                 />
                               </div>
                             </div>
@@ -1292,14 +1361,22 @@ export default function App() {
         />
       </div>
 
-      {hardwareModal && (
+      {hardwareModal && (() => {
+        const cpu = systemInfo?.cpu || systemInfo?.hardware?.cpu;
+        const mem = systemInfo?.memory || systemInfo?.hardware?.memory;
+        const gpu = systemInfo?.gpu_and_acceleration || systemInfo?.hardware?.gpu_and_acceleration;
+        const tools = systemInfo?.tools || systemInfo?.hardware?.tools;
+        const availGiB = typeof mem?.available_bytes === 'number' ? (mem.available_bytes / 1073741824).toFixed(2) : '-';
+        const totalGiB = typeof mem?.total_bytes === 'number' ? (mem.total_bytes / 1073741824).toFixed(2) : '-';
+        return (
         <div
           role="dialog"
           aria-modal="true"
           style={{
             position: 'fixed',
             inset: 0,
-            background: 'rgba(0,0,0,0.65)',
+            background: 'rgba(5, 7, 11, 0.72)',
+            backdropFilter: 'blur(6px)',
             zIndex: 60,
             display: 'flex',
             alignItems: 'center',
@@ -1310,23 +1387,74 @@ export default function App() {
         >
           <div
             className="pane"
-            style={{ width: 'min(760px, 95vw)', maxHeight: '82vh' }}
+            style={{ width: 'min(820px, 95vw)', maxHeight: '85vh' }}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="pane-head">
               <span className="pane-title">Hardware &amp; Offline Capability Probe</span>
-              <button type="button" className="btn btn-sm" onClick={() => setHardwareModal(false)}>
-                <X size={13} />
-              </button>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button type="button" className="btn btn-sm" onClick={() => setShowRawHw((v) => !v)}>
+                  {showRawHw ? 'Formatted View' : 'Raw JSON'}
+                </button>
+                <button type="button" className="btn btn-sm" onClick={() => setHardwareModal(false)}>
+                  <X size={13} />
+                </button>
+              </div>
             </div>
             <div className="pane-scroll">
-              <pre className="log-pre" style={{ maxHeight: '65vh' }}>
-                {JSON.stringify({ model: modelStatus, system: systemInfo }, null, 2)}
-              </pre>
+              {showRawHw ? (
+                <pre className="log-pre" style={{ maxHeight: '65vh' }}>
+                  {JSON.stringify({ model: modelStatus, system: systemInfo }, null, 2)}
+                </pre>
+              ) : (
+                <>
+                  <div className="stat-grid">
+                    <div className="stat-card">
+                      <div className="stat-label">Processor</div>
+                      <div className="stat-value" style={{ fontSize: 13 }}>{cpu?.model_name || systemInfo?.platform || '-'}</div>
+                      <div className="stat-note">
+                        {cpu?.physical_cores ?? '?'}C/{cpu?.logical_cores ?? '?'}T · AVX2: {String(Boolean(cpu?.avx2))}
+                      </div>
+                    </div>
+                    <div className="stat-card">
+                      <div className="stat-label">Available RAM</div>
+                      <div className="stat-value mono" style={{ color: 'var(--accent)' }}>{availGiB} GiB</div>
+                      <div className="stat-note">of {totalGiB} GiB total physical</div>
+                    </div>
+                    <div className="stat-card">
+                      <div className="stat-label">Backends</div>
+                      <div className="stat-value" style={{ fontSize: 13, color: 'var(--accent-secondary)' }}>
+                        {gpu?.backends?.vulkan ? 'CPU + Vulkan' : 'CPU Baseline'}
+                      </div>
+                      <div className="stat-note">{(gpu?.llama_server_devices || []).join(', ') || 'APU shared memory check active'}</div>
+                    </div>
+                    <div className="stat-card">
+                      <div className="stat-label">Model Runtime</div>
+                      <div className="stat-value" style={{ fontSize: 13 }}>{modelStatus?.model_identity || 'Offline GGUF'}</div>
+                      <div className="stat-note">
+                        ctx {modelStatus?.context_size ?? '-'} · Z3 v{tools?.z3 || '-'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="card card-highlight">
+                    <div className="card-head"><span>Compiler &amp; Verification Toolchain Status</span></div>
+                    <div className="card-body">
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                        <span className={`pill ${tools?.bwrap ? 'ok' : 'warn'}`}>bwrap: {tools?.bwrap ? 'ready' : 'WSL2 required'}</span>
+                        <span className={`pill ${tools?.clangxx_configured || tools?.['clang++'] ? 'ok' : 'warn'}`}>clang++: {tools?.['clang++'] ? 'ready' : 'WSL2/not on PATH'}</span>
+                        <span className={`pill ${tools?.['g++'] || tools?.cpp_compiler ? 'ok' : 'warn'}`}>g++: {tools?.['g++'] || tools?.cpp_compiler ? 'ready' : 'not on host PATH'}</span>
+                        <span className={`pill ${tools?.z3 ? 'ok' : 'bad'}`}>Z3: v{tools?.z3 || 'missing'}</span>
+                        <span className={`pill ${tools?.cmake ? 'ok' : 'warn'}`}>CMake: ready</span>
+                      </div>
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

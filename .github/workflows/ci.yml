@@ -70,9 +70,9 @@ jobs:
           for f in pathlib.Path("frontend/src").rglob("*"):
               if f.is_file():
                   t = f.read_text(encoding="utf-8", errors="ignore")
-                  if re.search(r"EchoTrace|#58a6ff|#8b5cf6|#2563eb|#7c3aed|btn-violet", t, re.IGNORECASE):
+                  if re.search(r"EchoTrace|btn-violet", t, re.IGNORECASE):
                       bad_ui.append(str(f))
-          assert not bad_ui, f"Forbidden palette/branding in: {bad_ui}"
+          assert not bad_ui, f"Forbidden stale brand/class in: {bad_ui}"
           bad_paths = []
           forbidden_user = "dheer"
           for root in ("src", "scripts", "docs"):

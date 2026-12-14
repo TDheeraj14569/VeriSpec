@@ -994,25 +994,25 @@ def run_veribench_experiment_suite(
                 dest / "baselines_accuracy.svg",
                 "VeriBench A-G Post-Repair Correctness (%)",
                 [(r["configuration"].replace("_", " "), r["post_repair_correctness"] * 100.0) for r in summary_rows[:7]],
-                accent="#245B4B",
+                accent="#58a6ff",
             )
             _write_bar_svg(
                 dest / "ablations_accuracy.svg",
                 "VeriBench Complete vs Component Ablations (%)",
                 [(r["configuration"].replace("_", " "), r["post_repair_correctness"] * 100.0) for r in [summary_rows[6], *summary_rows[7:]]],
-                accent="#3B7A68",
+                accent="#8b5cf6",
             )
             _write_bar_svg(
                 dest / "oracletrust_baselines.svg",
                 "OracleTrust 50-Scenario Accuracy Across 5 Baselines (%)",
                 [(b["baseline"], b["exact_accuracy"] * 100.0) for b in ot_eval["baselines"]],
-                accent="#4E7368",
+                accent="#58a6ff",
             )
             _write_bar_svg(
                 dest / "strataroute_strategies.svg",
                 "StrataRoute Real-Execution Defect Detection Rate (%)",
                 [(s["strategy"], s["detection_rate"] * 100.0) for s in sr_eval["strategies"]],
-                accent="#B8822A",
+                accent="#3fb950",
             )
         return result
     finally:
@@ -1028,21 +1028,21 @@ def _write_csv(path: Path, rows: list[dict[str, Any]]) -> None:
         writer.writerows(rows)
 
 
-def _write_bar_svg(path: Path, title: str, bars: list[tuple[str, float]], *, accent: str = "#245B4B") -> None:
-    """Render VeriBench SVG bar charts using VeriSpec Graphite/Forest-Green/Off-White styling."""
+def _write_bar_svg(path: Path, title: str, bars: list[tuple[str, float]], *, accent: str = "#58a6ff") -> None:
+    """Render VeriBench SVG bar charts using VeriSpec dark obsidian & sky-blue/violet styling."""
     width, height = 760, max(240, 56 + 38 * len(bars))
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
-        '<rect width="100%" height="100%" fill="#202522"/>',
-        f'<text x="20" y="30" fill="#F4F2EC" font-family="system-ui,sans-serif" font-size="15" font-weight="600">{title}</text>',
+        '<rect width="100%" height="100%" fill="#0a0a0a"/>',
+        f'<text x="20" y="30" fill="#ededed" font-family="system-ui,sans-serif" font-size="15" font-weight="600">{title}</text>',
     ]
     max_val = max([v for _, v in bars] + [100.0])
     for i, (label, val) in enumerate(bars):
         y = 54 + i * 36
         bar_w = max(2, int((val / max_val) * 380))
-        lines.append(f'<text x="20" y="{y + 16}" fill="#C7CCC8" font-family="monospace" font-size="12">{label[:28]}</text>')
+        lines.append(f'<text x="20" y="{y + 16}" fill="#a1a1aa" font-family="monospace" font-size="12">{label[:28]}</text>')
         lines.append(f'<rect x="260" y="{y}" width="{bar_w}" height="22" rx="3" fill="{accent}"/>')
-        lines.append(f'<text x="{270 + bar_w}" y="{y + 16}" fill="#F4F2EC" font-family="monospace" font-size="12">{val:.1f}%</text>')
+        lines.append(f'<text x="{270 + bar_w}" y="{y + 16}" fill="#ededed" font-family="monospace" font-size="12">{val:.1f}%</text>')
     lines.append("</svg>")
     path.write_text("\n".join(lines), encoding="utf-8")
 

@@ -15,7 +15,7 @@ VeriSpec is a modular monolith in Python + C++17 + React/TypeScript:
 5. **Fail-Closed Linux Sandbox** (`src/verispec/sandbox.py`): non-root `bubblewrap`, `--cap-drop ALL`, `--info-fd` anti-spoofing, network isolation, isolated runtime binary directories, `/usr/bin/prlimit`, and `systemd-run --user` resource caps (`BLOCKED` on Windows).
 6. **TestOracle, Minimizer, ProofCraft, StrataRoute, Bounded Repair & ProofReceipt**: multi-mode testing, Zeller `ddmin` + value shrinking, contradiction-safe Z3 `RestrictedIntegerAndBoundsIR-v1`, preflight-safe risk/cost adaptive planner with real tool benchmark, fail-closed allowlisted bounded repair, and SHA-256 tamper-evident `ProofReceipt`.
 7. **VeriBench 40-Task Corpus & Experiments** (`src/verispec/veribench*.py`, `benchmarks/`): `20` dev / `10` validation / `10` held-out tasks with leak-free blind OracleTrust filtering, real StrataRoute execution, and independent per-config verification (`artifacts/veribench/`).
-8. **Offline Studio UI** (`frontend/`): React 19 + TypeScript + Vite single-screen workspace in Graphite (`#202522`), Warm Off-White (`#F4F2EC`), and Muted Forest Green (`#245B4B`), lazy-loaded Cytoscape provenance graph, Dark & Light modes, zero external runtime URLs.
+8. **Offline Studio UI** (`frontend/`): React 19 + TypeScript + Vite single-screen workspace with highlighted pipeline spotlight (`Obsidian #0a0a0a`, Sky Blue `#58a6ff`, Violet `#8b5cf6` dark mode & Ice White `#f8fafc`, Royal Blue `#2563eb`, Royal Violet `#7c3aed` light mode), C++17 syntax-highlighted editor, lazy-loaded Cytoscape provenance graph, Dark & Light modes, zero external runtime URLs.
 
 ---
 
@@ -51,4 +51,4 @@ npm ci
 npm run build
 npm audit --omit=dev
 ```
-Verify chunk sizes stay `< 500 kB`, zero external CDN URLs are emitted in `frontend/dist/`, and `grep -RE '#58a6ff|#8b5cf6|EchoTrace' frontend/src` returns no matches.
+Verify chunk sizes stay `< 500 kB`, zero external CDN URLs are emitted in `frontend/dist/`, and `grep -RE 'EchoTrace|btn-violet' frontend/src` returns no matches.

@@ -8,26 +8,27 @@ interface EvidenceGraphProps {
   nodes: EvidenceNodeRecord[];
   relationships: RelationshipRecord[];
   classifications: Array<{ node_id: string; classification: string; authority_tier?: number }>;
+  contradictions?: Array<{ source_node?: string; target_node?: string; node_a?: string; node_b?: string; kind?: string; relationship_type?: string }>;
   onValidateNode: (id: string) => void;
   onRefresh: () => void;
 }
 
 const DARK_CLASS_COLORS: Record<string, { bg: string; border: string; fg: string }> = {
-  SUPPORTED: { bg: '#1D3D32', border: '#489770', fg: '#F4F2EC' },
-  CONTRADICTED: { bg: '#3E201F', border: '#C95753', fg: '#F4F2EC' },
-  STALE: { bg: '#3B2F1A', border: '#CA8E32', fg: '#F4F2EC' },
-  INFERRED: { bg: '#262E2A', border: '#758E83', fg: '#F4F2EC' },
-  UNVERIFIED: { bg: '#232825', border: '#6A736D', fg: '#C9CEC9' },
-  INCONCLUSIVE: { bg: '#352B20', border: '#C97D48', fg: '#F4F2EC' },
+  SUPPORTED: { bg: '#0f2d1d', border: '#3fb950', fg: '#ededed' },
+  CONTRADICTED: { bg: '#381518', border: '#f85149', fg: '#ededed' },
+  STALE: { bg: '#2f230e', border: '#d29922', fg: '#ededed' },
+  INFERRED: { bg: '#21163b', border: '#8b5cf6', fg: '#ededed' },
+  UNVERIFIED: { bg: '#112238', border: '#58a6ff', fg: '#ededed' },
+  INCONCLUSIVE: { bg: '#331d15', border: '#f78166', fg: '#ededed' },
 };
 
 const LIGHT_CLASS_COLORS: Record<string, { bg: string; border: string; fg: string }> = {
-  SUPPORTED: { bg: '#DCEAE4', border: '#245B4B', fg: '#202522' },
-  CONTRADICTED: { bg: '#F4DEDC', border: '#B63D39', fg: '#202522' },
-  STALE: { bg: '#F3E8D3', border: '#A66A14', fg: '#202522' },
-  INFERRED: { bg: '#E3E8E5', border: '#536960', fg: '#202522' },
-  UNVERIFIED: { bg: '#ECE9DF', border: '#8A8579', fg: '#202522' },
-  INCONCLUSIVE: { bg: '#EFE2D6', border: '#B05924', fg: '#202522' },
+  SUPPORTED: { bg: '#dcfce7', border: '#16a34a', fg: '#0f172a' },
+  CONTRADICTED: { bg: '#fee2e2', border: '#dc2626', fg: '#0f172a' },
+  STALE: { bg: '#fef3c7', border: '#d97706', fg: '#0f172a' },
+  INFERRED: { bg: '#ede9fe', border: '#7c3aed', fg: '#0f172a' },
+  UNVERIFIED: { bg: '#dbeafe', border: '#2563eb', fg: '#0f172a' },
+  INCONCLUSIVE: { bg: '#ffedd5', border: '#ea580c', fg: '#0f172a' },
 };
 
 export function EvidenceGraph({
@@ -35,6 +36,7 @@ export function EvidenceGraph({
   nodes,
   relationships,
   classifications,
+  contradictions = [],
   onValidateNode,
   onRefresh,
 }: EvidenceGraphProps) {
@@ -60,12 +62,12 @@ export function EvidenceGraph({
     if (!el) return;
 
     const palette = theme === 'light' ? LIGHT_CLASS_COLORS : DARK_CLASS_COLORS;
-    const edgeDefaultColor = theme === 'light' ? '#536960' : '#758E83';
-    const edgeSupportColor = theme === 'light' ? '#245B4B' : '#489770';
-    const edgeConflictColor = theme === 'light' ? '#B63D39' : '#C95753';
-    const edgeTextBg = theme === 'light' ? '#F8F6F0' : '#141816';
-    const edgeTextFg = theme === 'light' ? '#48504B' : '#C9CEC9';
-    const selectedBorder = theme === 'light' ? '#245B4B' : '#F4F2EC';
+    const edgeDefaultColor = theme === 'light' ? '#64748b' : '#8b5cf6';
+    const edgeSupportColor = theme === 'light' ? '#16a34a' : '#3fb950';
+    const edgeConflictColor = theme === 'light' ? '#dc2626' : '#f85149';
+    const edgeTextBg = theme === 'light' ? '#f8fafc' : '#0d1117';
+    const edgeTextFg = theme === 'light' ? '#334155' : '#e2e8f0';
+    const selectedBorder = theme === 'light' ? '#2563eb' : '#58a6ff';
 
     const visibleNodes = nodes.slice(0, 32);
     const visibleIds = new Set(visibleNodes.map((n) => n.id || n.node_id || ''));
@@ -86,8 +88,10 @@ export function EvidenceGraph({
       };
     });
 
+    const edgeKeys = new Set<string>();
     for (const rel of relationships) {
       if (visibleIds.has(rel.source_node) && visibleIds.has(rel.target_node)) {
+        edgeKeys.add(`${rel.source_node}->${rel.target_node}`);
         elements.push({
           data: {
             id: rel.id || rel.relationship_id || `${rel.source_node}-${rel.target_node}`,
@@ -100,6 +104,24 @@ export function EvidenceGraph({
                 : rel.relationship_type === 'SUPPORTS' || rel.relationship_type === 'REFINES'
                   ? edgeSupportColor
                   : edgeDefaultColor,
+            lineStyle: 'solid',
+          },
+        });
+      }
+    }
+    for (const [idx, c] of (contradictions || []).entries()) {
+      const a = c.source_node || c.node_a || '';
+      const b = c.target_node || c.node_b || '';
+      if (a && b && visibleIds.has(a) && visibleIds.has(b) && !edgeKeys.has(`${a}->${b}`) && !edgeKeys.has(`${b}->${a}`)) {
+        edgeKeys.add(`${a}->${b}`);
+        elements.push({
+          data: {
+            id: `conflict-${idx}-${a}-${b}`,
+            source: a,
+            target: b,
+            label: 'CONTRADICTS',
+            color: edgeConflictColor,
+            lineStyle: 'dashed',
           },
         });
       }
@@ -141,7 +163,7 @@ export function EvidenceGraph({
         {
           selector: 'edge',
           style: {
-            width: 1.7,
+            width: 1.8,
             'line-color': 'data(color)',
             'target-arrow-color': 'data(color)',
             'target-arrow-shape': 'triangle',
@@ -152,6 +174,12 @@ export function EvidenceGraph({
             'text-background-color': edgeTextBg,
             'text-background-opacity': 0.9,
             'text-background-padding': '2px',
+          },
+        },
+        {
+          selector: 'edge[lineStyle = "dashed"]',
+          style: {
+            'line-style': 'dashed',
           },
         },
       ],
@@ -175,7 +203,7 @@ export function EvidenceGraph({
       cy.destroy();
       cyRef.current = null;
     };
-  }, [theme, nodes, relationships, classMap]);
+  }, [theme, nodes, relationships, contradictions, classMap]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -184,7 +212,7 @@ export function EvidenceGraph({
           <span className="pill ok"><span className="pill-dot" />Supported</span>
           <span className="pill bad"><span className="pill-dot" />Contradicted</span>
           <span className="pill warn"><span className="pill-dot" />Stale</span>
-          <span className="pill muted"><span className="pill-dot" />Inferred</span>
+          <span className="pill violet"><span className="pill-dot" />Inferred</span>
         </div>
         <div style={{ display: 'flex', gap: 4 }}>
           <button
@@ -201,13 +229,29 @@ export function EvidenceGraph({
         </div>
       </div>
 
-      <div ref={containerRef} className="graph-box" aria-label="OracleTrust Provenance Graph" />
-
-      {nodes.length === 0 && (
-        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-          No evidence nodes recorded yet. Add requirements, docs, bug reports, or test assertions to build the graph.
-        </div>
-      )}
+      <div style={{ position: 'relative' }}>
+        <div ref={containerRef} className="graph-box" aria-label="OracleTrust Provenance Graph" />
+        {nodes.length === 0 && (
+          <div
+            style={{
+              position: 'absolute',
+              inset: 16,
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              textAlign: 'center',
+              pointerEvents: 'none',
+              gap: 6,
+            }}
+          >
+            <span className="pill accent">OracleTrust Provenance Ready</span>
+            <span style={{ fontSize: 11, color: 'var(--text-secondary)', maxWidth: 260 }}>
+              Record requirements, specs, bug reports, or test assertions to inspect authority edges and contradictions.
+            </span>
+          </div>
+        )}
+      </div>
 
       {selectedNode && (
         <div className="card">
