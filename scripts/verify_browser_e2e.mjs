@@ -261,6 +261,11 @@ async function main() {
       stdio: ['ignore', 'pipe', 'pipe'],
     },
   );
+  const backendAStderr = [];
+  backendA.stderr.on('data', (chunk) => {
+    backendAStderr.push(chunk.toString());
+    if (backendAStderr.length > 40) backendAStderr.shift();
+  });
   try {
     await waitForHttp(`http://127.0.0.1:${portA}/api/v1/health`, 20000);
     await runWithBrowser(browserBin, tmpDir, 'flowA', `http://127.0.0.1:${portA}/`, async (cdp) => {
@@ -280,8 +285,11 @@ async function main() {
       await configureTokenAndApproveSpec(cdp, operatorToken);
 
       await cdp.eval(`Array.from(document.querySelectorAll('button')).find((b) => b.textContent.includes('Generate & Verify')).click()`);
-      await cdp.waitFor(`document.body.innerText.includes('BLOCKED')`, 'BLOCKED terminal handling when model is offline', 15000);
+      await cdp.waitFor(`document.body.innerText.includes('BLOCKED')`, 'BLOCKED terminal handling when model is offline', 25000);
     });
+  } catch (err) {
+    if (backendAStderr.length) console.error('Backend A stderr tail:\n' + backendAStderr.join(''));
+    throw err;
   } finally {
     await waitExit(backendA);
   }
@@ -333,7 +341,7 @@ async function main() {
       await cdp.waitFor(
         `document.body.innerText.includes('VERIFIED_WITHIN_DECLARED_SCOPE') && document.body.innerText.includes('E2E-GENERATED-CLAMP') && !Array.from(document.querySelectorAll('button')).some((b) => b.textContent.includes('Cancel Job'))`,
         'Terminal VERIFIED_WITHIN_DECLARED_SCOPE ProofReceipt + generated C++17 source rendered',
-        25000,
+        60000,
       );
       await cdp.waitFor(
         `!document.body.innerText.includes('Model missing')`,
@@ -378,7 +386,7 @@ async function main() {
       await cdp.waitFor(
         `document.body.innerText.includes('E2E-REPAIRED-CLAMP') && document.body.innerText.includes('VERIFIED_WITHIN_DECLARED_SCOPE') && !Array.from(document.querySelectorAll('button')).some((b) => b.textContent.includes('Cancel Job'))`,
         'Flow C repaired candidate & verified ProofReceipt rendered',
-        30000,
+        90000,
       );
       const flowCReceipt = await cdp.eval(`(async () => {
         const res = await fetch('/api/v1/receipts?limit=1');

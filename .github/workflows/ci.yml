@@ -259,8 +259,9 @@ jobs:
 
       - name: Ensure Chromium / Chrome, Bubblewrap, Clang & g++ are available and run E2E suite
         run: |
+          set -o pipefail
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::ForceIPv4=true update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap clang g++ util-linux
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap clang libclang-rt-dev g++ util-linux
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           CHROME_BIN="$(command -v google-chrome || command -v chromium || command -v chromium-browser || true)"
           if [ -z "$CHROME_BIN" ]; then
@@ -268,4 +269,7 @@ jobs:
             CHROME_BIN="$(command -v chromium-browser || command -v chromium || command -v google-chrome)"
           fi
           echo "Using browser: $CHROME_BIN"
-          CHROME_BIN="$CHROME_BIN" PYTHON_DOTENV_DISABLED=1 VERISPEC_PYTHON_BIN="$(command -v python)" npm --prefix frontend run e2e
+          if ! CHROME_BIN="$CHROME_BIN" PYTHON_DOTENV_DISABLED=1 VERISPEC_PYTHON_BIN="$(command -v python)" npm --prefix frontend run e2e 2>&1 | tee /tmp/e2e_run.log; then
+            tail -n 25 /tmp/e2e_run.log | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          fi
