@@ -383,6 +383,7 @@ export default function App() {
           mutationResult={wf.mutationResult}
           proofcraftResult={wf.proofcraftResult}
           boundContractLabel={wf.boundContractLabel}
+          parameterTypes={wf.spec?.parameter_types}
           veribenchReport={wf.veribenchReport}
           oracletrustEval={wf.oracletrustEval}
           busyAction={wf.busyAction}
@@ -401,14 +402,28 @@ export default function App() {
               wf.setBannerError('Enter a non-empty reviewed property expression and justification (>= 5 chars) before running RapidCheck.');
               return;
             }
-            if (expr.replace(/\s+/g, '') === 'result>=0||result<0') {
-              wf.setBannerError('Refusing tautological property `result >= 0 || result < 0`. Supply a meaningful specification property.');
+            if (/&&|\|\|/.test(expr)) {
+              wf.setBannerError('RapidCheck expressions use Python Boolean keywords (and, or, not) and arg0..argN, result — not && or ||.');
+              return;
+            }
+            if (!/\bresult\b/.test(expr)) {
+              wf.setBannerError('RapidCheck property expression must reference `result` so it validates observed program output.');
               return;
             }
             wf.setBannerError(null);
             wf.setBusyAction('rc');
             try {
-              wf.setRapidcheckResult(await api.runRapidCheck(wf.spec.specification_id, wf.code, expr, just));
+              wf.setRapidcheckResult(
+                await api.runRapidCheck(
+                  wf.spec.specification_id,
+                  wf.code,
+                  expr,
+                  just,
+                  100,
+                  42,
+                  wf.spec.content_hash,
+                ),
+              );
               wf.setDrawerTab('tests');
               wf.setDrawerExpanded(true);
             } catch (err: any) {

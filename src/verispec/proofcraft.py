@@ -44,10 +44,25 @@ def check_integer_property(
     }
     if not requirement.strip() or not property_expression.strip() or not variable_names:
         return {**base, "status": "INVALID_SPECIFICATION", "reason": "Requirement, property, and variables are required."}
-    if not 1 <= timeout_ms <= 30_000 or len(variable_names) > 32 or len(assumptions) > 64:
+    if not 1 <= timeout_ms <= 30_000 or len(variable_names) > 32 or len(assumptions) > 64 or len(array_bounds) > 16:
         return {**base, "status": "INVALID_SPECIFICATION", "reason": "Solver bounds exceed configured limits."}
     if any(not re.fullmatch(r"[A-Za-z_]\w*", name) for name in variable_names) or len(set(variable_names)) != len(variable_names):
         return {**base, "status": "INVALID_SPECIFICATION", "reason": "Variable names must be unique simple identifiers."}
+    if any(not isinstance(item, str) or len(item) > 1024 for item in assumptions) or len(property_expression) > 1024:
+        return {**base, "status": "INVALID_SPECIFICATION", "reason": "Property or assumption expression exceeds 1024-char limit."}
+    total_expr_chars = len(property_expression) + sum(len(item) for item in assumptions)
+    for arr_name, spec in array_bounds.items():
+        if not isinstance(arr_name, str) or not re.fullmatch(r"[A-Za-z_]\w*", arr_name) or len(arr_name) > 64:
+            return {**base, "status": "INVALID_SPECIFICATION", "reason": f"Invalid array identifier: {arr_name!r}."}
+        if not isinstance(spec, dict) or set(spec.keys()) - {"index", "length"}:
+            return {**base, "status": "INVALID_SPECIFICATION", "reason": f"Malformed array bound specification for {arr_name!r}."}
+        idx_expr = str(spec.get("index", "")).strip()
+        len_expr = str(spec.get("length", "")).strip()
+        if not 1 <= len(idx_expr) <= 256 or not 1 <= len(len_expr) <= 256:
+            return {**base, "status": "INVALID_SPECIFICATION", "reason": f"Array bound expressions for {arr_name!r} must be 1..256 chars."}
+        total_expr_chars += len(arr_name) + len(idx_expr) + len(len_expr)
+    if total_expr_chars > 8192:
+        return {**base, "status": "INVALID_SPECIFICATION", "reason": "Combined formula and array bounds text exceeds 8192-char limit."}
     if (assumptions or array_bounds) and not assumptions_validated:
         return {**base, "status": "INCONCLUSIVE",
                 "reason": "No proof was attempted because assumptions lack reviewed contract evidence."}

@@ -131,13 +131,12 @@ def _evaluate_task_local_linux(
 
     sanitizers: dict[str, Any] = {}
     if include_sanitizers:
-        from .testoracle import _combine_candidate_and_harness, build_unit_harness
+        from .testoracle import build_unit_harness
         all_cases = (visible_cases + hidden_cases)[:6]
         if all_cases:
-            harness, nonce = build_unit_harness(spec, all_cases)
-            combined = _combine_candidate_and_harness(source, harness, nonce)
-            sanitizers["asan"] = verify_cpp_sanitized(combined, "address", timeout_seconds=timeout_seconds, run_seconds=8)
-            sanitizers["ubsan"] = verify_cpp_sanitized(combined, "undefined", timeout_seconds=timeout_seconds, run_seconds=8)
+            harness, _ = build_unit_harness(spec, all_cases, candidate_source=source)
+            sanitizers["asan"] = verify_cpp_sanitized(source, "address", harness_source=harness, timeout_seconds=timeout_seconds, run_seconds=8)
+            sanitizers["ubsan"] = verify_cpp_sanitized(source, "undefined", harness_source=harness, timeout_seconds=timeout_seconds, run_seconds=8)
 
     mutation_res: dict[str, Any] | None = None
     if include_mutation and hid_run.get("status") == "PASS":
@@ -296,20 +295,19 @@ def _dispatch_eval_op(payload: dict[str, Any]) -> dict[str, Any]:
     if op == "static":
         return run_cpp_static_analysis(payload["source"], timeout_seconds=payload.get("timeout_seconds", 20))
     if op == "sanitizers":
-        from .testoracle import _combine_candidate_and_harness, build_unit_harness
+        from .testoracle import build_unit_harness
         spec = payload["spec"]
         cases = list(payload.get("cases") or [])[:6]
         timeout_s = payload.get("timeout_seconds", 25)
         if not cases:
             return {"status": "NOT_RUN", "sanitizers": {}, "elapsed_seconds": 0.0}
-        harness, nonce = build_unit_harness(spec, cases)
-        combined = _combine_candidate_and_harness(payload["source"], harness, nonce)
+        harness, _ = build_unit_harness(spec, cases, candidate_source=payload["source"])
         t0 = time.perf_counter()
         sans: dict[str, Any] = {}
         if payload.get("run_asan", True):
-            sans["asan"] = verify_cpp_sanitized(combined, "address", timeout_seconds=timeout_s, run_seconds=8)
+            sans["asan"] = verify_cpp_sanitized(payload["source"], "address", harness_source=harness, timeout_seconds=timeout_s, run_seconds=8)
         if payload.get("run_ubsan", True):
-            sans["ubsan"] = verify_cpp_sanitized(combined, "undefined", timeout_seconds=timeout_s, run_seconds=8)
+            sans["ubsan"] = verify_cpp_sanitized(payload["source"], "undefined", harness_source=harness, timeout_seconds=timeout_s, run_seconds=8)
         statuses = {v.get("status") for v in sans.values()}
         overall = "SANITIZER_FINDING" if statuses & {"SANITIZER_FINDING", "COMPILE_FAILED", "RUN_FAILED"} else (
             "BLOCKED" if "BLOCKED" in statuses else "PASS"

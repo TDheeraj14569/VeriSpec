@@ -17,7 +17,7 @@ from typing import Any
 from urllib.parse import urlparse
 from uuid import uuid4
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
@@ -33,6 +33,7 @@ from .inference import GenerationCancelled, LlamaCppAdapter, ModelUnavailable
 from .job_pipeline import (
     compute_available_tools,
     detect_contract_drift,
+    enforce_configured_operator_token,
     enforce_local_review_boundary,
     execute_verification_pipeline,
     load_scoped_counterfactual_context,
@@ -151,6 +152,7 @@ class RepoQueryRequest(BaseModel):
 
 class RapidCheckSuiteRequest(BaseModel):
     specification_id: str
+    expected_specification_hash: str | None = Field(default=None, min_length=64, max_length=64)
     source: str = Field(min_length=1, max_length=100_000)
     property_expression: str = Field(min_length=1, max_length=1024)
     justification: str = Field(min_length=5, max_length=2000)
@@ -176,10 +178,36 @@ def now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _host_from_trusted_entry(entry: str) -> str:
+    raw = entry.strip()
+    if raw.startswith("["):
+        end = raw.find("]")
+        return (raw[1:end] if end != -1 else raw.strip("[]")).lower()
+    if raw.count(":") == 1:
+        return raw.split(":", 1)[0].lower()
+    return raw.lower()
+
+
 def create_app(db_path: str | Path | None = None) -> FastAPI:
     runtime_config = load_config()
     database = Database(db_path or runtime_config.app.db_path)
-    model = LlamaCppAdapter()
+    model_cfg = runtime_config.model
+    model = LlamaCppAdapter(
+        context_size=model_cfg.context_size,
+        threads=model_cfg.threads,
+        port=model_cfg.port,
+        gpu_layers=model_cfg.gpu_layers,
+        parallel_slots=model_cfg.parallel_slots,
+        batch_size=model_cfg.batch_size,
+        draft_model_path=model_cfg.speculative_decoding.draft_model_path,
+        speculative_enabled=model_cfg.speculative_decoding.enabled,
+        draft_max=model_cfg.speculative_decoding.draft_max,
+        draft_min=model_cfg.speculative_decoding.draft_min,
+        draft_p_min=model_cfg.speculative_decoding.draft_p_min,
+        default_temperature=model_cfg.temperature,
+        max_tokens=model_cfg.max_tokens,
+        start_timeout_seconds=model_cfg.start_timeout_seconds,
+    )
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         database.initialize()
@@ -224,7 +252,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         trusted_hosts.append("testserver")
     extra_hosts = [h.strip() for h in os.getenv("VERISPEC_ALLOWED_HOSTS", "").split(",") if h.strip()]
     trusted_hosts.extend(extra_hosts)
-    allowed_origin_hosts = {h.split(":")[0].strip("[]") for h in trusted_hosts}
+    allowed_origin_hosts = {_host_from_trusted_entry(h) for h in trusted_hosts}
 
     @app.middleware("http")
     async def reject_foreign_origin(request: Request, call_next):
@@ -232,7 +260,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             origin = request.headers.get("origin")
             if origin:
-                host = (urlparse(origin).hostname or "")
+                host = (urlparse(origin).hostname or "").lower()
                 if host not in allowed_origin_hosts:
                     return JSONResponse({"detail": "Cross-origin requests are not allowed."}, status_code=403)
         return await call_next(request)
@@ -303,7 +331,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def model_status() -> dict:
         return model.status()
 
-    @app.post("/api/v1/model/load")
+    @app.post("/api/v1/model/load", dependencies=[Depends(enforce_configured_operator_token)])
     def model_load() -> dict:
         try:
             result = model.load()
@@ -312,7 +340,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         except ModelUnavailable as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    @app.post("/api/v1/model/unload")
+    @app.post("/api/v1/model/unload", dependencies=[Depends(enforce_configured_operator_token)])
     def model_unload() -> dict:
         model.unload()
         database.audit("model_unloaded", {})
@@ -535,7 +563,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 "independent_contract_node_id": contract_id if trusted_contract else None,
                 "analysis_scope": "classifies caller-supplied compile and test outcomes; use /api/v1/oracletrust/fault-experiment for real sandbox execution"}
 
-    @app.post("/api/v1/repositories/index")
+    @app.post("/api/v1/repositories/index", dependencies=[Depends(enforce_configured_operator_token)])
     def repository_index(payload: RepoIndexRequest) -> dict:
         workspace = Path.cwd().resolve()
         raw_target = workspace / payload.path
@@ -544,7 +572,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=403, detail="Repository path must remain under the VeriSpec workspace without symlinks.")
         if not target.is_dir():
             raise HTTPException(status_code=404, detail="Repository directory not found.")
-        result = index_repository(target)
+        result = index_repository(target, max_files=runtime_config.verification.repograph_max_files)
         result["repository_id"] = str(uuid4())
         with database.connect() as connection:
             connection.execute("INSERT INTO repositories VALUES (?, ?, ?, ?, ?, ?)",
@@ -696,8 +724,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         })
         return analysis
 
-    def run_job(job_id: str, payload: JobCreate) -> None:
-        cancel_event = app.state.cancel_events.setdefault(job_id, threading.Event())
+    def run_job(job_id: str, payload: JobCreate, cancel_event: threading.Event | None = None) -> None:
+        if cancel_event is None:
+            cancel_event = app.state.cancel_events.setdefault(job_id, threading.Event())
         procs_set: set[Any] = set()
         procs_lock = threading.Lock()
         app.state.active_job_procs[job_id] = (procs_set, procs_lock)
@@ -725,8 +754,15 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             return False
 
         try:
-            set_job(job_id, JobState.VALIDATING,
-                    progress={"phase": "validation", "message": "Checking the request, selected evidence, and local model.", "percent": 5})
+            if cancel_event.is_set():
+                cancelled()
+                return
+            if not set_job(
+                job_id,
+                JobState.VALIDATING,
+                progress={"phase": "validation", "message": "Checking the request, selected evidence, and local model.", "percent": 5},
+            ):
+                return
             if cancelled():
                 return
             evidence_analysis = analyze_job_evidence(job_id, payload.evidence_ids)
@@ -826,7 +862,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
             def generate_json(value: str) -> dict[str, Any]:
                 remaining = max(1, min(600, int(job_deadline - time.monotonic())))
-                return model.generate(value, timeout_seconds=remaining, max_tokens=4096,
+                return model.generate(value, timeout_seconds=remaining, max_tokens=min(model.max_tokens, 4096),
                                       temperature=payload.temperature,
                                       json_mode=True, request_id=job_id, on_chunk=on_chunk, stream=True)
 
@@ -1195,25 +1231,52 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             app.state.active_job_procs.pop(job_id, None)
             app.state.cancel_events.pop(job_id, None)
 
-    @app.post("/api/v1/jobs", status_code=202)
+    @app.post("/api/v1/jobs", status_code=202, dependencies=[Depends(enforce_configured_operator_token)])
     def create_job(payload: JobCreate, background: BackgroundTasks) -> dict:
         if payload.specification_id:
             load_specification(payload.specification_id, require_review=True)
-        if payload.evidence_ids:
-            placeholders = ",".join("?" for _ in payload.evidence_ids)
+        effective_budget = (
+            payload.time_budget_seconds
+            if "time_budget_seconds" in payload.model_fields_set
+            else runtime_config.verification.default_time_budget_seconds
+        )
+        effective_temp = (
+            payload.temperature
+            if "temperature" in payload.model_fields_set
+            else model.default_temperature
+        )
+        effective_payload = payload.model_copy(
+            update={"time_budget_seconds": effective_budget, "temperature": effective_temp}
+        )
+        if effective_payload.evidence_ids:
+            placeholders = ",".join("?" for _ in effective_payload.evidence_ids)
             with database.connect() as connection:
                 found = connection.execute(f"SELECT id FROM evidence_nodes WHERE id IN ({placeholders})",
-                                           payload.evidence_ids).fetchall()
-            if len(found) != len(payload.evidence_ids):
+                                           effective_payload.evidence_ids).fetchall()
+            if len(found) != len(effective_payload.evidence_ids):
                 raise HTTPException(status_code=422, detail="One or more selected OracleTrust evidence identifiers were not found.")
         job_id = str(uuid4())
+        cancel_event = threading.Event()
         with database.connect() as connection:
             connection.execute("INSERT INTO jobs(id,state,request_json,created_at,updated_at,progress_json) VALUES(?,?,?,?,?,?)",
-                               (job_id, JobState.CREATED.value, payload.model_dump_json(), now(), now(),
+                               (job_id, JobState.CREATED.value, effective_payload.model_dump_json(), now(), now(),
                                 json.dumps({"phase": "queued", "message": "Job queued.", "percent": 0})))
-        app.state.cancel_events[job_id] = threading.Event()
-        database.audit("job_created", {"job_id": job_id})
-        background.add_task(run_job, job_id, payload)
+        app.state.cancel_events[job_id] = cancel_event
+        try:
+            database.audit("job_created", {"job_id": job_id})
+            background.add_task(run_job, job_id, effective_payload, cancel_event)
+        except Exception:
+            app.state.cancel_events.pop(job_id, None)
+            try:
+                set_job(
+                    job_id,
+                    JobState.FAILED,
+                    error="Job scheduling or audit logging failed before background execution.",
+                    progress={"phase": "failed", "message": "Job failed during queue setup.", "percent": 100},
+                )
+            except Exception:
+                pass
+            raise
         return {"job_id": job_id, "state": JobState.CREATED.value}
 
     @app.get("/api/v1/jobs")
@@ -1250,7 +1313,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 "error": row["error"], "progress": json.loads(row["progress_json"]) if row["progress_json"] else None,
                 "updated_at": row["updated_at"]}
 
-    @app.post("/api/v1/jobs/{job_id}/replay", status_code=201)
+    @app.post("/api/v1/jobs/{job_id}/replay", status_code=201, dependencies=[Depends(enforce_configured_operator_token)])
     def replay_job(job_id: str) -> dict:
         with database.connect() as connection:
             row = connection.execute("SELECT state,request_json,result_json FROM jobs WHERE id=?", (job_id,)).fetchone()
@@ -1371,7 +1434,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         item = get_job(job_id)
         return {key: item[key] for key in ("job_id", "state", "progress", "updated_at")}
 
-    @app.post("/api/v1/jobs/{job_id}/cancel")
+    @app.post("/api/v1/jobs/{job_id}/cancel", dependencies=[Depends(enforce_configured_operator_token)])
     def cancel_job(job_id: str) -> dict:
         with database.connect() as connection:
             row = connection.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()
@@ -1407,7 +1470,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 "model_request_interrupted": model_result.get("cancelled", False),
                 "subprocesses_terminated": subprocesses_stopped}
 
-    @app.post("/api/v1/verification/cpp")
+    @app.post("/api/v1/verification/cpp", dependencies=[Depends(enforce_configured_operator_token)])
     def verify_source(payload: VerifyCppRequest) -> dict:
         try:
             with app.state.resources.track("compile_and_run") as measurements:
@@ -1424,7 +1487,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     ("compile_and_run", elapsed, measurements.get("peak_process_tree_rss_bytes"), result.get("status", "UNKNOWN"), now()))
         return {"result": result, "scope": "compiler diagnostics and process outcome only; this does not establish specification correctness"}
 
-    @app.post("/api/v1/verification/static")
+    @app.post("/api/v1/verification/static", dependencies=[Depends(enforce_configured_operator_token)])
     def run_static_diagnostics(payload: VerifyCppRequest) -> dict:
         try:
             with app.state.resources.track("static_analysis") as measurements:
@@ -1444,8 +1507,18 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         spec = load_specification(payload.specification_id, require_review=True)
         cases = [case.model_dump() for case in payload.cases]
         try:
+            eff_mut_limit = (
+                getattr(payload, "limit", runtime_config.verification.mutation_default_limit)
+                if "limit" in payload.model_fields_set
+                else runtime_config.verification.mutation_default_limit
+            )
+            eff_min_budget = (
+                payload.minimization_budget
+                if "minimization_budget" in payload.model_fields_set
+                else runtime_config.verification.minimization_default_budget
+            )
             with app.state.resources.track(f"testoracle_{mode}") as measurements:
-                result = (run_mutation_suite(spec, payload.source, cases, limit=getattr(payload, "limit", 25),
+                result = (run_mutation_suite(spec, payload.source, cases, limit=eff_mut_limit,
                                              timeout_seconds=payload.timeout_seconds,
                                              time_budget_seconds=getattr(payload, "time_budget_seconds", 120))
                           if mode == "mutation" else
@@ -1469,7 +1542,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     return None
 
                 reduction = minimize_test_case(original_case, failure_probe,
-                                               attempt_budget=payload.minimization_budget)
+                                               attempt_budget=eff_min_budget)
                 result["counterexample_reduction"] = reduction
                 if reduction["status"] == "REDUCED":
                     result["counterexample_id"] = str(uuid4())
@@ -1484,11 +1557,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                      json.dumps(reduction), now()))
         return result
 
-    @app.post("/api/v1/testoracle/unit", status_code=201)
+    @app.post("/api/v1/testoracle/unit", status_code=201, dependencies=[Depends(enforce_configured_operator_token)])
     def run_unit_tests(payload: UnitSuiteRequest) -> dict:
         return _unit_run(payload)
 
-    @app.post("/api/v1/testoracle/property", status_code=201)
+    @app.post("/api/v1/testoracle/property", status_code=201, dependencies=[Depends(enforce_configured_operator_token)])
     def run_property_tests(payload: PropertySuiteRequest) -> dict:
         spec = load_specification(payload.specification_id, require_review=True)
         try:
@@ -1502,7 +1575,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         result["resource_measurements"] = measurements
         return persist_test_run(payload.specification_id, "property", result)
 
-    @app.post("/api/v1/testoracle/differential", status_code=201)
+    @app.post("/api/v1/testoracle/differential", status_code=201, dependencies=[Depends(enforce_configured_operator_token)])
     def run_differential_tests(payload: DifferentialSuiteRequest) -> dict:
         spec = load_specification(payload.specification_id, require_review=True)
         try:
@@ -1520,7 +1593,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         result["resource_measurements"] = measurements
         return persist_test_run(payload.specification_id, "differential", result)
 
-    @app.post("/api/v1/testoracle/metamorphic", status_code=201)
+    @app.post("/api/v1/testoracle/metamorphic", status_code=201, dependencies=[Depends(enforce_configured_operator_token)])
     def run_metamorphic_tests(payload: MetamorphicSuiteRequest) -> dict:
         spec = load_specification(payload.specification_id, require_review=True)
         try:
@@ -1550,11 +1623,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         result["resource_measurements"] = measurements
         return persist_test_run(payload.specification_id, "metamorphic", result)
 
-    @app.post("/api/v1/testoracle/mutation", status_code=201)
+    @app.post("/api/v1/testoracle/mutation", status_code=201, dependencies=[Depends(enforce_configured_operator_token)])
     def run_mutation_tests(payload: MutationSuiteRequest) -> dict:
         return _unit_run(payload, mode="mutation")
 
-    @app.post("/api/v1/testoracle/fuzz", status_code=201)
+    @app.post("/api/v1/testoracle/fuzz", status_code=201, dependencies=[Depends(enforce_configured_operator_token)])
     def run_fuzzing(payload: FuzzSuiteRequest) -> dict:
         try:
             seeds = [bytes.fromhex(item) for item in payload.seed_inputs_hex]
@@ -1562,11 +1635,16 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=422, detail="Fuzz seeds must be valid hexadecimal byte strings.") from exc
         if any(len(seed) > payload.max_input_length for seed in seeds):
             raise HTTPException(status_code=422, detail="A seed exceeds max_input_length.")
+        eff_duration = (
+            payload.duration_seconds
+            if "duration_seconds" in payload.model_fields_set
+            else runtime_config.verification.fuzz_default_duration_seconds
+        )
         identifier = str(uuid4())
         artifact_dir = Path.cwd() / "artifacts" / "fuzz" / identifier
         try:
             with app.state.resources.track("testoracle_fuzz") as measurements:
-                result = run_libfuzzer(payload.source, duration_seconds=payload.duration_seconds,
+                result = run_libfuzzer(payload.source, duration_seconds=eff_duration,
                     max_input_length=payload.max_input_length, seed_inputs=seeds,
                     timeout_seconds=payload.timeout_seconds, artifact_dir=artifact_dir)
         except ResourceUnavailable as exc:
@@ -1574,7 +1652,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         result["resource_measurements"] = measurements
         return persist_test_run(None, "fuzz", result)
 
-    @app.post("/api/v1/verification/sanitizer", status_code=201)
+    @app.post("/api/v1/verification/sanitizer", status_code=201, dependencies=[Depends(enforce_configured_operator_token)])
     def run_sanitizer(payload: VerifyCppRequest, sanitizer: str = "address") -> dict:
         if sanitizer not in {"address", "undefined", "thread"}:
             raise HTTPException(status_code=422, detail="Supported sanitizers are address, undefined, and thread.")
@@ -1593,7 +1671,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     (f"sanitizer_{sanitizer}", elapsed, measurements.get("peak_process_tree_rss_bytes"), result.get("status", "UNKNOWN"), now()))
         return result
 
-    @app.post("/api/v1/proofcraft/check", status_code=201)
+    @app.post("/api/v1/proofcraft/check", status_code=201, dependencies=[Depends(enforce_configured_operator_token)])
     def run_proofcraft(payload: ProofCraftRequest) -> dict:
         specification_id = payload.specification_id
         spec_obj = load_specification(specification_id, require_review=True) if specification_id else None
@@ -1605,6 +1683,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 validate_proofcraft_contract_binding(connection, payload, spec_obj)
             )
 
+        eff_timeout_ms = (
+            payload.timeout_ms
+            if "timeout_ms" in payload.model_fields_set
+            else runtime_config.verification.proofcraft_timeout_ms
+        )
         result = check_integer_property(
             requirement=payload.requirement,
             property_expression=payload.property_expression,
@@ -1612,7 +1695,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             assumptions=payload.assumptions,
             assumptions_validated=assumptions_validated,
             array_bounds=payload.array_bounds,
-            timeout_ms=payload.timeout_ms,
+            timeout_ms=eff_timeout_ms,
         )
         if contract_binding_error:
             result["reason"] = f"{result.get('reason', '')} ({contract_binding_error})".strip()
@@ -1627,7 +1710,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         database.audit("proofcraft_check", {"proof_check_id": identifier, "status": result["status"]})
         return result
 
-    @app.post("/api/v1/repair/run", status_code=201)
+    @app.post("/api/v1/repair/run", status_code=201, dependencies=[Depends(enforce_configured_operator_token)])
     def run_repair(payload: RepairRequest) -> dict:
         spec = load_specification(payload.specification_id, require_review=True)
         if not spec.get("output_contract") or spec.get("ambiguity_items"):
@@ -1693,7 +1776,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             return minimize_test_case(cases[failing_idx], _probe, attempt_budget=40)
 
         try:
-            configured_attempts = int(os.getenv("VERISPEC_MAX_REPAIR_ATTEMPTS", "3"))
+            configured_attempts = int(
+                os.getenv("VERISPEC_MAX_REPAIR_ATTEMPTS", str(runtime_config.verification.max_repair_attempts))
+            )
             if not 1 <= configured_attempts <= 3:
                 raise HTTPException(status_code=500, detail="VERISPEC_MAX_REPAIR_ATTEMPTS must be between one and three.")
             effective_attempts = min(payload.max_attempts, configured_attempts)
@@ -1773,21 +1858,32 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         result["evidence_context"] = context_meta
         return result
 
-    @app.post("/api/v1/oracletrust/fault-experiment", status_code=201)
+    @app.post("/api/v1/oracletrust/fault-experiment", status_code=201, dependencies=[Depends(enforce_configured_operator_token)])
     def fault_contamination_experiment(payload: FaultExperimentRequest) -> dict:
         spec = load_specification(payload.specification_id, require_review=True)
         trusted_contract = False
+        contract_scope_matched = True
         if payload.independent_contract_node_id:
             with database.connect() as connection:
                 row = connection.execute("SELECT node_type,validation_state,origin,metadata_json FROM evidence_nodes WHERE id=?",
                                          (payload.independent_contract_node_id,)).fetchone()
             if not row:
                 raise HTTPException(status_code=422, detail="Independent contract evidence node was not found.")
-            meta = json.loads(row["metadata_json"])
+            meta = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
             review = meta.get("human_review")
-            trusted_contract = (row["node_type"] == "CONTRACT" and row["validation_state"] == "VALIDATED"
-                                and row["origin"] == "human_review" and isinstance(review, dict)
-                                and bool(review.get("reviewer")) and bool(review.get("review_note")))
+            meta_spec = str(meta.get("specification_id") or "").strip()
+            spec_fn = str(spec.get("function_name") or "").strip()
+            meta_fn = str(meta.get("function_name") or "").strip()
+            contract_scope_matched = (meta_spec == payload.specification_id) and (not spec_fn or meta_fn == spec_fn)
+            trusted_contract = (
+                row["node_type"] == "CONTRACT"
+                and row["validation_state"] == "VALIDATED"
+                and row["origin"] == "human_review"
+                and isinstance(review, dict)
+                and bool(review.get("reviewer"))
+                and bool(review.get("review_note"))
+                and contract_scope_matched
+            )
         try:
             with app.state.resources.track("oracletrust_fault_experiment") as measurements:
                 result = run_fault_contamination_experiment(
@@ -1796,11 +1892,12 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     corrected_source=payload.corrected_source,
                     cases=[c.model_dump() for c in payload.cases],
                     independent_contract_reviewed=trusted_contract,
-                    contract_evidence_id=payload.independent_contract_node_id,
+                    contract_evidence_id=payload.independent_contract_node_id if trusted_contract else None,
                     timeout_seconds=payload.timeout_seconds,
                 )
         except (ResourceUnavailable, TestOracleError) as exc:
             raise HTTPException(status_code=503 if isinstance(exc, ResourceUnavailable) else 422, detail=str(exc)) from exc
+        result["contract_scope_matched"] = contract_scope_matched
         result["resource_measurements"] = measurements
         database.audit("oracletrust_fault_experiment", {"classification": result["classification"], "status": result["status"]})
         return result
@@ -1814,12 +1911,17 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             connection.execute("INSERT INTO benchmark_runs VALUES (?, ?, ?)", (identifier, json.dumps(result), now()))
         return result
 
-    @app.post("/api/v1/ast-lock/validate")
+    @app.post("/api/v1/ast-lock/validate", dependencies=[Depends(enforce_configured_operator_token)])
     def ast_lock_validate(payload: AstValidateRequest) -> dict:
         spec = load_specification(payload.specification_id) if payload.specification_id else None
         repo_index = get_repository(payload.repository_id) if payload.repository_id else None
+        eff_timeout = (
+            payload.timeout_seconds
+            if "timeout_seconds" in payload.model_fields_set
+            else runtime_config.verification.ast_lock_timeout_seconds
+        )
         return validate_generated_against_index(
-            payload.source, specification=spec, repo_index=repo_index, timeout_seconds=payload.timeout_seconds
+            payload.source, specification=spec, repo_index=repo_index, timeout_seconds=eff_timeout
         )
 
     @app.post("/api/v1/repositories/{repository_id}/impact")
@@ -1837,9 +1939,14 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=403, detail="Indexed repository root lies outside the allowed workspace.")
         return retrieve_relevant_context(repo_index, payload.query)
 
-    @app.post("/api/v1/testoracle/rapidcheck", status_code=201)
+    @app.post("/api/v1/testoracle/rapidcheck", status_code=201, dependencies=[Depends(enforce_configured_operator_token)])
     def run_rapidcheck_tests(payload: RapidCheckSuiteRequest) -> dict:
         spec = load_specification(payload.specification_id, require_review=True)
+        if payload.expected_specification_hash and payload.expected_specification_hash != spec["content_hash"]:
+            raise HTTPException(
+                status_code=409,
+                detail="Specification content hash mismatch; refresh the reviewed specification before running RapidCheck.",
+            )
         try:
             with app.state.resources.track("testoracle_rapidcheck") as measurements:
                 result = run_rapidcheck_suite(
@@ -1849,6 +1956,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 )
         except (ResourceUnavailable, TestOracleError) as exc:
             raise HTTPException(status_code=503 if isinstance(exc, ResourceUnavailable) else 422, detail=str(exc)) from exc
+        result["specification_id"] = spec["specification_id"]
+        result["specification_hash"] = spec["content_hash"]
         result["resource_measurements"] = measurements
         return persist_test_run(payload.specification_id, "rapidcheck", result)
 
@@ -1887,7 +1996,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Development benchmark task not found.")
         return public_task(task)
 
-    @app.post("/api/v1/benchmarks/tasks/{task_id}/evaluate", status_code=201)
+    @app.post("/api/v1/benchmarks/tasks/{task_id}/evaluate", status_code=201, dependencies=[Depends(enforce_configured_operator_token)])
     def evaluate_benchmark_task(task_id: str, payload: BenchmarkTaskEvaluationRequest) -> dict:
         task = get_development_task(task_id)
         if not task:
@@ -1913,7 +2022,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         })
         return result
 
-    @app.post("/api/v1/benchmarks/tasks/{task_id}/validate-corpus", status_code=201)
+    @app.post("/api/v1/benchmarks/tasks/{task_id}/validate-corpus", status_code=201, dependencies=[Depends(enforce_configured_operator_token)])
     def validate_benchmark_task_corpus(task_id: str) -> dict:
         task = get_development_task(task_id)
         if not task:
@@ -1950,7 +2059,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         })
         return result
 
-    @app.post("/api/v1/benchmarks/run", status_code=201)
+    @app.post("/api/v1/benchmarks/run", status_code=201, dependencies=[Depends(enforce_configured_operator_token)])
     def run_benchmark() -> dict:
         result = run_oracletrust_microbench()
         identifier = str(uuid4())

@@ -7,7 +7,7 @@ VeriBench evaluates whether specification extraction, OracleTrust evidence prove
 All tasks are validated via `python -m verispec.benchmark_validation` inside Linux `clang++` (40/40 references passing; 40/40 seeded faults detected):
 - **Development Split (`VS-001`..`VS-020`, 20 tasks)**: Public prompts, visible examples, used for engineering development.
 - **Validation Split (`VS-V01`..`VS-V10`, 10 tasks)**: Bounds safety, overflow-safe midpoint, decimal parsing, sliding window, lower-bound search, balanced parentheses, deduplication, interval overlap, mode frequency, plus OracleTrust evidence graphs (`src/verispec/veribench_validation_split.py`).
-- **Held-Out Split (`VS-021`..`VS-030`, 10 tasks)**: Never exposed to public routes (`/api/v1/benchmarks/tasks/*` returns `404`), prompt builders, or model repair context (`benchmarks/hidden/`).
+- **Held-Out Split (`VS-021`..`VS-030`, 10 tasks)**: Stored under `benchmarks/hidden/` inside the repository archive for local offline evaluation reproducibility; strictly withheld from public API routes (`/api/v1/benchmarks/tasks/*` returns `404`), prompt builders, and model repair context (not an inaccessible private external benchmark).
 
 ## 2. Baseline Configurations & Component Ablations (`src/verispec/veribench_experiments.py`)
 

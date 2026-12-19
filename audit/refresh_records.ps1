@@ -22,7 +22,7 @@ foreach ($directory in @('src', 'native', 'tests', 'scripts', 'frontend', 'confi
     ForEach-Object { $includedFiles.Add($_) }
 }
 
-foreach ($relativePath in @('CMakeLists.txt', 'CMakePresets.json', 'pyproject.toml', 'requirements.lock', '.env.example')) {
+foreach ($relativePath in @('CMakeLists.txt', 'CMakePresets.json', 'pyproject.toml', 'requirements.lock', 'requirements-dev.txt', '.env.example')) {
   $path = Join-Path $root $relativePath
   if (Test-Path -LiteralPath $path -PathType Leaf) {
     $includedFiles.Add((Get-Item -LiteralPath $path))
@@ -42,7 +42,7 @@ foreach ($kv in $orderedMap.GetEnumerator()) {
   $hasher.AppendData([System.IO.File]::ReadAllBytes($kv.Value.FullName))
 }
 $sourceHash = [BitConverter]::ToString($hasher.GetHashAndReset()).Replace('-', '').ToLowerInvariant()
-$hashScope = 'SHA-256 over sorted POSIX relative paths and raw bytes across src, native, tests, scripts, frontend source/config, config, benchmarks, .github, CMakeLists.txt, CMakePresets.json, pyproject.toml, requirements.lock, and .env.example.'
+$hashScope = 'SHA-256 over sorted POSIX relative paths and raw bytes across src, native, tests, scripts, frontend source/config, config, benchmarks, .github, CMakeLists.txt, CMakePresets.json, pyproject.toml, requirements.lock, requirements-dev.txt, and .env.example.'
 
 Push-Location $root
 try {

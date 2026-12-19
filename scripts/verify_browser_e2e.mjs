@@ -309,10 +309,25 @@ async function main() {
     await runWithBrowser(browserBin, tmpDir, 'flowB', `http://127.0.0.1:${portB}/`, async (cdp) => {
       await configureTokenAndApproveSpec(cdp, operatorToken);
 
+      await cdp.eval(`Array.from(document.querySelectorAll('button.tab-btn')).find((b) => b.textContent.includes('Repairs')).click()`);
+      await cdp.waitFor(`Boolean(document.querySelector('textarea[aria-label="Unit test cases JSON"]'))`, 'Repairs tab Unit test cases textarea');
+      await cdp.eval(`(() => {
+        const area = document.querySelector('textarea[aria-label="Unit test cases JSON"]');
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+        setter.call(area, JSON.stringify([
+          { case_id: 'in_range', arguments: [5, 0, 10], expected: 5 },
+          { case_id: 'below_lo', arguments: [-3, 0, 10], expected: 0 },
+          { case_id: 'above_hi', arguments: [20, 0, 10], expected: 10 },
+        ], null, 2));
+        area.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await cdp.eval(`Array.from(document.querySelectorAll('button.tab-btn')).find((b) => b.textContent.includes('Editor')).click()`);
+      await cdp.waitFor(`Boolean(document.querySelector('textarea, pre, .cpp-editor'))`, 'Editor tab restored');
+
       await cdp.eval(`Array.from(document.querySelectorAll('button')).find((b) => b.textContent.includes('Generate & Verify')).click()`);
       await cdp.waitFor(
-        `document.body.innerText.includes('ProofReceipt ·') && document.body.innerText.includes('E2E-GENERATED-CLAMP') && !Array.from(document.querySelectorAll('button')).some((b) => b.textContent.includes('Cancel Job'))`,
-        'Terminal ProofReceipt + generated C++17 source rendered',
+        `document.body.innerText.includes('VERIFIED_WITHIN_DECLARED_SCOPE') && document.body.innerText.includes('E2E-GENERATED-CLAMP') && !Array.from(document.querySelectorAll('button')).some((b) => b.textContent.includes('Cancel Job'))`,
+        'Terminal VERIFIED_WITHIN_DECLARED_SCOPE ProofReceipt + generated C++17 source rendered',
         25000,
       );
       await cdp.waitFor(
@@ -320,6 +335,25 @@ async function main() {
         'loaded e2e_mock_server model status rendered',
         15000,
       );
+      const flowBReceipt = await cdp.eval(`(async () => {
+        const res = await fetch('/api/v1/receipts?limit=1');
+        const body = await res.json();
+        return body.receipts?.[0] || null;
+      })()`);
+      const hex64 = /^[0-9a-f]{64}$/;
+      if (!flowBReceipt || flowBReceipt.status !== 'VERIFIED_WITHIN_DECLARED_SCOPE') {
+        throw new Error('Flow B receipt expected VERIFIED_WITHIN_DECLARED_SCOPE, got: ' + JSON.stringify(flowBReceipt));
+      }
+      if (!hex64.test(flowBReceipt.specification_hash || '') || !hex64.test(flowBReceipt.final_code_hash || '')) {
+        throw new Error('Flow B receipt missing 64-hex hashes: ' + JSON.stringify(flowBReceipt));
+      }
+      if (flowBReceipt.check_records?.unit?.status !== 'PASS' || flowBReceipt.check_records?.boundary?.status !== 'PASS') {
+        throw new Error('Flow B expected unit + boundary PASS checks: ' + JSON.stringify(flowBReceipt.check_records));
+      }
+      if (flowBReceipt.check_records?.unit?.source_sha256 !== flowBReceipt.final_code_hash) {
+        throw new Error('Flow B unit check source_sha256 mismatch with final_code_hash');
+      }
+
       // Verify ProofReceipt tab displays structured receipt metadata cleanly
       await cdp.eval(`Array.from(document.querySelectorAll('button')).find((b) => b.textContent.includes('ProofReceipt')).click()`);
       await cdp.waitFor(
@@ -327,6 +361,34 @@ async function main() {
         'ProofReceipt panel active',
         8000,
       );
+
+      // Flow C: Defective initial candidate -> Bounded Self-Repair -> Full Post-Repair Re-Verification -> VERIFIED_WITHIN_DECLARED_SCOPE
+      await cdp.eval(`(() => {
+        const ta = document.querySelector('section[aria-label="Task and Specification Controls"] textarea');
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+        setter.call(ta, 'defective_repair_task: force initial buggy candidate -> bounded repair -> post-repair re-verification');
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await cdp.eval(`Array.from(document.querySelectorAll('button')).find((b) => b.textContent.includes('Generate & Verify')).click()`);
+      await cdp.waitFor(
+        `document.body.innerText.includes('E2E-REPAIRED-CLAMP') && document.body.innerText.includes('VERIFIED_WITHIN_DECLARED_SCOPE') && !Array.from(document.querySelectorAll('button')).some((b) => b.textContent.includes('Cancel Job'))`,
+        'Flow C repaired candidate & verified ProofReceipt rendered',
+        30000,
+      );
+      const flowCReceipt = await cdp.eval(`(async () => {
+        const res = await fetch('/api/v1/receipts?limit=1');
+        const body = await res.json();
+        return body.receipts?.[0] || null;
+      })()`);
+      if (!flowCReceipt || flowCReceipt.status !== 'VERIFIED_WITHIN_DECLARED_SCOPE') {
+        throw new Error('Flow C receipt expected VERIFIED_WITHIN_DECLARED_SCOPE, got: ' + JSON.stringify(flowCReceipt));
+      }
+      if (!hex64.test(flowCReceipt.initial_code_hash || '') || !hex64.test(flowCReceipt.final_code_hash || '') || flowCReceipt.initial_code_hash === flowCReceipt.final_code_hash) {
+        throw new Error('Flow C expected repair to update code hash cleanly: ' + JSON.stringify({ init: flowCReceipt.initial_code_hash, fin: flowCReceipt.final_code_hash }));
+      }
+      if (flowCReceipt.check_records?.unit?.status !== 'PASS' || flowCReceipt.check_records?.unit?.source_sha256 !== flowCReceipt.final_code_hash || flowCReceipt.check_records?.boundary?.source_sha256 !== flowCReceipt.final_code_hash) {
+        throw new Error('Flow C post-repair re-verification checks not bound to final_code_hash');
+      }
 
       // Slow task mid-run cancellation flow -> CANCELLED
       await cdp.eval(`(() => {
@@ -364,7 +426,8 @@ async function main() {
       'review_note_8_char_guard_real_dom',
       'live_fastapi_spec_extract_and_validate',
       'offline_model_blocked_terminal_ui',
-      'job_generation_verification_receipt_render',
+      'job_generation_verified_within_declared_scope_hashes',
+      'defective_candidate_bounded_repair_reverified_hashes',
       'mid_run_cancel_job_terminal_cancelled',
       'zero_console_errors',
     ],

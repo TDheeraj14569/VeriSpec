@@ -38,9 +38,17 @@ _GENERIC_SUBJECT_TOKENS = {
     "if", "for", "while", "switch", "return", "sizeof", "alignof", "static_cast",
     "std", "throw", "throws", "returns", "empty", "range", "domain", "valid",
 }
-_CLAUSE_NEGATION_RE = re.compile(
-    r"(?:^|[,;.])\s*[^,;.]{0,80}\b(?:not|never|no|none|without|cannot|can't|won't|does\s+not|do\s+not|did\s+not|must\s+not|should\s+not|is\s+not|are\s+not)\b(?:\s+\w+){0,4}\s*$"
+_NEGATION_WORDS_PATTERN = (
+    r"\b(?:"
+    r"not|never|no|none|without|cannot|can['\u2019]t|"
+    r"(?:wo|do|does|did|is|are|was|were|could|should|would|must|need|has|have)n['\u2019]t|"
+    r"(?:does|do|did|must|should|would|could|is|are|was|were)\s+not"
+    r")\b"
 )
+_CLAUSE_NEGATION_RE = re.compile(
+    rf"(?:^|[:,;.])\s*[^:,;.]{{0,80}}{_NEGATION_WORDS_PATTERN}(?:\s+\w+){{0,4}}\s*$"
+)
+_CLAUSE_ANY_NEGATION_RE = re.compile(_NEGATION_WORDS_PATTERN)
 
 
 @dataclass(frozen=True)
@@ -128,8 +136,10 @@ def extract_claim_signature(node: dict[str, Any]) -> ClaimSignature:
     for tag, pattern in tag_patterns.items():
         for m_tag in re.finditer(pattern, text):
             prefix = text[max(0, m_tag.start() - 60):m_tag.start()]
-            # Check negation inside the immediate clause (avoid "does not throw" matching "throws").
-            if _CLAUSE_NEGATION_RE.search(prefix) and tag not in {"no_throw", "empty_invalid"}:
+            # Check negation inside the immediate clause (avoid "is not invalid" or "doesn't throw" matching positive tags).
+            tail_clause = re.split(r"[:,;.]", prefix + m_tag.group(0))[-1]
+            is_negated = bool(_CLAUSE_NEGATION_RE.search(prefix) or _CLAUSE_ANY_NEGATION_RE.search(tail_clause))
+            if is_negated and tag != "no_throw":
                 if tag == "case_sensitive":
                     tags.add("case_insensitive")
                 elif tag in {"throws", "empty_throw"}:

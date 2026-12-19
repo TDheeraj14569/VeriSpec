@@ -79,9 +79,10 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             if not os.getenv("VERISPEC_OPERATOR_TOKEN", "").strip():
                 print(
-                    "WARNING: binding non-loopback host without VERISPEC_OPERATOR_TOKEN leaves endpoints accessible to reachable clients.",
+                    "Refusing non-loopback bind with --allow-remote unless VERISPEC_OPERATOR_TOKEN is configured.",
                     file=sys.stderr,
                 )
+                return 2
         uvicorn.run("verispec.api:app", host=host, port=port, reload=False)
         return 0
     if args.command == "hardware":

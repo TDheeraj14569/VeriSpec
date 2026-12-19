@@ -52,14 +52,64 @@ def _is_raw_string_start(text: str, idx: int) -> int:
     return -1
 
 
-def _scan_cpp_lexical(text: str) -> tuple[str, list[str]]:
+def _parse_macro_flags(compile_flags: list[str] | None) -> tuple[dict[str, str | None], set[str]]:
+    """Extract ordered -D and -U macro definitions from sanitized compile flags."""
+    macros: dict[str, str | None] = {}
+    undefs: set[str] = set()
+    flags = compile_flags or []
+    i = 0
+    while i < len(flags):
+        tok = str(flags[i]).strip()
+        if tok == "-D" and i + 1 < len(flags):
+            spec = str(flags[i + 1]).strip()
+            i += 2
+        elif tok.startswith("-D") and len(tok) > 2:
+            spec = tok[2:].strip()
+            i += 1
+        elif tok == "-U" and i + 1 < len(flags):
+            name = str(flags[i + 1]).strip()
+            if name:
+                macros.pop(name, None)
+                undefs.add(name)
+            i += 2
+            continue
+        elif tok.startswith("-U") and len(tok) > 2:
+            name = tok[2:].strip()
+            if name:
+                macros.pop(name, None)
+                undefs.add(name)
+            i += 1
+            continue
+        else:
+            i += 1
+            continue
+        if "=" in spec:
+            name, val = spec.split("=", 1)
+            name = name.strip()
+            val = val.strip()
+        else:
+            name, val = spec, "1"
+        if name:
+            macros[name] = val
+            undefs.discard(name)
+    return macros, undefs
+
+
+def _scan_cpp_lexical(
+    text: str,
+    *,
+    defined_macros: dict[str, str | None] | None = None,
+    undefined_macros: set[str] | None = None,
+) -> tuple[str, list[str]]:
     """Single-pass stateful C++17 lexical scanner stripping comments, line-spliced comments, #if 0 blocks, strings, raw strings, and macros."""
     n = len(text)
     out: list[str] = []
     includes: list[str] = []
+    macros: dict[str, str | None] = dict(defined_macros or {})
+    undefs: set[str] = set(undefined_macros or set())
     i = 0
     at_line_start = True
-    # Each entry: [currently_active, branch_already_taken, parent_was_active]
+    # Each entry: [currently_active, branch_already_taken, parent_was_active, unknown_condition]
     cond_stack: list[list[bool]] = []
 
     def _in_inactive_branch() -> bool:
@@ -72,8 +122,10 @@ def _scan_cpp_lexical(text: str) -> tuple[str, list[str]]:
         while pos < n:
             ch_c = text[pos]
             if ch_c == "\n":
-                trimmed = text[:pos].rstrip("\r")
-                spliced = trimmed.endswith("\\")
+                prev = pos - 1
+                if prev >= 0 and text[prev] == "\r":
+                    prev -= 1
+                spliced = prev >= 0 and text[prev] == "\\"
                 out.append("\n")
                 pos += 1
                 if spliced:
@@ -99,7 +151,10 @@ def _scan_cpp_lexical(text: str) -> tuple[str, list[str]]:
                     out.extend((" ", " "))
                     i += 2
                     break
-                _emit_ws(text[i])
+                cur_c = text[i]
+                _emit_ws(cur_c)
+                if cur_c == "\n":
+                    at_line_start = True
                 i += 1
             continue
         # Preprocessor directive at logical line start (#... including \ continuations)
@@ -118,13 +173,20 @@ def _scan_cpp_lexical(text: str) -> tuple[str, list[str]]:
                             out.extend((" ", " "))
                             i += 2
                             break
-                        _emit_ws(text[i])
+                        cur_c = text[i]
+                        _emit_ws(cur_c)
+                        if cur_c == "\n":
+                            at_line_start = True
+                            dir_buf.append("\n")
                         i += 1
                     continue
                 _emit_ws(c)
                 if c == "\n":
-                    trimmed = "".join(dir_buf).rstrip("\r")
-                    if trimmed.endswith("\\"):
+                    spliced_dir = bool(dir_buf and (
+                        dir_buf[-1] == "\\"
+                        or (dir_buf[-1] == "\r" and len(dir_buf) >= 2 and dir_buf[-2] == "\\")
+                    ))
+                    if spliced_dir:
                         dir_buf.append("\n")
                         i += 1
                         continue
@@ -140,28 +202,54 @@ def _scan_cpp_lexical(text: str) -> tuple[str, list[str]]:
                 if kw == "if":
                     parent_active = not _in_inactive_branch()
                     is_zero = bool(re.fullmatch(r"[\(\s]*0+[\)\s]*", rest))
-                    active_now = parent_active and (not is_zero)
-                    cond_stack.append([active_now, active_now, parent_active])
+                    is_nonzero_lit = bool(re.fullmatch(r"[\(\s]*[1-9]\d*[\)\s]*", rest))
+                    if is_zero:
+                        cond_stack.append([False, False, parent_active, False])
+                    elif is_nonzero_lit:
+                        cond_stack.append([parent_active, parent_active, parent_active, False])
+                    else:
+                        cond_stack.append([parent_active, False, parent_active, True])
                 elif kw in {"ifdef", "ifndef"}:
                     parent_active = not _in_inactive_branch()
-                    cond_stack.append([parent_active, parent_active, parent_active])
+                    sym_match = re.match(r"^([A-Za-z_]\w*)", rest)
+                    sym = sym_match.group(1) if sym_match else ""
+                    if sym and (sym in macros or sym in undefs):
+                        cond_true = (sym in macros) if kw == "ifdef" else (sym in undefs)
+                        active_now = parent_active and cond_true
+                        cond_stack.append([active_now, active_now, parent_active, False])
+                    else:
+                        # Unknown macro: explore both true and #else branches conservatively for include deps.
+                        cond_stack.append([parent_active, False, parent_active, True])
                 elif kw == "elif" and cond_stack:
                     top = cond_stack[-1]
                     is_zero = bool(re.fullmatch(r"[\(\s]*0+[\)\s]*", rest))
-                    if top[2] and not top[1] and not is_zero:
+                    if top[2] and (not top[1] or top[3]) and not is_zero:
                         top[0] = True
-                        top[1] = True
+                        if re.fullmatch(r"[\(\s]*[1-9]\d*[\)\s]*", rest) and not top[3]:
+                            top[1] = True
+                        else:
+                            top[3] = True
                     else:
                         top[0] = False
                 elif kw == "else" and cond_stack:
                     top = cond_stack[-1]
-                    if top[2] and not top[1]:
+                    if top[2] and (not top[1] or top[3]):
                         top[0] = True
                         top[1] = True
                     else:
                         top[0] = False
                 elif kw == "endif" and cond_stack:
                     cond_stack.pop()
+                elif kw == "define" and not _in_inactive_branch():
+                    m_def = re.match(r"^([A-Za-z_]\w*)(?:\s+(.*))?$", rest)
+                    if m_def:
+                        macros[m_def.group(1)] = (m_def.group(2) or "").strip() or "1"
+                        undefs.discard(m_def.group(1))
+                elif kw == "undef" and not _in_inactive_branch():
+                    m_undef = re.match(r"^([A-Za-z_]\w*)", rest)
+                    if m_undef:
+                        macros.pop(m_undef.group(1), None)
+                        undefs.add(m_undef.group(1))
                 elif kw == "include" and not _in_inactive_branch():
                     m_inc = re.match(r"^[<\"]([^>\"]+)[>\"]", rest)
                     if m_inc:
@@ -282,28 +370,45 @@ def _is_safe_repo_member(root_resolved: Path, target_path: Path) -> bool:
         return False
 
 
+_MAX_COMPILE_DB_BYTES = 16_000_000
+_MAX_COMPILE_DB_ENTRIES = 50_000
+_MAX_COMPILE_CMD_CHARS = 16_384
+_MAX_DEP_HEADER_BYTES = 2_000_000
+_MAX_DEP_TOTAL_BYTES = 16_000_000
+_MAX_DEP_HEADERS = 512
+_MAX_DEP_QUEUE = 2_048
+
+
 def _load_compile_database(
     compile_db_path: Path | None,
     *,
     repo_root: Path | None = None,
     allowed_external_roots: list[Path] | None = None,
-) -> tuple[dict[Path, list[str]], int]:
-    """Parse compile_commands.json safely, rejecting malformed entries and confining includes to repo_root."""
+) -> tuple[dict[Path, list[str]], int, bool]:
+    """Parse compile_commands.json safely under strict size/entry bounds, confining includes to repo_root."""
     if not compile_db_path or compile_db_path.is_symlink() or not compile_db_path.is_file():
-        return {}, 0
+        return {}, 0, True
     root_resolved = (repo_root or compile_db_path.parent).resolve()
     if not _is_safe_repo_member(root_resolved, compile_db_path):
         logger.warning("Skipping compile_commands.json outside repository boundary: %s", compile_db_path)
-        return {}, 1
+        return {}, 1, False
     try:
+        if compile_db_path.stat().st_size > _MAX_COMPILE_DB_BYTES:
+            logger.warning("compile_commands.json exceeds %d byte cap: %s", _MAX_COMPILE_DB_BYTES, compile_db_path)
+            return {}, 1, False
         raw_text = compile_db_path.read_text(encoding="utf-8")
         entries = json.loads(raw_text)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
-        return {}, 1
+        return {}, 1, False
     if not isinstance(entries, list):
-        return {}, 1
+        return {}, 1, False
     mapping: dict[Path, list[str]] = {}
     rejected_count = 0
+    compile_db_complete = True
+    if len(entries) > _MAX_COMPILE_DB_ENTRIES:
+        compile_db_complete = False
+        rejected_count += len(entries) - _MAX_COMPILE_DB_ENTRIES
+        entries = entries[:_MAX_COMPILE_DB_ENTRIES]
     allowed_roots = [root_resolved, *(r.resolve() for r in (allowed_external_roots or []))]
 
     for entry in entries:
@@ -347,13 +452,19 @@ def _load_compile_database(
             args_field = entry.get("arguments")
             cmd_field = entry.get("command")
             if args_field is not None:
-                if not isinstance(args_field, list) or not all(isinstance(a, str) for a in args_field):
+                if (
+                    not isinstance(args_field, list)
+                    or not all(isinstance(a, str) for a in args_field)
+                    or sum(len(a) for a in args_field) > _MAX_COMPILE_CMD_CHARS
+                ):
                     rejected_count += 1
+                    compile_db_complete = False
                     continue
                 raw_args = list(args_field)
             elif cmd_field is not None:
-                if not isinstance(cmd_field, str):
+                if not isinstance(cmd_field, str) or len(cmd_field) > _MAX_COMPILE_CMD_CHARS:
                     rejected_count += 1
+                    compile_db_complete = False
                     continue
                 try:
                     raw_args = shlex.split(cmd_field)
@@ -368,7 +479,7 @@ def _load_compile_database(
             base_dir=base_dir,
             allowed_roots=allowed_roots,
         )
-    return mapping, rejected_count
+    return mapping, rejected_count, compile_db_complete
 
 
 def _extract_include_dirs(compile_flags: list[str]) -> list[Path]:
@@ -441,17 +552,23 @@ def _dependency_signature(
     includes: list[str],
     compile_flags: list[str],
     compiler_id: str,
-) -> tuple[str, dict[str, str]]:
-    """Compute transitive cycle-safe dependency key across local header chains, compile flags, and compiler."""
+) -> tuple[str, dict[str, str], bool]:
+    """Compute bounded cycle-safe transitive dependency key across local headers, compile flags, and compiler."""
     include_dirs = _extract_include_dirs(compile_flags)
     header_hashes: dict[str, str] = {}
     root_resolved = root.resolve()
     visited_headers: set[Path] = {file_path.resolve()}
+    defined_macros, undefined_macros = _parse_macro_flags(compile_flags)
     queue: deque[tuple[Path, list[str]]] = deque([(file_path, includes)])
+    total_dep_bytes = 0
+    deps_complete = True
 
     while queue:
         cur_file, cur_includes = queue.popleft()
         for inc in cur_includes:
+            if len(visited_headers) >= _MAX_DEP_HEADERS:
+                deps_complete = False
+                break
             inc_norm = _strip_dot_slash(inc)
             if not inc_norm:
                 continue
@@ -466,18 +583,46 @@ def _dependency_signature(
                     continue
                 visited_headers.add(resolved)
                 try:
+                    rel_key = resolved.relative_to(root_resolved).as_posix()
+                except ValueError:
+                    rel_key = str(resolved)
+                try:
+                    header_size = resolved.stat().st_size
+                except OSError:
+                    deps_complete = False
+                    header_hashes[rel_key] = "__UNREADABLE__"
+                    break
+                if header_size > _MAX_DEP_HEADER_BYTES:
+                    deps_complete = False
+                    header_hashes[rel_key] = f"__OVERSIZED_{header_size}__"
+                    break
+                if total_dep_bytes + header_size > _MAX_DEP_TOTAL_BYTES:
+                    deps_complete = False
+                    header_hashes[rel_key] = "__TOTAL_DEP_BYTES_EXCEEDED__"
+                    break
+                try:
                     raw = resolved.read_bytes()
                 except OSError:
-                    continue
-                try:
-                    key = resolved.relative_to(root_resolved).as_posix()
-                except ValueError:
-                    key = str(resolved)
-                header_hashes[key] = hashlib.sha256(raw).hexdigest()
-                sub_includes = _extract_includes_lexical(raw.decode("utf-8", errors="replace"))
+                    deps_complete = False
+                    header_hashes[rel_key] = "__UNREADABLE__"
+                    break
+                total_dep_bytes += len(raw)
+                header_hashes[rel_key] = hashlib.sha256(raw).hexdigest()
+                _, sub_includes = _scan_cpp_lexical(
+                    raw.decode("utf-8", errors="replace"),
+                    defined_macros=defined_macros,
+                    undefined_macros=undefined_macros,
+                )
                 if sub_includes:
-                    queue.append((resolved, sub_includes))
+                    if len(queue) >= _MAX_DEP_QUEUE:
+                        deps_complete = False
+                    else:
+                        queue.append((resolved, sub_includes))
                 break
+        if not deps_complete and (
+            len(visited_headers) >= _MAX_DEP_HEADERS or total_dep_bytes >= _MAX_DEP_TOTAL_BYTES
+        ):
+            break
 
     hasher = hashlib.sha256()
     hasher.update(compiler_id.encode("utf-8"))
@@ -485,7 +630,37 @@ def _dependency_signature(
     hasher.update(json.dumps(compile_flags, sort_keys=True).encode("utf-8"))
     hasher.update(b"\x00")
     hasher.update(json.dumps(header_hashes, sort_keys=True).encode("utf-8"))
-    return hasher.hexdigest(), header_hashes
+    hasher.update(b"\x00complete=" + (b"1" if deps_complete else b"0"))
+    return hasher.hexdigest(), header_hashes, deps_complete
+
+
+def _compiler_identity(libtooling_bin: str | None, clang_bin: str | None) -> str:
+    """Build cache-busting compiler identity string covering binary path, mtime/size, and --version."""
+    chosen = libtooling_bin or clang_bin
+    if not chosen:
+        return "lexical"
+    path_obj = Path(chosen)
+    stat_sig = ""
+    try:
+        st = path_obj.stat()
+        stat_sig = f"{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        stat_sig = "unreadable"
+    ver_line = ""
+    if clang_bin:
+        try:
+            proc = subprocess.run(
+                [clang_bin, "--version"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                shell=False,
+                check=False,
+            )
+            ver_line = (proc.stdout or proc.stderr or "").splitlines()[0] if (proc.stdout or proc.stderr) else ""
+        except (OSError, subprocess.TimeoutExpired, IndexError):
+            ver_line = ""
+    return f"{chosen}|{stat_sig}|{ver_line}"
 
 
 def _walk_repo_sources(
@@ -493,12 +668,14 @@ def _walk_repo_sources(
     *,
     max_files: int,
     max_visited_entries: int,
-) -> tuple[list[Path], int, int, bool]:
-    """Bounded deterministic directory walk pruning excluded/symlinked directories before descending."""
+) -> tuple[list[Path], int, int, bool, list[dict[str, Any]], list[str]]:
+    """Bounded deterministic directory walk bounding os.scandir BEFORE sorting and avoiding burning max_files on oversized files."""
     collected: list[Path] = []
     skipped_symlinks = 0
     visited_entries = 0
     truncated = False
+    pre_skipped_files: list[dict[str, Any]] = []
+    unreadable_dirs: list[str] = []
     stack: list[Path] = [root]
 
     while stack:
@@ -506,18 +683,31 @@ def _walk_repo_sources(
         if not _is_safe_repo_member(root, cur_dir):
             skipped_symlinks += 1
             continue
+        remaining = max_visited_entries - visited_entries
+        if remaining <= 0:
+            truncated = True
+            break
+        raw_entries: list[os.DirEntry[str]] = []
+        dir_hit_cap = False
         try:
             with os.scandir(cur_dir) as it:
-                entries = sorted(it, key=lambda e: e.name)
+                for entry in it:
+                    if len(raw_entries) >= remaining:
+                        dir_hit_cap = True
+                        break
+                    raw_entries.append(entry)
         except OSError:
+            try:
+                rel_dir = cur_dir.relative_to(root).as_posix() or "."
+            except ValueError:
+                rel_dir = str(cur_dir)
+            unreadable_dirs.append(rel_dir)
             continue
 
+        visited_entries += len(raw_entries)
+        entries = sorted(raw_entries, key=lambda e: e.name)
         subdirs: list[Path] = []
         for entry in entries:
-            visited_entries += 1
-            if visited_entries > max_visited_entries:
-                truncated = True
-                break
             entry_path = Path(entry.path)
             if entry.is_symlink():
                 skipped_symlinks += 1
@@ -528,16 +718,35 @@ def _walk_repo_sources(
                 subdirs.append(entry_path)
             elif entry.is_file(follow_symlinks=False):
                 if entry_path.suffix.lower() in CPP_EXTENSIONS and _is_safe_repo_member(root, entry_path):
-                    collected.append(entry_path)
+                    try:
+                        fsize = entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        try:
+                            rel_f = entry_path.relative_to(root).as_posix()
+                        except ValueError:
+                            rel_f = entry.name
+                        pre_skipped_files.append({"path": rel_f, "reason": "unreadable_file", "bytes": 0})
+                        continue
+                    if fsize > 2_000_000:
+                        try:
+                            rel_f = entry_path.relative_to(root).as_posix()
+                        except ValueError:
+                            rel_f = entry.name
+                        pre_skipped_files.append({"path": rel_f, "reason": "file_exceeds_2mb_limit", "bytes": fsize})
+                        continue
                     if len(collected) >= max_files:
                         truncated = True
                         break
+                    collected.append(entry_path)
+        if dir_hit_cap:
+            visited_entries += 1
+            truncated = True
         if truncated:
             break
         for sd in reversed(subdirs):
             stack.append(sd)
 
-    return collected, skipped_symlinks, visited_entries, truncated
+    return collected, skipped_symlinks, visited_entries, truncated, pre_skipped_files, unreadable_dirs
 
 
 def index_repository(
@@ -557,14 +766,14 @@ def index_repository(
     clang_bin = find_clangxx()
     libtooling_bin = find_libtooling_binary() if clang_bin else None
     clang_available = bool(clang_bin)
-    compiler_id = str(libtooling_bin or clang_bin or "lexical")
+    compiler_id = _compiler_identity(libtooling_bin, clang_bin)
     compile_db_path = next(
         (p for p in (root / "compile_commands.json", root / "build" / "compile_commands.json",
                      root / "build" / "linux" / "compile_commands.json")
          if _is_safe_repo_member(root, p) and p.is_file()),
         None,
     )
-    compile_db, compile_db_rejected = _load_compile_database(compile_db_path, repo_root=root)
+    compile_db, compile_db_rejected, compile_db_complete = _load_compile_database(compile_db_path, repo_root=root)
 
     previous_by_path: dict[str, dict[str, Any]] = {}
     if previous_index and isinstance(previous_index.get("files"), list):
@@ -581,12 +790,18 @@ def index_repository(
     total = 0
 
     entry_cap = max_visited_entries if max_visited_entries is not None else max(max_files * 25, 20_000)
-    candidate_paths, skipped_symlinks, visited_entries, traversal_truncated = _walk_repo_sources(
+    candidate_paths, skipped_symlinks, visited_entries, traversal_truncated, pre_skipped_files, unreadable_dirs = _walk_repo_sources(
         root,
         max_files=max_files,
         max_visited_entries=entry_cap,
     )
+    for item in pre_skipped_files:
+        skipped_files.append(item)
+        skipped_bytes += int(item.get("bytes") or 0)
+        reason_key = str(item.get("reason") or "skipped_during_walk")
+        skip_reasons[reason_key] = skip_reasons.get(reason_key, 0) + 1
 
+    all_deps_complete = True
     for path in candidate_paths:
         if not _is_safe_repo_member(root, path):
             skipped_symlinks += 1
@@ -615,13 +830,26 @@ def index_repository(
         total += size
         relative = rel_path.as_posix()
         sha256 = hashlib.sha256(raw_bytes).hexdigest()
-        code_body, includes = _scan_cpp_lexical(text)
         tu_flags = compile_db.get(path.resolve()) or compile_db.get(path) or []
-        dep_sig, dep_hashes = _dependency_signature(root, path, includes, tu_flags, compiler_id)
+        def_macros, undef_macros = _parse_macro_flags(tu_flags)
+        code_body, includes = _scan_cpp_lexical(
+            text,
+            defined_macros=def_macros,
+            undefined_macros=undef_macros,
+        )
+        dep_sig, dep_hashes, deps_complete = _dependency_signature(root, path, includes, tu_flags, compiler_id)
+        if not deps_complete:
+            all_deps_complete = False
         cache_key = hashlib.sha256(f"{sha256}:{dep_sig}".encode()).hexdigest()
 
         cached = previous_by_path.get(relative)
-        if cached and cached.get("cache_key") == cache_key and cached.get("sha256") == sha256:
+        if (
+            deps_complete
+            and cached
+            and cached.get("deps_complete", True)
+            and cached.get("cache_key") == cache_key
+            and cached.get("sha256") == sha256
+        ):
             files.append(cached)
             cache_hits += 1
             if cached.get("ast"):
@@ -669,6 +897,7 @@ def index_repository(
             "sha256": sha256,
             "cache_key": cache_key,
             "dependency_hashes": dep_hashes,
+            "deps_complete": deps_complete,
             "compile_flags": tu_flags,
             "bytes": size,
             "is_test": _is_test_file(relative),
@@ -735,7 +964,14 @@ def index_repository(
     mode = "clang_ast_json" if semantic_files == len(files) and semantic_files else (
         "mixed_clang_ast_and_lexical" if semantic_files else "reduced_lexical_native" if used_native else "reduced_lexical"
     )
-    index_complete = not (traversal_truncated or skipped_files or skipped_symlinks)
+    index_complete = not (
+        traversal_truncated
+        or skipped_files
+        or skipped_symlinks
+        or unreadable_dirs
+        or not compile_db_complete
+        or not all_deps_complete
+    )
     limitations = []
     if not compile_db_path:
         limitations.append("No compile_commands.json compilation database was detected; Clang AST uses -std=c++17 defaults.")
@@ -743,17 +979,22 @@ def index_repository(
         limitations.append("Some or all files used lexical fallback rather than full semantic AST resolution.")
     if not index_complete:
         limitations.append(
-            f"Repository index is incomplete (skipped_files={len(skipped_files)}, skipped_symlinks={skipped_symlinks}, traversal_truncated={traversal_truncated})."
+            f"Repository index is incomplete (skipped_files={len(skipped_files)}, skipped_symlinks={skipped_symlinks}, unreadable_directories={len(unreadable_dirs)}, traversal_truncated={traversal_truncated}, compile_db_complete={compile_db_complete}, dependency_signatures_complete={all_deps_complete})."
         )
 
     return {
         "root": str(root),
         "mode": mode,
+        "compiler_id": compiler_id,
         "index_complete": index_complete,
         "compile_database": str(compile_db_path) if compile_db_path else None,
         "compile_database_entries": len(compile_db),
         "compile_database_rejected_entries": compile_db_rejected,
+        "compile_database_complete": compile_db_complete,
+        "dependency_signatures_complete": all_deps_complete,
         "skipped_symlinks": skipped_symlinks,
+        "skipped_directory_count": len(unreadable_dirs),
+        "unreadable_directories": unreadable_dirs[:50],
         "skipped_file_count": len(skipped_files),
         "skipped_files": skipped_files[:50],
         "skipped_bytes": skipped_bytes,

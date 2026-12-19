@@ -87,7 +87,9 @@ class LlamaCppAdapter(InferenceAdapter):
                  batch_size: int | None = None, draft_model_path: str | None = None,
                  speculative_enabled: bool | None = None, draft_max: int = 8,
                  draft_min: int = 1, draft_p_min: float = 0.75,
-                 default_temperature: float | None = None):
+                 default_temperature: float | None = None,
+                 max_tokens: int | None = None,
+                 start_timeout_seconds: int | None = None):
         self.model_path = model_path if model_path is not None else os.getenv("VERISPEC_MODEL_PATH", "")
         self.server_path = server_path if server_path is not None else os.getenv("VERISPEC_LLAMA_SERVER", "")
         self.context_size = context_size or int(os.getenv("VERISPEC_MODEL_CONTEXT", "8192"))
@@ -100,6 +102,8 @@ class LlamaCppAdapter(InferenceAdapter):
             default_temperature if default_temperature is not None
             else float(os.getenv("VERISPEC_MODEL_TEMPERATURE", "0.1"))
         )
+        self.max_tokens = max_tokens or int(os.getenv("VERISPEC_MODEL_MAX_TOKENS", "4096"))
+        self.start_timeout_seconds = start_timeout_seconds or int(os.getenv("VERISPEC_MODEL_START_TIMEOUT_SECONDS", "180"))
         self.draft_model_path = (
             draft_model_path if draft_model_path is not None
             else os.getenv("VERISPEC_DRAFT_MODEL_PATH", "")
@@ -113,6 +117,8 @@ class LlamaCppAdapter(InferenceAdapter):
             raise ValueError("Model context or thread count is outside configured bounds.")
         if not 0 <= self.gpu_layers <= 256 or not 1 <= self.parallel_slots <= 4:
             raise ValueError("Model GPU-layer or parallel-slot configuration is outside configured bounds.")
+        if not 1 <= self.max_tokens <= 16_384 or not 10 <= self.start_timeout_seconds <= 1200:
+            raise ValueError("Model max_tokens or start_timeout_seconds is outside configured bounds.")
         if not math.isfinite(self.default_temperature) or not 0 <= self.default_temperature <= 2:
             raise ValueError("Default model temperature must be a finite value from zero to two.")
         self.process: subprocess.Popen | None = None
@@ -299,7 +305,7 @@ class LlamaCppAdapter(InferenceAdapter):
             self._close_log()
             self.process = None
             raise ModelUnavailable(f"Local llama-server could not start ({type(exc).__name__}).") from exc
-        deadline = time.monotonic() + int(os.getenv("VERISPEC_MODEL_START_TIMEOUT_SECONDS", "180"))
+        deadline = time.monotonic() + self.start_timeout_seconds
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
                 self.process = None
@@ -403,9 +409,8 @@ class LlamaCppAdapter(InferenceAdapter):
         started = time.perf_counter()
         with self._active_lock:
             connection = self._active.get(request_id)
-        if connection is None:
-            return {"cancelled": False, "reason": "No active local generation has that request id."}
-        with self._active_lock:
+            if connection is None:
+                return {"cancelled": False, "reason": "No active local generation has that request id."}
             self._cancelled.add(request_id)
         try:
             if connection.sock:
@@ -489,6 +494,9 @@ class LlamaCppAdapter(InferenceAdapter):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=float(timeout_seconds))
         body = json.dumps(payload).encode("utf-8")
         with self._active_lock:
+            if request_id in self._cancelled:
+                connection.close()
+                raise GenerationCancelled("Local generation was interrupted.")
             self._active[request_id] = connection
         started = time.perf_counter()
         try:
@@ -505,12 +513,8 @@ class LlamaCppAdapter(InferenceAdapter):
             raise
         except (OSError, TimeoutError, http.client.HTTPException, json.JSONDecodeError) as exc:
             with self._active_lock:
-                was_cancelled = (
-                    request_id in self._cancelled
-                    or request_id not in self._active
-                    or not (self.process and self.process.poll() is None)
-                )
-            if isinstance(exc, OSError) and (was_cancelled or connection.sock is None):
+                was_cancelled = request_id in self._cancelled
+            if isinstance(exc, OSError) and was_cancelled:
                 raise GenerationCancelled("Local generation was interrupted.") from exc
             if isinstance(exc, TimeoutError) or time.monotonic() >= deadline:
                 raise ModelUnavailable("Local llama.cpp request exceeded wall-clock deadline.") from exc
@@ -575,6 +579,9 @@ class LlamaCppAdapter(InferenceAdapter):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=float(timeout_seconds))
         body = json.dumps(payload).encode("utf-8")
         with self._active_lock:
+            if identifier in self._cancelled:
+                connection.close()
+                raise GenerationCancelled("Local generation was interrupted.")
             if identifier in self._active:
                 connection.close()
                 raise ModelUnavailable("Duplicate active local generation request id.")
@@ -600,12 +607,11 @@ class LlamaCppAdapter(InferenceAdapter):
                 self._remaining_wall_clock(deadline, connection)
                 piece = reader(4096)
                 if not piece:
-                    if not pending_buf:
-                        break
-                    lines = [bytes(pending_buf)]
+                    lines = [bytes(pending_buf)] if pending_buf else []
                     pending_buf.clear()
-                    done_seen = True
+                    eof_reached = True
                 else:
+                    eof_reached = False
                     pending_buf.extend(piece)
                     if len(pending_buf) > 2_000_000:
                         raise ModelUnavailable("Streaming buffer exceeded the 2 MB line limit.")
@@ -623,10 +629,15 @@ class LlamaCppAdapter(InferenceAdapter):
                         event = json.loads(raw_data)
                     except json.JSONDecodeError:
                         continue
+                    if not isinstance(event, dict):
+                        raise ModelUnavailable("llama.cpp emitted a non-object JSON payload in SSE stream.")
                     if isinstance(event.get("usage"), dict):
                         usage = event["usage"]
                     choices = event.get("choices") or []
-                    delta = choices[0].get("delta", {}) if choices else {}
+                    if not isinstance(choices, list):
+                        raise ModelUnavailable("llama.cpp emitted a malformed choices payload in SSE stream.")
+                    first_choice = choices[0] if (choices and isinstance(choices[0], dict)) else {}
+                    delta = first_choice.get("delta", {})
                     fragment = delta.get("content") if isinstance(delta, dict) else None
                     if isinstance(fragment, str) and fragment:
                         if first_token_at is None:
@@ -637,12 +648,15 @@ class LlamaCppAdapter(InferenceAdapter):
                         chunks.append(fragment)
                         if on_chunk:
                             on_chunk(fragment)
+                if eof_reached:
+                    break
+            if not done_seen:
+                raise ModelUnavailable("Local llama.cpp stream ended before completion marker [DONE].")
         except ModelUnavailable:
             raise
         except (OSError, TimeoutError, http.client.HTTPException) as exc:
             with self._active_lock:
-                cancelled = (identifier in self._cancelled or identifier not in self._active
-                             or not (self.process and self.process.poll() is None))
+                cancelled = identifier in self._cancelled
             if cancelled:
                 raise GenerationCancelled("Local generation was interrupted.") from exc
             if isinstance(exc, TimeoutError) or time.monotonic() >= deadline:

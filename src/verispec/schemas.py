@@ -237,6 +237,25 @@ class FuzzSuiteRequest(StrictModel):
     seed_inputs_hex: list[str] = Field(default_factory=list, max_length=100)
     timeout_seconds: int = Field(default=60, ge=1, le=360)
 
+    @model_validator(mode="after")
+    def bounded_valid_hex_seeds(self) -> FuzzSuiteRequest:
+        max_hex_chars = 2 * self.max_input_length
+        total_chars = 0
+        for idx, raw in enumerate(self.seed_inputs_hex):
+            cleaned = raw.strip()
+            if len(cleaned) > max_hex_chars:
+                raise ValueError(
+                    f"Seed input #{idx + 1} exceeds 2 * max_input_length ({max_hex_chars}) hex characters."
+                )
+            if len(cleaned) % 2 != 0:
+                raise ValueError(f"Seed input #{idx + 1} must have an even number of hexadecimal digits.")
+            if cleaned and any(ch not in "0123456789abcdefABCDEF" for ch in cleaned):
+                raise ValueError(f"Seed input #{idx + 1} contains invalid hexadecimal characters.")
+            total_chars += len(cleaned)
+            if total_chars > 200_000:
+                raise ValueError("Total seed_inputs_hex payload exceeds 200,000 hexadecimal characters.")
+        return self
+
 
 class ProofCraftRequest(StrictModel):
     requirement: str = Field(min_length=1, max_length=4000)
@@ -247,6 +266,27 @@ class ProofCraftRequest(StrictModel):
     independent_contract_node_id: str | None = None
     specification_id: str | None = None
     timeout_ms: int = Field(default=1000, ge=1, le=30_000)
+
+    @model_validator(mode="after")
+    def bounded_array_bounds(self) -> ProofCraftRequest:
+        if len(self.array_bounds) > 16:
+            raise ValueError("array_bounds may contain at most 16 array entries.")
+        total_expr_chars = len(self.property_expression) + sum(len(a) for a in self.assumptions)
+        for arr_name, spec in self.array_bounds.items():
+            if not arr_name or len(arr_name) > 64 or not (arr_name[0].isalpha() or arr_name[0] == "_") or not all(
+                c.isalnum() or c == "_" for c in arr_name
+            ):
+                raise ValueError(f"Invalid array identifier in array_bounds: {arr_name!r}.")
+            if not isinstance(spec, dict) or set(spec.keys()) - {"index", "length"}:
+                raise ValueError(f"array_bounds entry {arr_name!r} may only contain 'index' and 'length'.")
+            idx_expr = str(spec.get("index", "")).strip()
+            len_expr = str(spec.get("length", "")).strip()
+            if not 1 <= len(idx_expr) <= 256 or not 1 <= len(len_expr) <= 256:
+                raise ValueError(f"Array bound expressions for {arr_name!r} must be 1 to 256 characters.")
+            total_expr_chars += len(arr_name) + len(idx_expr) + len(len_expr)
+        if total_expr_chars > 8192:
+            raise ValueError("Combined ProofCraft formula and bounds text exceeds 8192 characters.")
+        return self
 
 
 class RepairRequest(StrictModel):

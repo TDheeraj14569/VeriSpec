@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -15,8 +17,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
+import verispec.api as api_mod
 from verispec.api import create_app
 from verispec.inference import GenerationCancelled
+from verispec.sandbox import find_cpp_compiler
 
 
 class _E2ELifecycleFakeModel:
@@ -57,7 +61,10 @@ class _E2ELifecycleFakeModel:
                 time.sleep(0.05)
 
         if "Repair this C++17 source file" in prompt:
-            repaired_cpp = "int clamp_value(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }"
+            repaired_cpp = (
+                "// E2E-REPAIRED-CLAMP\n"
+                "int clamp_value(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }"
+            )
             return {
                 "text": json.dumps({
                     "source_code": repaired_cpp,
@@ -108,6 +115,11 @@ class _E2ELifecycleFakeModel:
             "ambiguity_items": [],
             "source_references": [],
         }
+        initial_source = (
+            "// E2E-DEFECTIVE-CLAMP\nint " + fn_name + "(int v, int lo, int hi) { return v; }"
+            if "defective_repair_task" in prompt.lower()
+            else f"// E2E-GENERATED-CLAMP\nint {fn_name}(int v, int lo, int hi) {{ return v < lo ? lo : (v > hi ? hi : v); }}"
+        )
         return {
             "text": json.dumps({
                 "specification": spec_obj,
@@ -115,10 +127,7 @@ class _E2ELifecycleFakeModel:
                 "assumptions": [],
                 "approach": "Bounded conditional branch",
                 "complexity": "O(1)",
-                "source_code": (
-                f"// E2E-GENERATED-CLAMP\n"
-                f"int {fn_name}(int v, int lo, int hi) {{ return v < lo ? lo : (v > hi ? hi : v); }}"
-            ),
+                "source_code": initial_source,
                 "potential_risks": [],
                 "recommended_tests": ["Check lo and hi boundary values"],
             }),
@@ -129,7 +138,107 @@ class _E2ELifecycleFakeModel:
         }
 
 
+def _real_linux_sandbox_ready() -> bool:
+    if sys.platform != "linux" or not shutil.which("bwrap") or not find_cpp_compiler():
+        return False
+    try:
+        p1 = subprocess.run(
+            ["bwrap", "--unshare-user", "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "/bin/true"],
+            capture_output=True, timeout=5, check=False, shell=False,
+        )
+        if p1.returncode != 0:
+            return False
+        if shutil.which("systemd-run"):
+            p2 = subprocess.run(
+                ["systemd-run", "--user", "--scope", "--quiet", "/bin/true"],
+                capture_output=True, timeout=5, check=False, shell=False,
+            )
+            return p2.returncode == 0
+    except OSError:
+        return False
+    return False
+
+
+def _install_e2e_harness_runners() -> None:
+    """Install local deterministic C++ harness doubles ONLY when host lacks Linux bubblewrap+systemd-run (e.g. Windows)."""
+    def _eval_clamp(source: str, args: list[Any]) -> int:
+        v, lo, hi = int(args[0]), int(args[1]), int(args[2])
+        if "v < lo ? lo : (v > hi ? hi : v)" in source:
+            return lo if v < lo else (hi if v > hi else v)
+        return v
+
+    def fake_verify_cpp(source: str, **_kw: Any) -> dict[str, Any]:
+        has_main = "int main(" in source
+        return {
+            "status": "PASS" if has_main else "COMPILE_FAILED",
+            "reason": "E2E harness check",
+            "exit_code": 0 if has_main else 1,
+            "stdout": "",
+            "stderr": "" if has_main else "undefined reference to 'main'",
+            "elapsed_seconds": 0.01,
+            "compiler": "e2e-simulated-cpp17",
+            "compile_flags": ["-std=c++17"],
+        }
+
+    def fake_static(source: str, **_kw: Any) -> dict[str, Any]:
+        return {"status": "STATIC_PASS", "elapsed_seconds": 0.01, "compiler": "e2e-simulated-cpp17"}
+
+    def fake_sanitized(source: str, sanitizer: str, **_kw: Any) -> dict[str, Any]:
+        return {"status": "PASS", "sanitizer": sanitizer, "elapsed_seconds": 0.01}
+
+    def fake_unit(spec: dict[str, Any], source: str, cases: list[dict[str, Any]], **_kw: Any) -> dict[str, Any]:
+        rows = []
+        passed = failed = 0
+        for idx, c in enumerate(cases):
+            actual = _eval_clamp(source, c.get("arguments") or [0, 0, 0])
+            ok = actual == c.get("expected")
+            passed += int(ok)
+            failed += int(not ok)
+            rows.append({"case_id": str(c.get("case_id", idx + 1)), "status": "PASS" if ok else "FAIL"})
+        return {
+            "mode": "unit",
+            "status": "PASS" if failed == 0 else "FAILED",
+            "case_count": len(cases),
+            "passed_cases": passed,
+            "failed_cases": failed,
+            "case_results": rows,
+            "execution": {"status": "PASS" if failed == 0 else "RUN_FAILED"},
+        }
+
+    def fake_boundary(spec: dict[str, Any], source: str, **_kw: Any) -> dict[str, Any]:
+        return {"mode": "boundary", "status": "PASS", "vector_count": 9, "elapsed_seconds": 0.01}
+
+    def fake_ast(source: str, **_kw: Any) -> dict[str, Any]:
+        return {
+            "status": "PASS",
+            "semantic_ast": True,
+            "functions": [{"name": "clamp_value", "definition": True}],
+            "signature_mismatches": [],
+            "elapsed_seconds": 0.01,
+        }
+
+    api_mod.verify_cpp = fake_verify_cpp
+    api_mod.run_cpp_static_analysis = fake_static
+    api_mod.verify_cpp_sanitized = fake_sanitized
+    api_mod.run_unit_suite = fake_unit
+    api_mod.run_boundary_suite = fake_boundary
+    api_mod.compute_available_tools = lambda **kw: {"compile", "static", "unit", "boundary", "asan", "ubsan", "minimizer"}
+    orig_execute = api_mod.execute_verification_pipeline
+
+    def e2e_execute_wrapper(*args: Any, **kwargs: Any) -> Any:
+        kwargs["isolated"] = True
+        kwargs["available_tools"] = {"compile", "static", "unit", "boundary", "asan", "ubsan", "minimizer"}
+        runners = dict(kwargs.get("runners") or {})
+        runners["validate_generated_against_index"] = fake_ast
+        kwargs["runners"] = runners
+        return orig_execute(*args, **kwargs)
+
+    api_mod.execute_verification_pipeline = e2e_execute_wrapper
+
+
 def main() -> None:
+    if not _real_linux_sandbox_ready():
+        _install_e2e_harness_runners()
     db_path = Path(os.environ["VERISPEC_DB_PATH"]).resolve()
     port = int(os.environ.get("VERISPEC_E2E_PORT", "8765"))
     app = create_app(db_path)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import math
 import re
 import secrets
@@ -15,8 +16,13 @@ from hypothesis import errors as hypothesis_errors
 from hypothesis import seed as hypothesis_seed
 from hypothesis import strategies as st
 
-from .expressions import ExpressionError, to_cpp_expression
-from .sandbox import verify_cpp, verify_cpp_rapidcheck
+from .expressions import (
+    ExpressionError,
+    parse_restricted_expression,
+    to_cpp_expression,
+    to_z3_expression,
+)
+from .sandbox import verify_cpp_rapidcheck, verify_cpp_translation_units
 
 _FLT_MAX = 3.4028234663852886e+38
 
@@ -176,14 +182,288 @@ def _validated_tol(raw: Any, default_val: float, name: str) -> float:
     return val
 
 
-def build_unit_harness(spec: dict[str, Any], cases: Sequence[dict[str, Any]], *,
-                       fail_fast: bool = False) -> tuple[str, str]:
+def _strip_comments_strings_and_macros(source: str) -> str:
+    """Replace C++ comments, string/char literals, and preprocessor lines with spaces while preserving line structure."""
+    out: list[str] = []
+    n = len(source)
+    i = 0
+    in_preproc = False
+    at_line_start = True
+    while i < n:
+        ch = source[i]
+        if in_preproc:
+            if ch == "\\" and i + 1 < n and source[i + 1] == "\n":
+                out.append(" \n")
+                i += 2
+                continue
+            if ch == "\n":
+                in_preproc = False
+                at_line_start = True
+                out.append("\n")
+            else:
+                out.append(" ")
+            i += 1
+            continue
+        if ch == "\n":
+            at_line_start = True
+            out.append("\n")
+            i += 1
+            continue
+        if at_line_start and ch == "#":
+            in_preproc = True
+            at_line_start = False
+            out.append(" ")
+            i += 1
+            continue
+        if not ch.isspace():
+            at_line_start = False
+        if ch == "/" and i + 1 < n and source[i + 1] == "/":
+            while i < n and source[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and source[i + 1] == "*":
+            out.append("  ")
+            i += 2
+            while i < n - 1 and not (source[i] == "*" and source[i + 1] == "/"):
+                out.append("\n" if source[i] == "\n" else " ")
+                if source[i] == "\n":
+                    at_line_start = True
+                i += 1
+            if i < n:
+                out.extend(" " * min(2, n - i))
+                i += 2
+            continue
+        if ch in {'"', "'"}:
+            quote = ch
+            out.append(" ")
+            i += 1
+            while i < n:
+                c = source[i]
+                if c == "\\":
+                    out.append(" ")
+                    if i + 1 < n:
+                        out.append("\n" if source[i + 1] == "\n" else " ")
+                    i += 2
+                    continue
+                out.append("\n" if c == "\n" else " ")
+                i += 1
+                if c == quote:
+                    break
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _split_top_level_params(inner: str) -> list[str]:
+    stripped = inner.strip()
+    if not stripped or stripped == "void":
+        return []
+    parts: list[str] = []
+    cur: list[str] = []
+    angle = paren = bracket = 0
+    for ch in stripped:
+        if ch == "<":
+            angle += 1
+        elif ch == ">" and angle > 0:
+            angle -= 1
+        elif ch == "(":
+            paren += 1
+        elif ch == ")" and paren > 0:
+            paren -= 1
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]" and bracket > 0:
+            bracket -= 1
+        elif ch == "," and angle == 0 and paren == 0 and bracket == 0:
+            parts.append("".join(cur).strip())
+            cur = []
+            continue
+        cur.append(ch)
+    parts.append("".join(cur).strip())
+    return parts
+
+
+def _extract_candidate_param_decls(source: str, function: str, expected_arity: int) -> list[str] | None:
+    """Inspect candidate definitions to detect const-ref parameter ABI (never accepting mismatched value types)."""
+    cleaned = _strip_comments_strings_and_macros(source)
+    leaf = function.split("::")[-1]
+    pattern = re.compile(rf"(?<![\w:~]){re.escape(leaf)}\s*\(")
+    fallback: list[str] | None = None
+    for match in pattern.finditer(cleaned):
+        idx = match.end()
+        depth = 1
+        while idx < len(cleaned) and depth > 0:
+            if cleaned[idx] == "(":
+                depth += 1
+            elif cleaned[idx] == ")":
+                depth -= 1
+            idx += 1
+        if depth != 0:
+            continue
+        param_blob = cleaned[match.end():idx - 1]
+        tail = cleaned[idx:].lstrip()
+        # Require a function definition body ('{' after optional qualifiers), ignoring calls/prototypes.
+        tail = re.sub(r"^(?:const|volatile|final|override)\b\s*", "", tail).lstrip()
+        if tail.startswith("noexcept"):
+            tail = tail[len("noexcept"):].lstrip()
+            if tail.startswith("("):
+                ndepth = 1
+                nidx = 1
+                while nidx < len(tail) and ndepth > 0:
+                    if tail[nidx] == "(":
+                        ndepth += 1
+                    elif tail[nidx] == ")":
+                        ndepth -= 1
+                    nidx += 1
+                tail = tail[nidx:].lstrip()
+        if not tail.startswith("{"):
+            continue
+        params = _split_top_level_params(param_blob)
+        if len(params) != expected_arity:
+            continue
+        prefix = cleaned[max(0, match.start() - len(function)):match.end()]
+        if "::" in function and prefix.endswith(f"{function}("):
+            return params
+        if fallback is None:
+            fallback = params
+    return fallback
+
+
+def _cand_param_matches_base(cand_param: str, base_cpp_type: str) -> bool:
+    cand = cand_param.strip()
+    if not cand:
+        return False
+    stripped_name = re.sub(r"(?:(?<=[\s&*>]))[A-Za-z_]\w*(?:\s*=[\s\S]+)?$", "", cand).strip()
+    for variant in (cand, stripped_name):
+        if not variant:
+            continue
+        try:
+            if _canonical_cpp_type(normalize_type(variant)) == base_cpp_type:
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _forward_declaration(spec: dict[str, Any], candidate_source: str | None = None) -> str:
+    """Emit a C++17 forward declaration from the approved spec for separate-translation-unit linking."""
+    function, parameter_types, result_type = _specification_fields(spec)
+    raw_params = list(spec.get("parameter_types") or [])
+    cand_params = (
+        _extract_candidate_param_decls(candidate_source, function, len(parameter_types))
+        if candidate_source
+        else None
+    )
+    param_decls: list[str] = []
+    for index, kind in enumerate(parameter_types):
+        base = _canonical_cpp_type(kind)
+        raw_spec = str(raw_params[index]) if index < len(raw_params) else ""
+        spec_const_ref = bool(re.search(r"\bconst\b", raw_spec)) and "&" in raw_spec and "&&" not in raw_spec
+        cand_const_ref = False
+        if not spec_const_ref and cand_params is not None:
+            cand = cand_params[index]
+            if (
+                re.search(r"\bconst\b", cand)
+                and "&" in cand
+                and "&&" not in cand
+                and _cand_param_matches_base(cand, base)
+            ):
+                cand_const_ref = True
+        param_decls.append(f"const {base}&" if (spec_const_ref or cand_const_ref) else base)
+
+    parts = function.split("::")
+    ret_cpp = _canonical_cpp_type(result_type)
+    decl = f"{ret_cpp} {parts[-1]}({', '.join(param_decls)});"
+    for ns in reversed(parts[:-1]):
+        decl = f"namespace {ns} {{ {decl} }}"
+    return decl
+
+
+def _assert_meaningful_property(
+    expression: str,
+    parameter_types: Sequence[str],
+    result_type: str,
+    allowed_names: set[str],
+    *,
+    reference_expression: str | None = None,
+) -> None:
+    """Reject empty/non-result/tautological properties (e.g. 'result >= 0 or result < 0') via AST + Z3."""
+    try:
+        parsed = parse_restricted_expression(expression, allowed_names)
+    except ExpressionError as exc:
+        raise TestOracleError(str(exc)) from exc
+    used_names = {node.id for node in ast.walk(parsed) if isinstance(node, ast.Name)}
+    if "result" not in used_names:
+        raise TestOracleError(
+            "Property expression must reference 'result' so it validates observed program output rather than input identities."
+        )
+
+    import z3
+
+    z3_vars: dict[str, Any] = {}
+    domain_constraints: list[Any] = []
+    for index, kind in enumerate(parameter_types):
+        name = f"arg{index}"
+        if name not in allowed_names:
+            continue
+        if kind in _BOOL_TYPES:
+            z3_vars[name] = z3.Bool(name)
+        elif kind in _INT_LIMITS:
+            var = z3.Int(name)
+            low, high = _INT_LIMITS[kind]
+            z3_vars[name] = var
+            domain_constraints.append(z3.And(var >= low, var <= high))
+        else:
+            z3_vars[name] = z3.Int(name)
+
+    for out_name in ("result", "reference", "transformed_result"):
+        if out_name not in allowed_names:
+            continue
+        if result_type in _BOOL_TYPES:
+            z3_vars[out_name] = z3.Bool(out_name)
+        elif result_type in _INT_LIMITS:
+            var = z3.Int(out_name)
+            low, high = _INT_LIMITS[result_type]
+            z3_vars[out_name] = var
+            domain_constraints.append(z3.And(var >= low, var <= high))
+        else:
+            z3_vars[out_name] = z3.Int(out_name)
+
+    try:
+        if reference_expression and "reference" in z3_vars:
+            arg_vars = {k: v for k, v in z3_vars.items() if k.startswith("arg")}
+            ref_z3 = to_z3_expression(reference_expression, arg_vars)
+            domain_constraints.append(z3_vars["reference"] == ref_z3)
+        prop_z3 = to_z3_expression(expression, z3_vars)
+    except ExpressionError as exc:
+        raise TestOracleError(str(exc)) from exc
+
+    prop_bool = prop_z3 if z3.is_bool(prop_z3) else (prop_z3 != 0)
+    solver = z3.Solver()
+    solver.set("timeout", 2000)
+    solver.add(*domain_constraints, z3.Not(prop_bool))
+    if solver.check() == z3.unsat:
+        raise TestOracleError(
+            "Property expression is a tautology (always true across the declared return/parameter domain) and cannot verify behavior."
+        )
+
+
+def build_unit_harness(
+    spec: dict[str, Any],
+    cases: Sequence[dict[str, Any]],
+    *,
+    fail_fast: bool = False,
+    candidate_source: str | None = None,
+) -> tuple[str, str]:
     if not cases or len(cases) > 500:
         raise TestOracleError("A unit suite must contain 1 to 500 test cases.")
     function, parameter_types, result_type = _specification_fields(spec)
     nonce = secrets.token_hex(12)
-    lines = ["#include <cmath>", "#include <cstdint>", "#include <iostream>", "#include <limits>",
-             "#include <string>", "#include <vector>",
+    forward_decl = _forward_declaration(spec, candidate_source)
+    lines = ["#include <cmath>", "#include <cstddef>", "#include <cstdint>", "#include <iostream>", "#include <limits>",
+             "#include <string>", "#include <vector>", forward_decl,
              "int main() {", "  int checks = 0;"]
     ret_vec_elem = _vector_element(result_type)
     for index, case in enumerate(cases):
@@ -246,16 +526,15 @@ def build_unit_harness(spec: dict[str, Any], cases: Sequence[dict[str, Any]], *,
     return "\n".join(lines), nonce
 
 
-def _combine_candidate_and_harness(source: str, harness: str, nonce: str) -> str:
-    candidate_entrypoint = f"verispec_candidate_entry_{nonce}"
-    return f"#define main {candidate_entrypoint}\n{source}\n#undef main\n{harness}"
-
-
 def run_unit_suite(spec: dict[str, Any], source: str, cases: Sequence[dict[str, Any]], *,
                    timeout_seconds: int = 30, fail_fast: bool = False) -> dict[str, Any]:
-    harness, nonce = build_unit_harness(spec, cases, fail_fast=fail_fast)
-    run = verify_cpp(_combine_candidate_and_harness(source, harness, nonce), timeout_seconds=timeout_seconds,
-                     run_seconds=min(timeout_seconds, 10))
+    harness, nonce = build_unit_harness(spec, cases, fail_fast=fail_fast, candidate_source=source)
+    run = verify_cpp_translation_units(
+        source,
+        harness,
+        timeout_seconds=timeout_seconds,
+        run_seconds=min(timeout_seconds, 10),
+    )
     markers = [f"VSPEC_{nonce}_{index}" for index in range(len(cases))]
     passed = [marker + "_PASS" in run.get("stdout", "") for marker in markers]
     failed = [marker + "_FAIL" in run.get("stdout", "") for marker in markers]
@@ -274,7 +553,8 @@ def run_unit_suite(spec: dict[str, Any], source: str, cases: Sequence[dict[str, 
     return {"mode": "unit", "status": status, "case_count": len(cases),
             "passed_cases": sum(passed), "failed_cases": sum(failed), "case_results": results,
             "execution": run,
-            "test_provenance": "Caller-supplied expected values; VeriSpec generated only the bounded C++ harness.",
+            "translation_unit_isolation": "Candidate and harness compile as separate C++17 translation units.",
+            "test_provenance": "Caller-supplied expected values; VeriSpec generated only the bounded separate-TU C++ harness.",
             "scope": "Observed function results for explicit cases in the configured sandbox."}
 
 
@@ -284,20 +564,21 @@ def generate_integer_examples(
     examples: int,
     seed: int,
     parameter_types: Sequence[str] | None = None,
-) -> list[tuple[int, ...]]:
+) -> list[tuple[int | bool, ...]]:
     if not bounds or len(bounds) > 32 or not 1 <= examples <= 2000:
         raise TestOracleError("Property generation requires 1-32 integer ranges and 1-2000 examples.")
     if parameter_types is not None and len(parameter_types) != len(bounds):
         raise TestOracleError(
             f"Property generation received {len(bounds)} parameter ranges for {len(parameter_types)} parameters."
         )
-    strategies = []
+    strategies: list[st.SearchStrategy[int | bool]] = []
     for index, bound in enumerate(bounds):
         low, high = bound.get("minimum"), bound.get("maximum")
         if isinstance(low, bool) or isinstance(high, bool) or not isinstance(low, int) or not isinstance(high, int) or low > high:
             raise TestOracleError(f"Parameter range {index + 1} is invalid.")
         if low < -(2**63) or high > 2**64 - 1:
             raise TestOracleError(f"Parameter range {index + 1} exceeds supported integer widths.")
+        norm: str | None = None
         if parameter_types is not None:
             norm = normalize_type(str(parameter_types[index]))
             if norm in _INT_LIMITS:
@@ -311,9 +592,17 @@ def generate_integer_examples(
                     raise TestOracleError(f"Parameter range {index + 1} [{low}, {high}] exceeds Boolean bounds [0, 1].")
             else:
                 raise TestOracleError(f"Property generation does not support range for parameter type {norm!r}.")
-        strategies.append(st.integers(min_value=low, max_value=high))
+        if norm in _BOOL_TYPES:
+            if low == 0 and high == 0:
+                strategies.append(st.just(False))
+            elif low == 1 and high == 1:
+                strategies.append(st.just(True))
+            else:
+                strategies.append(st.booleans())
+        else:
+            strategies.append(st.integers(min_value=low, max_value=high))
     strategy = st.tuples(*strategies)
-    values: list[tuple[int, ...]] = []
+    values: list[tuple[int | bool, ...]] = []
 
     @hypothesis_seed(seed)
     @settings(
@@ -324,7 +613,7 @@ def generate_integer_examples(
         suppress_health_check=list(HealthCheck),
     )
     @given(strategy)
-    def collect(args: tuple[int, ...]) -> None:
+    def collect(args: tuple[int | bool, ...]) -> None:
         values.append(args)
 
     try:
@@ -334,9 +623,10 @@ def generate_integer_examples(
     return values
 
 
-def build_property_harness(spec: dict[str, Any], examples: Sequence[Sequence[int]], expression: str,
+def build_property_harness(spec: dict[str, Any], examples: Sequence[Sequence[int | bool]], expression: str,
                            *, reference_expression: str | None = None,
-                           transformed_arguments: Sequence[Sequence[int]] | None = None) -> tuple[str, str]:
+                           transformed_arguments: Sequence[Sequence[int | bool]] | None = None,
+                           candidate_source: str | None = None) -> tuple[str, str]:
     function, parameter_types, result_type = _specification_fields(spec)
     if not parameter_types:
         raise TestOracleError("Property generation requires at least one parameter.")
@@ -351,6 +641,9 @@ def build_property_harness(spec: dict[str, Any], examples: Sequence[Sequence[int
         allowed.add("reference")
     if transformed_arguments is not None:
         allowed.add("transformed_result")
+    _assert_meaningful_property(
+        expression, parameter_types, result_type, allowed, reference_expression=reference_expression
+    )
     try:
         compiled_expression = to_cpp_expression(expression, allowed)
         base_ref_expr = (
@@ -363,7 +656,8 @@ def build_property_harness(spec: dict[str, Any], examples: Sequence[Sequence[int
     if transformed_arguments is not None and len(transformed_arguments) != len(examples):
         raise TestOracleError("Transformed examples must match the generated example count.")
     nonce = secrets.token_hex(12)
-    lines = ["#include <cstdint>", "#include <iostream>", "int main() {", "  int checks = 0;"]
+    forward_decl = _forward_declaration(spec, candidate_source)
+    lines = ["#include <cstddef>", "#include <cstdint>", "#include <iostream>", "#include <string>", "#include <vector>", forward_decl, "int main() {", "  int checks = 0;"]
     for index, args in enumerate(examples):
         if len(args) != len(parameter_types):
             raise TestOracleError(f"Property example {index + 1} has the wrong number of arguments.")
@@ -404,15 +698,20 @@ def build_property_harness(spec: dict[str, Any], examples: Sequence[Sequence[int
 def run_generated_property_suite(spec: dict[str, Any], source: str, bounds: Sequence[dict[str, int]],
                                  expression: str, *, examples: int = 100, seed: int = 0,
                                  mode: str = "property", reference_expression: str | None = None,
-                                 transformed_arguments: Sequence[Sequence[int]] | None = None,
+                                 transformed_arguments: Sequence[Sequence[int | bool]] | None = None,
                                  timeout_seconds: int = 30) -> dict[str, Any]:
     _, parameter_types, _ = _specification_fields(spec)
     generated = generate_integer_examples(bounds, examples=examples, seed=seed, parameter_types=parameter_types)
     harness, nonce = build_property_harness(spec, generated, expression,
                                             reference_expression=reference_expression,
-                                            transformed_arguments=transformed_arguments)
-    run = verify_cpp(_combine_candidate_and_harness(source, harness, nonce), timeout_seconds=timeout_seconds,
-                     run_seconds=min(timeout_seconds, 10))
+                                            transformed_arguments=transformed_arguments,
+                                            candidate_source=source)
+    run = verify_cpp_translation_units(
+        source,
+        harness,
+        timeout_seconds=timeout_seconds,
+        run_seconds=min(timeout_seconds, 10),
+    )
     marker_prefix = f"VSPEC_{nonce}_"
     output_lines = run.get("stdout", "").splitlines()
     passed = sum(line.startswith(marker_prefix) and line.endswith("_PASS") for line in output_lines)
@@ -427,6 +726,7 @@ def run_generated_property_suite(spec: dict[str, Any], source: str, bounds: Sequ
             "passed_examples": passed, "failure_marker": failed[0] if failed else None,
             "input_ranges": list(bounds), "property_expression": expression,
             "reference_expression": reference_expression, "execution": run,
+            "translation_unit_isolation": "Candidate and property harness compile as separate C++17 translation units.",
             "test_provenance": "Hypothesis-generated arguments; caller supplied the property or reference expression.",
             "scope": "Bounded property checks against generated integer/Boolean examples; not a proof over all inputs."}
 
@@ -553,7 +853,8 @@ def run_mutation_suite(spec: dict[str, Any], source: str, cases: Sequence[dict[s
     if baseline["status"] != "PASS":
         return {"mode": "mutation", "status": "BASELINE_NOT_PASSING", "baseline": baseline,
                 "total_generated": 0, "executed": 0, "killed": 0, "survived": 0,
-                "invalid": 0, "suspected_equivalent": 0, "blocked": 0, "mutants": []}
+                "invalid": 0, "suspected_equivalent": 0, "blocked": 0, "timeout": 0,
+                "unclassified": 0, "mutants": []}
     baseline_sig = _token_signature(source)
     mutants = generate_mutations(source, limit=limit)
     rows: list[dict[str, Any]] = []
@@ -569,21 +870,28 @@ def run_mutation_suite(spec: dict[str, Any], source: str, cases: Sequence[dict[s
             continue
         result = run_unit_suite(spec, mutated_source, cases,
                                 timeout_seconds=max(1, min(timeout_seconds, int(remaining))))
-        # A timed-out mutant indicates an introduced hang / infinite loop caught by the verification timeout.
-        status = (
-            "BLOCKED"
-            if result["status"] == "BLOCKED"
-            else "KILLED"
-            if result["status"] == "TIMEOUT"
-            else "INVALID"
-            if result["status"] == "COMPILE_FAILED"
-            else "SURVIVED"
-            if result["status"] == "PASS"
-            else "KILLED"
-        )
+        run_status = str(result.get("status") or "")
+        raw_exec = result.get("execution")
+        exec_info: dict[str, Any] = raw_exec if isinstance(raw_exec, dict) else {}
+        timed_out_stage = str(exec_info.get("timed_out_stage") or "")
+        if run_status == "PASS":
+            status = "SURVIVED"
+        elif run_status in {"FAILED", "FAILED_RUNTIME", "RUN_FAILED"}:
+            status = "KILLED"
+        elif run_status == "COMPILE_FAILED":
+            status = "INVALID"
+        elif run_status == "BLOCKED":
+            status = "BLOCKED"
+        elif run_status == "TIMEOUT":
+            # Only runtime hangs indicate a mutant-induced infinite loop; compilation timeouts are tracked separately.
+            status = "KILLED" if timed_out_stage == "runtime" else "TIMEOUT"
+        elif run_status in {"INCONCLUSIVE", "UNSUPPORTED", "CANCELLED"}:
+            status = "UNCLASSIFIED"
+        else:
+            status = "UNCLASSIFIED"
         rows.append({"mutation": mutation.__dict__, "status": status, "result": result})
     counts = {status.lower(): sum(row["status"] == status for row in rows)
-              for status in ("KILLED", "SURVIVED", "INVALID", "SUSPECTED_EQUIVALENT", "BLOCKED", "NOT_RUN")}
+              for status in ("KILLED", "SURVIVED", "INVALID", "SUSPECTED_EQUIVALENT", "BLOCKED", "TIMEOUT", "UNCLASSIFIED", "NOT_RUN")}
     denominator = counts["killed"] + counts["survived"]
     limitations = [
         "Token/statement fallback mutator covers relational, boundary, arithmetic, boolean, return-value, and simple statement deletion.",
@@ -591,7 +899,8 @@ def run_mutation_suite(spec: dict[str, Any], source: str, cases: Sequence[dict[s
     ]
     if denominator == 0:
         limitations.append("Zero valid/compilable mutants were evaluated; mutation analysis does not establish test-oracle strength.")
-    exec_status = "COMPLETED" if not counts["blocked"] and not counts["not_run"] else "PARTIAL"
+    incomplete = counts["blocked"] or counts["not_run"] or counts["timeout"] or counts["unclassified"]
+    exec_status = "COMPLETED" if not incomplete else "PARTIAL"
     adequacy_status = "INSUFFICIENT_NO_VALID_MUTANTS" if denominator == 0 else "EVALUATED"
     return {"mode": "mutation", "status": exec_status,
             "execution_status": exec_status,
@@ -601,7 +910,9 @@ def run_mutation_suite(spec: dict[str, Any], source: str, cases: Sequence[dict[s
             "coverage_strength": adequacy_status,
             "killed": counts["killed"], "survived": counts["survived"], "invalid": counts["invalid"],
             "suspected_equivalent": counts["suspected_equivalent"],
-            "blocked": counts["blocked"], "mutation_score": counts["killed"] / denominator if denominator else None,
+            "blocked": counts["blocked"], "timeout": counts["timeout"],
+            "unclassified": counts["unclassified"],
+            "mutation_score": counts["killed"] / denominator if denominator else None,
             "not_run": counts["not_run"], "time_budget_seconds": time_budget_seconds,
             "elapsed_seconds": time.perf_counter() - started,
             "mull_compatibility": f"Mull is unavailable or not configured on this host (clang++={shutil.which('clang++') or 'none'}); using bounded VeriSpec C++ fallback mutator.",
@@ -626,6 +937,7 @@ def run_rapidcheck_suite(spec: dict[str, Any], source: str, property_expression:
     if result_type not in _INT_LIMITS and result_type not in _BOOL_TYPES:
         raise TestOracleError("RapidCheck property expression currently supports integral or Boolean return types.")
     allowed = {f"arg{i}" for i in range(len(parameter_types))} | {"result"}
+    _assert_meaningful_property(property_expression, parameter_types, result_type, allowed)
     try:
         compiled = to_cpp_expression(property_expression, allowed)
     except ExpressionError as exc:
@@ -638,13 +950,16 @@ def run_rapidcheck_suite(spec: dict[str, Any], source: str, property_expression:
     rc_config = f"max_success={int(max_success)}"
     if seed is not None:
         rc_config += f" seed={int(seed)}"
+    forward_decl = _forward_declaration(spec, source)
     harness = "\n".join([
         "#include <rapidcheck.h>",
+        "#include <cstddef>",
         "#include <cstdint>",
         "#include <cstdlib>",
         "#include <iostream>",
         "#include <string>",
         "#include <vector>",
+        forward_decl,
         "int main() {",
         f"  setenv(\"RC_PARAMS\", \"{rc_config}\", 1);",
         f"  const bool ok = rc::check(\"{nonce}\", []({params_sig}) {{",
@@ -655,8 +970,12 @@ def run_rapidcheck_suite(spec: dict[str, Any], source: str, property_expression:
         "  return ok ? 0 : 1;",
         "}",
     ])
-    combined = _combine_candidate_and_harness(source, harness, nonce)
-    run = verify_cpp_rapidcheck(combined, timeout_seconds=timeout_seconds, run_seconds=min(timeout_seconds, 15))
+    run = verify_cpp_rapidcheck(
+        source,
+        harness_source=harness,
+        timeout_seconds=timeout_seconds,
+        run_seconds=min(timeout_seconds, 15),
+    )
     stdout_text = run.get("stdout") or ""
     status = (
         ("PASS" if f"VSPEC_RC_PASS_{nonce}" in stdout_text else "INCONCLUSIVE")
@@ -757,7 +1076,8 @@ def run_boundary_suite(
             }
 
         nonce = uuid4().hex[:12]
-        lines = ["#include <cstdint>", "#include <iostream>", "#include <limits>", "#include <string>", "#include <vector>", "int main() {"]
+        forward_decl = _forward_declaration(spec, source)
+        lines = ["#include <cstddef>", "#include <cstdint>", "#include <iostream>", "#include <limits>", "#include <string>", "#include <vector>", forward_decl, "int main() {"]
         for idx, args in enumerate(arg_sets):
             call_parts = []
             for pos, (val, ptype) in enumerate(zip(args, param_types, strict=True)):
@@ -775,8 +1095,12 @@ def run_boundary_suite(
         }
     lines.append(f'  std::cout << "BOUNDARY_COMPLETE_{nonce}\\n";')
     lines.append("  return 0;\n}")
-    combined = _combine_candidate_and_harness(source, "\n".join(lines), f"bnd_{nonce}")
-    run = verify_cpp(combined, timeout_seconds=timeout_seconds, run_seconds=min(timeout_seconds, 8))
+    run = verify_cpp_translation_units(
+        source,
+        "\n".join(lines),
+        timeout_seconds=timeout_seconds,
+        run_seconds=min(timeout_seconds, 8),
+    )
     stdout = run.get("stdout", "") or ""
     if run.get("status") == "PASS":
         status = "PASS" if f"BOUNDARY_COMPLETE_{nonce}" in stdout else "INCONCLUSIVE"
@@ -791,6 +1115,7 @@ def run_boundary_suite(
         "sample_vectors": arg_sets[:3],
         "elapsed_seconds": run.get("elapsed_seconds", 0.0),
         "execution": run,
+        "translation_unit_isolation": "Candidate and boundary harness compile as separate C++17 translation units.",
         "test_provenance": "VeriSpec deterministic type-derived boundary & empty/negative/duplicate inputs.",
         "scope": "Executes deterministic boundary inputs in the sandbox to detect runtime crashes, aborts, or hangs; does not assert return values without an oracle.",
     }

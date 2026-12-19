@@ -186,15 +186,82 @@ def sanitize_compile_flags(
     return safe
 
 
-def _with_ast_limits(command: list[str], *, timeout_seconds: int) -> list[str]:
+def _prepare_ast_limits(command: list[str], *, timeout_seconds: int) -> tuple[list[str], bool, str | None]:
     """Wrap Linux AST extraction subprocesses with OS CPU/memory bounds via prlimit when present."""
     if os.name != "posix":
-        return command
+        return command, False, "Windows host lacks POSIX prlimit; wall-clock timeout enforced without OS RLIMIT_AS."
     prlimit = shutil.which("prlimit")
     if not prlimit:
-        return command
+        if os.getenv("VERISPEC_REQUIRE_PRLIMIT", "").strip().lower() in {"1", "true", "yes"}:
+            raise RuntimeError("VERISPEC_REQUIRE_PRLIMIT=1 requires POSIX prlimit on PATH.")
+        return command, False, "POSIX prlimit utility is unavailable; AST subprocess executed with wall-clock timeout only."
     cpu = max(1, int(timeout_seconds))
-    return [prlimit, f"--cpu={cpu}:{cpu + 1}", "--as=2000000000:2000000000", "--core=0:0", "--", *command]
+    return [prlimit, f"--cpu={cpu}:{cpu + 1}", "--as=2000000000:2000000000", "--core=0:0", "--", *command], True, None
+
+
+def _with_ast_limits(command: list[str], *, timeout_seconds: int) -> list[str]:
+    """Wrap Linux AST extraction subprocesses with OS CPU/memory bounds via prlimit when present."""
+    cmd, _, _ = _prepare_ast_limits(command, timeout_seconds=timeout_seconds)
+    return cmd
+
+
+def _kill_ast_process_tree(process: subprocess.Popen[bytes]) -> None:
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, shell=False, check=False)
+        return
+    try:
+        import signal
+        killpg = getattr(os, "killpg", None)
+        sigkill = getattr(signal, "SIGKILL", None)
+        if killpg is not None and sigkill is not None:
+            killpg(process.pid, sigkill)
+        else:
+            process.kill()
+    except OSError:
+        process.kill()
+
+
+def _run_bounded_ast_process(
+    command: list[str],
+    *,
+    cwd: Path,
+    timeout_seconds: int,
+    max_stdout_bytes: int,
+    max_stderr_bytes: int = 2_000_000,
+) -> tuple[int, Path, Path, tempfile.TemporaryDirectory[str], bool, bool, str | None]:
+    """Execute an AST subprocess spooling stdout/stderr to bounded temporary files."""
+    limited_cmd, limits_enforced, limit_note = _prepare_ast_limits(command, timeout_seconds=timeout_seconds)
+    temp_dir = tempfile.TemporaryDirectory(prefix="verispec-ast-out-", ignore_cleanup_errors=True)
+    stdout_path = Path(temp_dir.name) / "stdout.txt"
+    stderr_path = Path(temp_dir.name) / "stderr.txt"
+    with stdout_path.open("wb") as out, stderr_path.open("wb") as err:
+        popen_kwargs: dict[str, Any] = {
+            "cwd": cwd, "stdin": subprocess.DEVNULL,
+            "stdout": out, "stderr": err, "shell": False,
+        }
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        else:
+            popen_kwargs["start_new_session"] = True
+        process = subprocess.Popen(limited_cmd, **popen_kwargs)
+        deadline = time.monotonic() + timeout_seconds
+        oversized = False
+        timed_out = False
+        while process.poll() is None:
+            try:
+                if stdout_path.stat().st_size > max_stdout_bytes or stderr_path.stat().st_size > max_stderr_bytes:
+                    oversized = True
+                    _kill_ast_process_tree(process)
+                    break
+            except OSError:
+                pass
+            if time.monotonic() >= deadline:
+                timed_out = True
+                _kill_ast_process_tree(process)
+                break
+            time.sleep(0.05)
+        rc = process.wait(timeout=5)
+    return rc, stdout_path, stderr_path, temp_dir, oversized, timed_out, (None if limits_enforced else limit_note)
 
 
 def _index_with_libtooling(
@@ -210,121 +277,137 @@ def _index_with_libtooling(
     source_size = source_path.stat().st_size
     extra_flags = [f for f in (compile_flags or []) if not f.startswith("-std=")]
     base_cmd = [tool_path, str(source_path), "--", "-std=c++17", *extra_flags, "-fsyntax-only"]
+    temp_dir: tempfile.TemporaryDirectory[str] | None = None
     try:
-        proc = subprocess.run(
-            _with_ast_limits(base_cmd, timeout_seconds=timeout_seconds),
+        rc, stdout_path, stderr_path, temp_dir, oversized, timed_out, limit_note = _run_bounded_ast_process(
+            base_cmd,
             cwd=source_path.parent,
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
-            shell=False,
-            check=False,
+            timeout_seconds=timeout_seconds,
+            max_stdout_bytes=MAX_AST_BYTES,
         )
-    except subprocess.TimeoutExpired:
-        return {"status": "TIMEOUT", "reason": "LibTooling AST extraction exceeded its time limit.",
-                "diagnostics": "", "semantic_ast": False, "compiler": tool_path,
-                "elapsed_seconds": time.perf_counter() - started}
+    except RuntimeError as exc:
+        return {"status": "UNAVAILABLE", "reason": str(exc), "diagnostics": "", "semantic_ast": False,
+                "compiler": tool_path, "resource_limits_enforced": False, "elapsed_seconds": time.perf_counter() - started}
     except OSError:
         return None
+    try:
+        elapsed = time.perf_counter() - started
+        diagnostics = stderr_path.read_text(encoding="utf-8", errors="replace")[:1_000_000] if stderr_path.is_file() else ""
+        if timed_out:
+            return {"status": "TIMEOUT", "reason": "LibTooling AST extraction exceeded its time limit.",
+                    "diagnostics": diagnostics, "semantic_ast": False, "compiler": tool_path,
+                    "resource_limits_enforced": limit_note is None, "resource_limit_note": limit_note,
+                    "elapsed_seconds": elapsed}
+        if oversized:
+            return {"status": "PARSE_FAILED", "reason": "LibTooling AST output exceeded bounded stream limit.",
+                    "diagnostics": diagnostics, "semantic_ast": False, "compiler": tool_path,
+                    "resource_limits_enforced": limit_note is None, "resource_limit_note": limit_note,
+                    "elapsed_seconds": elapsed}
+        if rc != 0:
+            return {"status": "PARSE_FAILED", "reason": "Clang LibTooling rejected the translation unit.",
+                    "diagnostics": diagnostics, "semantic_ast": False, "compiler": tool_path,
+                    "resource_limits_enforced": limit_note is None, "resource_limit_note": limit_note,
+                    "elapsed_seconds": elapsed}
 
-    elapsed = time.perf_counter() - started
-    diagnostics = (proc.stderr or "")[:1_000_000]
-    if proc.returncode != 0:
-        return {"status": "PARSE_FAILED", "reason": "Clang LibTooling rejected the translation unit.",
-                "diagnostics": diagnostics, "semantic_ast": False, "compiler": tool_path,
-                "elapsed_seconds": elapsed}
+        functions: list[dict[str, Any]] = []
+        methods: list[dict[str, Any]] = []
+        records: list[dict[str, Any]] = []
+        namespaces: list[dict[str, Any]] = []
+        raw_calls: list[dict[str, Any]] = []
+        references: list[dict[str, Any]] = []
 
-    functions: list[dict[str, Any]] = []
-    methods: list[dict[str, Any]] = []
-    records: list[dict[str, Any]] = []
-    namespaces: list[dict[str, Any]] = []
-    raw_calls: list[dict[str, Any]] = []
-    references: list[dict[str, Any]] = []
+        with stdout_path.open("r", encoding="utf-8", errors="replace") as out_stream:
+            for line in out_stream:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    item = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                kind = item.get("kind")
+                if kind == "namespace":
+                    namespaces.append({"name": item.get("name"), "location": {"line": item.get("line")}})
+                elif kind in {"function", "method"}:
+                    params = [{"name": None, "type": ptype} for ptype in (item.get("parameters") or [])]
+                    qual_params = ", ".join(item.get("parameters") or [])
+                    qual_type = f"{item.get('return_type', '')} ({qual_params})"
+                    full_name = str(item.get("name") or "")
+                    short_name = full_name.split("::")[-1]
+                    entry = {
+                        "kind": "FunctionDecl" if kind == "function" else "CXXMethodDecl",
+                        "name": short_name,
+                        "qualified_name": full_name,
+                        "qualified_type": qual_type,
+                        "parameters": params,
+                        "definition": bool(item.get("definition")),
+                        "location": {"line": item.get("line")},
+                        "implicit": False,
+                    }
+                    if kind == "function":
+                        functions.append(entry)
+                    else:
+                        methods.append(entry)
+                elif kind == "class":
+                    full_name = str(item.get("name") or "")
+                    short_name = full_name.split("::")[-1]
+                    records.append({
+                        "kind": "CXXRecordDecl",
+                        "tag": item.get("tag"),
+                        "name": short_name,
+                        "qualified_name": full_name,
+                        "complete_definition": True,
+                        "fields": item.get("fields") or [],
+                        "location": {"line": item.get("line")},
+                    })
+                elif kind == "call":
+                    full_name = str(item.get("name") or "")
+                    short_name = full_name.split("::")[-1]
+                    raw_calls.append({
+                        "name": short_name,
+                        "qualified_name": full_name,
+                        "qual_type": item.get("type"),
+                        "location": item.get("line"),
+                    })
+                elif kind in {"symbol_reference", "member_reference"}:
+                    full_name = str(item.get("name") or "")
+                    short_name = full_name.split("::")[-1]
+                    references.append({
+                        "kind": "DeclRefExpr" if kind == "symbol_reference" else "MemberExpr",
+                        "name": short_name,
+                        "qualified_name": full_name,
+                        "type": item.get("type"),
+                        "line": item.get("line"),
+                    })
 
-    for line in (proc.stdout or "").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            item = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        kind = item.get("kind")
-        if kind == "namespace":
-            namespaces.append({"name": item.get("name"), "location": {"line": item.get("line")}})
-        elif kind in {"function", "method"}:
-            params = [{"name": None, "type": ptype} for ptype in (item.get("parameters") or [])]
-            qual_params = ", ".join(item.get("parameters") or [])
-            qual_type = f"{item.get('return_type', '')} ({qual_params})"
-            full_name = str(item.get("name") or "")
-            short_name = full_name.split("::")[-1]
-            entry = {
-                "kind": "FunctionDecl" if kind == "function" else "CXXMethodDecl",
-                "name": short_name,
-                "qualified_name": full_name,
-                "qualified_type": qual_type,
-                "parameters": params,
-                "definition": bool(item.get("definition")),
-                "location": {"line": item.get("line")},
-                "implicit": False,
-            }
-            if kind == "function":
-                functions.append(entry)
-            else:
-                methods.append(entry)
-        elif kind == "class":
-            full_name = str(item.get("name") or "")
-            short_name = full_name.split("::")[-1]
-            records.append({
-                "kind": "CXXRecordDecl",
-                "tag": item.get("tag"),
-                "name": short_name,
-                "qualified_name": full_name,
-                "complete_definition": True,
-                "fields": item.get("fields") or [],
-                "location": {"line": item.get("line")},
-            })
-        elif kind == "call":
-            full_name = str(item.get("name") or "")
-            short_name = full_name.split("::")[-1]
-            raw_calls.append({
-                "name": short_name,
-                "qualified_name": full_name,
-                "qual_type": item.get("type"),
-                "location": item.get("line"),
-            })
-        elif kind in {"symbol_reference", "member_reference"}:
-            full_name = str(item.get("name") or "")
-            short_name = full_name.split("::")[-1]
-            references.append({
-                "kind": "DeclRefExpr" if kind == "symbol_reference" else "MemberExpr",
-                "name": short_name,
-                "qualified_name": full_name,
-                "type": item.get("type"),
-                "line": item.get("line"),
-            })
-
-    symbols = {item["name"] for item in functions + methods if item.get("name")}
-    calls = [{**c, "known_local_symbol": c["name"] in symbols} for c in raw_calls]
-    return {
-        "status": "PASS",
-        "semantic_ast": True,
-        "engine": "verispec-ast-lock (Clang LibTooling)",
-        "libtooling_binary_available": True,
-        "compiler": tool_path,
-        "source_path": str(source_path),
-        "source_bytes": source_size,
-        "elapsed_seconds": elapsed,
-        "namespaces": namespaces,
-        "includes": includes,
-        "functions": functions,
-        "methods": methods,
-        "records": records,
-        "calls": calls,
-        "references": references,
-        "diagnostics": diagnostics[:20_000],
-        "limits": {"source_bytes": MAX_SOURCE_BYTES, "ast_bytes": MAX_AST_BYTES, "timeout_seconds": timeout_seconds},
-    }
+        symbols = {item["name"] for item in functions + methods if item.get("name")}
+        calls = [{**c, "known_local_symbol": c["name"] in symbols} for c in raw_calls]
+        result_lt: dict[str, Any] = {
+            "status": "PASS",
+            "semantic_ast": True,
+            "engine": "verispec-ast-lock (Clang LibTooling)",
+            "libtooling_binary_available": True,
+            "compiler": tool_path,
+            "source_path": str(source_path),
+            "source_bytes": source_size,
+            "elapsed_seconds": elapsed,
+            "namespaces": namespaces,
+            "includes": includes,
+            "functions": functions,
+            "methods": methods,
+            "records": records,
+            "calls": calls,
+            "references": references,
+            "diagnostics": diagnostics[:20_000],
+            "resource_limits_enforced": limit_note is None,
+            "limits": {"source_bytes": MAX_SOURCE_BYTES, "ast_bytes": MAX_AST_BYTES, "timeout_seconds": timeout_seconds},
+        }
+        if limit_note:
+            result_lt["resource_limit_note"] = limit_note
+        return result_lt
+    finally:
+        if temp_dir is not None:
+            temp_dir.cleanup()
 
 
 def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
@@ -364,10 +447,14 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
     with tempfile.TemporaryDirectory(prefix="verispec-ast-", ignore_cleanup_errors=True) as temporary:
         output_path = Path(temporary) / "ast.json"
         error_path = Path(temporary) / "diagnostics.txt"
-        command = _with_ast_limits([
-            compiler, "-std=c++17", *extra_non_std, "-fsyntax-only", "-fno-color-diagnostics",
-            "-Xclang", "-ast-dump=json", str(source_path),
-        ], timeout_seconds=timeout_seconds)
+        try:
+            command, clang_limits_enforced, clang_limit_note = _prepare_ast_limits([
+                compiler, "-std=c++17", *extra_non_std, "-fsyntax-only", "-fno-color-diagnostics",
+                "-Xclang", "-ast-dump=json", str(source_path),
+            ], timeout_seconds=timeout_seconds)
+        except RuntimeError as exc:
+            return {"status": "UNAVAILABLE", "reason": str(exc), "semantic_ast": False,
+                    "compiler": compiler, "resource_limits_enforced": False}
         with output_path.open("wb") as out, error_path.open("wb") as err:
             try:
                 popen_kwargs: dict[str, Any] = {
@@ -583,7 +670,7 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
                     "line": loc.get("line") if isinstance(loc, dict) else None,
                 })
 
-    return {
+    result_clang: dict[str, Any] = {
         "status": "PASS",
         "semantic_ast": True,
         "engine": "clang++ -Xclang -ast-dump=json",
@@ -600,8 +687,12 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
         "calls": calls,
         "references": references,
         "diagnostics": diagnostics[:20_000],
+        "resource_limits_enforced": clang_limits_enforced,
         "limits": {"source_bytes": MAX_SOURCE_BYTES, "ast_bytes": max_ast_bytes, "timeout_seconds": timeout_seconds},
     }
+    if clang_limit_note:
+        result_clang["resource_limit_note"] = clang_limit_note
+    return result_clang
 
 
 def _extract_return_type(qualified_type: str | None) -> str:

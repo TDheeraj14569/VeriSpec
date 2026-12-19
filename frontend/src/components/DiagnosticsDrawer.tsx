@@ -16,6 +16,7 @@ interface DiagnosticsDrawerProps {
   mutationResult: any;
   proofcraftResult: any;
   boundContractLabel?: string | null;
+  parameterTypes?: string[];
   veribenchReport: any;
   oracletrustEval: any;
   rapidcheckProperty: string;
@@ -43,6 +44,7 @@ export function DiagnosticsDrawer({
   mutationResult,
   proofcraftResult,
   boundContractLabel,
+  parameterTypes = [],
   veribenchReport,
   oracletrustEval,
   rapidcheckProperty,
@@ -129,17 +131,25 @@ export function DiagnosticsDrawer({
             </div>
           )}
 
-          {tab === 'tests' && (
+          {tab === 'tests' && (() => {
+            const rcPlaceholder =
+              parameterTypes.length >= 3
+                ? 'e.g. result >= arg1 and result <= arg2'
+                : parameterTypes.length >= 1
+                  ? 'e.g. result >= arg0 and result >= 0'
+                  : 'e.g. result >= 0';
+            const argLegend = parameterTypes.map((t, i) => `arg${i}: ${t}`).join(', ');
+            return (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                 <input
                   type="text"
                   className="input mono"
                   aria-label="RapidCheck Property Expression"
-                  style={{ width: 220 }}
+                  style={{ width: 250 }}
                   value={rapidcheckProperty}
                   onChange={(e) => onChangeRapidcheckProperty(e.target.value)}
-                  placeholder="Reviewed property (e.g. result >= low && result <= high)"
+                  placeholder={`Reviewed property (${rcPlaceholder})`}
                 />
                 <input
                   type="text"
@@ -170,6 +180,9 @@ export function DiagnosticsDrawer({
                 <button type="button" className="btn btn-sm btn-secondary" disabled={busyAction !== null} onClick={onRunMutation}>
                   6-Op Mutation Score
                 </button>
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }} className="mono">
+                Allowed symbols: result{argLegend ? `, ${argLegend}` : ''} · Boolean ops: and, or, not (verified non-tautological by Z3)
               </div>
               <div className="row-3">
                 <div className="card">
@@ -223,7 +236,8 @@ export function DiagnosticsDrawer({
                 </div>
               </div>
             </div>
-          )}
+            );
+          })()}
 
           {tab === 'proofcraft' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>

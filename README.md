@@ -29,7 +29,7 @@ VeriSpec runs as a **local, modular monolithic** Python + C++17 engine (`llama.c
 6. **Bounded Self-Repair & ProofReceipt** — `src/verispec/repair.py`, `src/verispec/receipt.py`
    - Configurable bounded repair loop (`max_attempts=2..3`) with fail-closed acceptance allowlists, regression preservation, AST-Lock validation, rollback on regression or budget exhaustion, and full reproducible JSON/SHA-256 verification receipts (`PASSED`, `FAILED`, `NOT_RUN`, `UNSUPPORTED`, `INCONCLUSIVE`, `TIMEOUT` — no synthetic "correctness %").
 7. **Sandboxed C++17 Execution & Offline Studio** — `src/verispec/sandbox.py`, `frontend/`, [UI Design](docs/UI_DESIGN.md)
-   - Fail-closed non-root Linux `bubblewrap` (`--unshare-user --unshare-net --ro-bind` runtime filesystem, compiler-only write scope, stripped host env), optional `systemd-run` memory/CPU bounds, `shell=False` everywhere, and an offline C++17 syntax-highlighted developer workbench with dark/light theming, client-side vendor chunk splitting (< 500 kB), and zero external CDN requests.
+   - Fail-closed non-root Linux `bubblewrap` (`--unshare-user --unshare-net --ro-bind` runtime filesystem, compiler-only write scope, stripped host env), default-enabled `systemd-run --user` memory/task scopes + `prlimit` hard limits (`require_systemd_scope: true`), `shell=False` everywhere, and an offline C++17 syntax-highlighted developer workbench with dark/light theming, client-side vendor chunk splitting (< 500 kB), and zero external CDN requests.
 
 ---
 

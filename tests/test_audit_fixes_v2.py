@@ -26,13 +26,14 @@ from pydantic import ValidationError
 from verispec.api import create_app
 from verispec.expressions import ExpressionError, to_cpp_expression
 from verispec.gguf_meta import GGUF_MAGIC, inspect_gguf_file
-from verispec.inference import LlamaCppAdapter, ModelUnavailable
+from verispec.inference import GenerationCancelled, LlamaCppAdapter, ModelUnavailable
 from verispec.job_pipeline import detect_contract_drift, evaluate_job_acceptance, execute_verification_pipeline
 from verispec.oracletrust_engine import extract_claim_signature, run_fault_contamination_experiment
+from verispec.proofcraft import check_integer_property
 from verispec.receipt import build_proof_receipt, finalize_receipt_digest
 from verispec.repograph import _scan_cpp_lexical, index_repository
 from verispec.sandbox import _preflight_sandbox, bind_job_execution_controls, terminate_job_processes
-from verispec.schemas import ProofCraftRequest, UnitTestCase
+from verispec.schemas import FuzzSuiteRequest, ProofCraftRequest, UnitTestCase
 from verispec.testoracle import (
     TestOracleError,
     _literal,
@@ -119,7 +120,7 @@ class AuditDeepEngineRegressionTests(unittest.TestCase):
         self.assertIn(nonce, prop_harness)
 
         fake_pass = {"status": "PASS", "stdout": "", "stderr": "", "elapsed_seconds": 0.01}
-        with mock.patch("verispec.testoracle.verify_cpp", return_value=fake_pass):
+        with mock.patch("verispec.testoracle.verify_cpp_translation_units", return_value=fake_pass):
             prop_res = run_generated_property_suite(
                 spec, src, [{"minimum": 0, "maximum": 10}], "result == arg0", examples=5
             )
@@ -153,7 +154,7 @@ class AuditDeepEngineRegressionTests(unittest.TestCase):
             "verispec.testoracle.run_unit_suite",
             side_effect=[
                 {"status": "PASS", "stdout": "ok"},
-                {"status": "TIMEOUT", "reason": "mutant hung"},
+                {"status": "TIMEOUT", "reason": "mutant hung", "execution": {"timed_out_stage": "runtime"}},
             ]
             + [{"status": "FAILED", "stdout": "fail"}] * 20,
         ):
@@ -542,6 +543,166 @@ class AuditDeepEngineRegressionTests(unittest.TestCase):
                 final_job = client.get(f"/api/v1/jobs/{resp.json()['job_id']}").json()
                 self.assertEqual(final_job["state"], "CANCELLED")
                 self.assertEqual(final_job["result"]["receipt"]["status"], "CANCELLED")
+
+    def test_mutation_excludes_inconclusive_and_compile_timeout_from_kills(self):
+        spec = {"function_name": "add_one", "parameter_types": ["int"], "return_type": "int"}
+        cases = [{"case_id": "c1", "arguments": [1], "expected": 2}]
+        src = "int add_one(int x) { if (x > 0) return x + 1; return x + 1; }"
+        with mock.patch(
+            "verispec.testoracle.run_unit_suite",
+            side_effect=[
+                {"status": "PASS", "stdout": "ok"},
+                {"status": "INCONCLUSIVE", "stdout": ""},
+                {"status": "TIMEOUT", "reason": "compile hung", "execution": {"timed_out_stage": "compilation"}},
+                {"status": "FAILED", "stdout": "fail"},
+            ] + [{"status": "PASS", "stdout": "ok"}] * 20,
+        ):
+            mut_res = run_mutation_suite(spec, src, cases, limit=4)
+        self.assertEqual(mut_res["unclassified"], 1)
+        self.assertEqual(mut_res["timeout"], 1)
+        self.assertEqual(mut_res["killed"], 1)
+        self.assertEqual(mut_res["survived"], 1)
+        self.assertEqual(mut_res["valid_mutants"], 2)
+        self.assertEqual(mut_res["mutation_score"], 0.5)
+        self.assertEqual(mut_res["status"], "PARTIAL")
+
+    def test_rapidcheck_and_property_reject_tautologies_and_generate_bools(self):
+        ex_bool = generate_integer_examples([{"minimum": 0, "maximum": 1}, {"minimum": 0, "maximum": 0}], examples=5, seed=1, parameter_types=["bool", "bool"])
+        self.assertTrue(all(isinstance(a, bool) and b is False for a, b in ex_bool))
+        spec = {"function_name": "id_fn", "parameter_types": ["int", "int", "int"], "return_type": "int"}
+        uspec = {"function_name": "ufn", "parameter_types": ["unsigned int"], "return_type": "unsigned int"}
+        src = "int id_fn(int a, int b, int c) { return a; }"
+        for bad_expr in (
+            "result >= 0 or result < 0",
+            "result == result",
+            "arg0 == arg0",
+            "result >= 0 && result <= 10",
+        ):
+            with self.assertRaises(TestOracleError):
+                run_rapidcheck_suite(spec, src, bad_expr)
+            with self.assertRaises(TestOracleError):
+                build_property_harness(spec, [(1, 2, 3)], bad_expr)
+        with self.assertRaises(TestOracleError):
+            run_rapidcheck_suite(uspec, "unsigned int ufn(unsigned int x) { return x; }", "result >= 0")
+        harness, _ = build_property_harness(spec, [(1, 0, 5)], "result >= arg1 and result <= arg2")
+        self.assertIn("vs_result_0", harness)
+
+    def test_sse_requires_done_marker_dict_events_and_distinguishes_conn_failure_from_cancel(self):
+        class _StreamHandler(http.server.BaseHTTPRequestHandler):
+            mode = "missing_done"
+
+            def log_message(self, format, *args):
+                return
+
+            def do_POST(self):
+                if self.mode == "missing_done":
+                    body = b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
+                elif self.mode == "non_dict":
+                    body = b'data: ["unexpected","array"]\n\ndata: [DONE]\n\n'
+                else:
+                    body = b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n'
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(body)
+
+        with socketserver.TCPServer(("127.0.0.1", 0), _StreamHandler) as httpd:
+            port = httpd.server_address[1]
+            t = threading.Thread(target=httpd.serve_forever, daemon=True)
+            t.start()
+            try:
+                adapter = LlamaCppAdapter(port=port)
+                adapter.process = SimpleNamespace(poll=lambda: None)
+                _StreamHandler.mode = "missing_done"
+                with self.assertRaises(ModelUnavailable):
+                    adapter.generate_stream("hi", timeout_seconds=2)
+                _StreamHandler.mode = "non_dict"
+                with self.assertRaises(ModelUnavailable):
+                    adapter.generate_stream("hi", timeout_seconds=2)
+                _StreamHandler.mode = "ok"
+                ok = adapter.generate_stream("hi", timeout_seconds=2)
+                self.assertEqual(ok["text"], "ok")
+            finally:
+                httpd.shutdown()
+
+        # Closed/unreachable port must raise ModelUnavailable, NEVER GenerationCancelled!
+        dead_port_adapter = LlamaCppAdapter(port=1)
+        dead_port_adapter.process = SimpleNamespace(poll=lambda: 1)
+        try:
+            dead_port_adapter._request_json({"messages": []}, 1.0, "req-crash", {}, 0.1)
+            self.fail("Expected ModelUnavailable")
+        except GenerationCancelled:
+            self.fail("Connection refusal/crash must not be classified as GenerationCancelled")
+        except ModelUnavailable:
+            pass
+
+    def test_gguf_reports_incomplete_kv_scan_and_yaml_config_is_wired(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "many_kv.gguf"
+            entries = []
+            for idx in range(260):
+                k = f"custom.k{idx}".encode()
+                entries.append(struct.pack("<Q", len(k)) + k + struct.pack("<II", 4, idx))
+            p.write_bytes(GGUF_MAGIC + struct.pack("<IQQ", 3, 0, 260) + b"".join(entries))
+            res = inspect_gguf_file(p)
+            self.assertFalse(res["compatible"])
+            self.assertFalse(res["metadata_scan_complete"])
+            self.assertEqual(res["inspected_kv_count"], 256)
+
+            with mock.patch.dict(os.environ, {"VERISPEC_MODEL_CONTEXT": "4096", "VERISPEC_MODEL_THREADS": "3"}, clear=False):
+                app = create_app(Path(tmp) / "cfg.sqlite3")
+                self.assertEqual(app.state.model.context_size, 4096)
+                self.assertEqual(app.state.model.threads, 3)
+
+    def test_oracletrust_negation_contractions_and_proofcraft_fuzz_bounds(self):
+        sig1 = extract_claim_signature({
+            "node_id": "n1", "node_type": "REQUIREMENT", "source": "spec",
+            "content": "Empty input is not invalid; empty input returns 0.",
+            "metadata": {"specification_id": "s1", "function_name": "f"},
+        })
+        self.assertNotIn("empty_invalid", sig1.tags)
+        self.assertIn("empty_zero", sig1.tags)
+
+        sig2 = extract_claim_signature({
+            "node_id": "n2", "node_type": "REQUIREMENT", "source": "spec",
+            "content": "Empty input doesn\u2019t throw an exception.",
+            "metadata": {"specification_id": "s1", "function_name": "f"},
+        })
+        self.assertNotIn("empty_throw", sig2.tags)
+        self.assertIn("no_throw", sig2.tags)
+
+        with self.assertRaises(ValidationError):
+            FuzzSuiteRequest(source="int LLVMFuzzerTestOneInput() { return 0; }", max_input_length=4, seed_inputs_hex=["zzzz"])
+        with self.assertRaises(ValidationError):
+            FuzzSuiteRequest(source="int LLVMFuzzerTestOneInput() { return 0; }", max_input_length=2, seed_inputs_hex=["001122"])
+        with self.assertRaises(ValidationError):
+            ProofCraftRequest(
+                requirement="bounds", property_expression="i >= 0", variable_names=["i"],
+                array_bounds={f"a{k}": {"index": "i", "length": "n"} for k in range(17)},
+            )
+        direct_pc = check_integer_property(
+            requirement="bounds", property_expression="i >= 0", variable_names=["i"],
+            array_bounds={"buf": {"index": "i" * 300, "length": "n"}}, assumptions_validated=True,
+        )
+        self.assertEqual(direct_pc["status"], "INVALID_SPECIFICATION")
+
+    def test_create_job_audit_failure_and_pre_worker_cancel_leave_no_orphans(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(Path(tmp) / "pre_cancel.sqlite3")
+            with TestClient(app) as client:
+                s = client.post("/api/v1/specifications", json={
+                    "title": "f", "description": "f", "function_name": "f",
+                    "parameter_types": ["int"], "return_type": "int", "output_contract": "x",
+                }).json()["specification"]
+                client.post(f"/api/v1/specifications/{s['specification_id']}/validate", json={
+                    "reviewer": "LeadQA", "review_note": "Approved specification for audit race check",
+                })
+                with mock.patch.object(app.state.database, "audit", side_effect=RuntimeError("disk full")):
+                    with self.assertRaises(RuntimeError):
+                        client.post("/api/v1/jobs", json={"request": "implement f", "specification_id": s["specification_id"]})
+                jobs = client.get("/api/v1/jobs").json()["jobs"]
+                self.assertEqual(len(jobs), 1)
+                self.assertEqual(jobs[0]["state"], "FAILED")
 
 
 if __name__ == "__main__":

@@ -367,6 +367,98 @@ int actual_fn(int v) { return v + 1; }
             shutil.rmtree(tmp, ignore_errors=True)
             shutil.rmtree(outside, ignore_errors=True)
 
+    def test_block_comment_newline_include_preprocessor_and_walker_bounds(self):
+        import time as pytime
+
+        from verispec.repograph import _dependency_signature, _scan_cpp_lexical, _walk_repo_sources
+
+        # 1. O(n) line-comment speed test (regression against O(n^2) text[:pos])
+        huge_comment = "// line\n" * 15_000 + '#include "fast.hpp"\nint ok() { return 1; }\n'
+        t0 = pytime.perf_counter()
+        _, fast_inc = _scan_cpp_lexical(huge_comment)
+        self.assertLess(pytime.perf_counter() - t0, 1.5)
+        self.assertEqual(fast_inc, ["fast.hpp"])
+
+        # 2. Block-comment newline resets at_line_start so #include works & invalidates cache!
+        tmp = Path(tempfile.mkdtemp(prefix="verispec-repograph-edge-"))
+        try:
+            (tmp / "config.hpp").write_text("#define CFG 1\n", encoding="utf-8")
+            (tmp / "alt.hpp").write_text("#define CFG 2\n", encoding="utf-8")
+            src = tmp / "main.cpp"
+            src.write_text(
+                'int marker; /* multi\nline */ #include "config.hpp"\n'
+                '#ifdef UNKNOWN_FLAG\n#include "config.hpp"\n#else\n#include "alt.hpp"\n#endif\n'
+                "int entry() { return 0; }\n",
+                encoding="utf-8",
+            )
+            idx1 = index_repository(tmp, max_ast_files=0)
+            by_path1 = {f["path"]: f for f in idx1["files"]}
+            self.assertIn("config.hpp", by_path1["main.cpp"]["includes"])
+            self.assertIn("alt.hpp", by_path1["main.cpp"]["includes"])
+            self.assertIn("config.hpp", by_path1["main.cpp"]["dependency_hashes"])
+
+            (tmp / "config.hpp").write_text("#define CFG 99\n", encoding="utf-8")
+            idx2 = index_repository(tmp, max_ast_files=0, previous_index=idx1)
+            self.assertLess(idx2["incremental_cache_hits"], idx2["file_count"])
+            by_path2 = {f["path"]: f for f in idx2["files"]}
+            self.assertNotEqual(by_path2["main.cpp"]["cache_key"], by_path1["main.cpp"]["cache_key"])
+
+            # 3. Exact max_files (3 valid files: alt.hpp, config.hpp, main.cpp) is NOT truncated; oversized does not consume max_files
+            (tmp / "oversized.cpp").write_bytes(b"int big() { return 0; }\n" + b"// " + b"x" * 2_050_000)
+            idx_exact = index_repository(tmp, max_files=3, max_ast_files=0)
+            self.assertFalse(idx_exact["traversal_truncated"])
+            self.assertEqual(idx_exact["file_count"], 3)
+            self.assertFalse(idx_exact["index_complete"])
+            idx_cut = index_repository(tmp, max_files=2, max_ast_files=0)
+            self.assertTrue(idx_cut["traversal_truncated"])
+            self.assertEqual(idx_cut["file_count"], 2)
+
+            # 4. scandir cap bounds visited entries before sorting
+            many_dir = tmp / "many"
+            many_dir.mkdir()
+            for j in range(40):
+                (many_dir / f"f{j:03d}.cpp").write_text(f"int fn{j}() {{ return {j}; }}\n", encoding="utf-8")
+            files, _, visited, trunc, _, _ = _walk_repo_sources(tmp, max_files=100, max_visited_entries=10)
+            self.assertTrue(trunc)
+            self.assertLessEqual(visited, 11)
+
+            # 5. compile_commands.json over entry limit / size limit flags incomplete index
+            big_db = [{"directory": str(tmp), "file": "main.cpp", "command": "clang++ " + ("-I. " * 6000)}]
+            (tmp / "compile_commands.json").write_text(json.dumps(big_db), encoding="utf-8")
+            idx_db = index_repository(tmp, max_ast_files=0)
+            self.assertFalse(idx_db["compile_database_complete"])
+            self.assertFalse(idx_db["index_complete"])
+
+            # 6. Oversized header marks _dependency_signature incomplete
+            (tmp / "huge_hdr.hpp").write_bytes(b"// " + b"h" * 2_050_000)
+            _, dep_h, dep_ok = _dependency_signature(tmp, src, ["huge_hdr.hpp"], [], "lexical")
+            self.assertFalse(dep_ok)
+            self.assertTrue(any("OVERSIZED" in v for v in dep_h.values()))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_ast_lock_prlimit_requirement_and_bounds_reporting(self):
+        import os
+        from unittest import mock
+
+        from verispec.ast_lock import _prepare_ast_limits, index_translation_unit
+
+        with mock.patch("os.name", "posix"), \
+             mock.patch("shutil.which", return_value=None):
+            with mock.patch.dict(os.environ, {"VERISPEC_REQUIRE_PRLIMIT": "1"}, clear=False):
+                with self.assertRaises(RuntimeError):
+                    _prepare_ast_limits(["clang++", "a.cpp"], timeout_seconds=5)
+            with mock.patch.dict(os.environ, {"VERISPEC_REQUIRE_PRLIMIT": "0"}, clear=False):
+                cmd, enforced, note = _prepare_ast_limits(["clang++", "a.cpp"], timeout_seconds=5)
+                self.assertEqual(cmd, ["clang++", "a.cpp"])
+                self.assertFalse(enforced)
+                self.assertIn("prlimit", str(note))
+
+        sample = Path(__file__).parent / "fixtures" / "native_sample.cpp"
+        if shutil.which("clang++"):
+            res = index_translation_unit(sample, timeout_seconds=15)
+            self.assertIn("resource_limits_enforced", res)
+
 
 if __name__ == "__main__":
     unittest.main()

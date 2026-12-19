@@ -490,9 +490,9 @@ class JobPipelineUnitAndIntegrationTests(unittest.TestCase):
             "return_type": "int",
         }
         src = "int clamp_x(int x) { return x < 0 ? 0 : x; }"
-        with mock.patch("verispec.testoracle.verify_cpp", side_effect=lambda code, **kw: {
+        with mock.patch("verispec.testoracle.verify_cpp_translation_units", side_effect=lambda _cand, harness, **kw: {
             "status": "PASS",
-            "stdout": next((line for line in code.splitlines() if "BOUNDARY_COMPLETE_" in line), "").split('"')[1].replace("\\n", "\n"),
+            "stdout": next((line for line in harness.splitlines() if "BOUNDARY_COMPLETE_" in line), "").split('"')[1].replace("\\n", "\n"),
             "elapsed_seconds": 0.05,
         }):
             res = run_boundary_suite(spec, src, timeout_seconds=10)
@@ -1295,6 +1295,26 @@ class JobPipelineUnitAndIntegrationTests(unittest.TestCase):
         )
         assert out_nonrepro is not None
         self.assertEqual(out_nonrepro["receipt"]["counterexample_minimization"]["status"], "NOT_REPRODUCIBLE")
+
+    def test_contract_drift_preserves_identifier_case_and_string_literal_spaces(self):
+        approved = {
+            "function_name": "clamp_x",
+            "interface": "int clamp_x(int x)",
+            "parameter_types": ["int"],
+            "return_type": "int",
+            "output_contract": "Returns clamped value.",
+            "input_domain": "0 <= x <= MAX_SIZE",
+            "preconditions": ['msg != "a b"', "x <= MAX_SIZE"],
+        }
+        same_ws = {
+            **approved,
+            "input_domain": "0<=x<=MAX_SIZE",
+            "preconditions": ["x<=MAX_SIZE", 'msg!="a b"'],
+        }
+        self.assertEqual(detect_contract_drift(approved, same_ws), [])
+        self.assertTrue(detect_contract_drift(approved, {**approved, "input_domain": "0 <= x <= max_size"}))
+        self.assertTrue(detect_contract_drift(approved, {**approved, "preconditions": ['msg != "ab"', "x <= MAX_SIZE"]}))
+        self.assertTrue(detect_contract_drift(approved, {**approved, "preconditions": ['msg != "a b"', "x <= max_size"]}))
 
 
 if __name__ == "__main__":

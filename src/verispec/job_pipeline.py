@@ -23,7 +23,7 @@ from .resources import ResourceUnavailable
 from .schemas import ProofCraftRequest, ReceiptStatus, RepairCandidate
 from .specification import split_cpp_parameters
 from .strataroute import escalate_on_failure, plan_verification
-from .testoracle import TestOracleError
+from .testoracle import TestOracleError, build_unit_harness
 
 ACTION_TO_CANONICAL_CHECK: dict[str, str] = {
     "compile": "compile",
@@ -65,12 +65,44 @@ def _utc_now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+_CPP_EXPR_TOKEN_RE = re.compile(
+    r'"(?:\\.|[^"\\])*"'
+    r"|'(?:\\.|[^'\\])*'"
+    r"|(?:<<=|>>=|<=|>=|==|!=|&&|\|\||<<|>>|->|::|\+\+|--|[+\-*/%&|^~!<>=]=?)"
+    r"|0[xX][0-9A-Fa-f']+(?:[uUlL]+)?|0[bB][01']+(?:[uUlL]+)?"
+    r"|[A-Za-z_]\w*|\d+(?:\.\d+)?(?:[uUlLfF]+)?|\S"
+)
+
+
 def _normalize_token(value: Any) -> str:
     return re.sub(r"\s+", " ", str(value or "")).strip()
 
 
 def _normalize_expr(value: Any) -> str:
-    return re.sub(r"\s+", "", str(value or "")).strip()
+    """Normalize whitespace outside tokens while preserving identifier case and string literal interiors."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    tokens = _CPP_EXPR_TOKEN_RE.findall(raw)
+    return " ".join(tokens) if tokens else _normalize_token(raw)
+
+
+def _call_ast_lock(
+    ast_lock_fn: Callable[..., dict[str, Any]],
+    source: str,
+    *,
+    specification: dict[str, Any],
+    timeout_seconds: int,
+) -> dict[str, Any]:
+    try:
+        sig = inspect.signature(ast_lock_fn)
+        if "timeout_seconds" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        ):
+            return ast_lock_fn(source, specification=specification, timeout_seconds=timeout_seconds)
+    except (TypeError, ValueError):
+        pass
+    return ast_lock_fn(source, specification=specification)
 
 
 def _safe_env_int(name: str, default: int, *, low: int, high: int) -> int:
@@ -82,6 +114,27 @@ def _safe_env_int(name: str, default: int, *, low: int, high: int) -> int:
     except ValueError:
         return default
     return max(low, min(high, val))
+
+
+def enforce_configured_operator_token(request: Request) -> None:
+    """Enforce X-VeriSpec-Operator-Token on resource-consuming routes when configured or strict."""
+    configured_token = os.getenv("VERISPEC_OPERATOR_TOKEN", "").strip()
+    strict_mode = (
+        os.getenv("VERISPEC_REQUIRE_OPERATOR_TOKEN", "").strip().lower() in {"1", "true", "yes"}
+        or os.getenv("VERISPEC_ENV", "").strip().casefold() == "production"
+    )
+    if strict_mode and not configured_token:
+        raise HTTPException(
+            status_code=403,
+            detail="VERISPEC_OPERATOR_TOKEN must be configured when strict operator authentication is enabled.",
+        )
+    if configured_token:
+        supplied = request.headers.get("X-VeriSpec-Operator-Token", "").strip()
+        if not hmac.compare_digest(supplied.encode("utf-8"), configured_token.encode("utf-8")):
+            raise HTTPException(
+                status_code=403,
+                detail="This operation requires a valid X-VeriSpec-Operator-Token header.",
+            )
 
 
 def enforce_local_review_boundary(request: Request) -> str:
@@ -156,18 +209,29 @@ def detect_contract_drift(approved_spec: dict[str, Any], generated_spec: Any) ->
                 if a_list != g_list or a_prefix != g_prefix or a_suffix != g_suffix:
                     drifts.append(f"interface altered from '{app_iface}' to '{gen_iface}'")
 
-    scalar_constraints = (
+    prose_scalars = (
         "output_contract",
-        "input_domain",
         "performance_requirements",
+    )
+    for field in prose_scalars:
+        app_val = _normalize_token(approved_spec.get(field)).casefold()
+        gen_val = _normalize_token(gen_dict.get(field)).casefold()
+        if app_val and gen_val != app_val:
+            if not gen_val:
+                drifts.append(f"{field} omitted relative to approved specification")
+            else:
+                drifts.append(f"{field} differs from approved specification ('{approved_spec.get(field)}' vs '{gen_dict.get(field)}')")
+
+    expr_scalars = (
+        "input_domain",
         "memory_constraints",
         "time_constraints",
         "complexity_constraints",
         "concurrency_constraints",
     )
-    for field in scalar_constraints:
-        app_val = _normalize_token(approved_spec.get(field)).casefold()
-        gen_val = _normalize_token(gen_dict.get(field)).casefold()
+    for field in expr_scalars:
+        app_val = _normalize_expr(approved_spec.get(field))
+        gen_val = _normalize_expr(gen_dict.get(field))
         if app_val and gen_val != app_val:
             if not gen_val:
                 drifts.append(f"{field} omitted relative to approved specification")
@@ -184,8 +248,8 @@ def detect_contract_drift(approved_spec: dict[str, Any], generated_spec: Any) ->
         "user_assumptions",
     )
     for field in list_constraints:
-        app_set = sorted({_normalize_expr(item).casefold() for item in (approved_spec.get(field) or []) if _normalize_expr(item)})
-        gen_set = sorted({_normalize_expr(item).casefold() for item in (gen_dict.get(field) or []) if _normalize_expr(item)})
+        app_set = sorted({_normalize_expr(item) for item in (approved_spec.get(field) or []) if _normalize_expr(item)})
+        gen_set = sorted({_normalize_expr(item) for item in (gen_dict.get(field) or []) if _normalize_expr(item)})
         if app_set and gen_set != app_set:
             if not gen_set:
                 drifts.append(f"{field} omitted relative to approved specification")
@@ -801,9 +865,12 @@ def _collect_all_requested_checks(
         lambda s, specification=None: validate_generated_against_index(s, specification=specification)
     )
 
+    ast_timeout = getattr(getattr(getattr(app_state, "config", None), "verification", None), "ast_lock_timeout_seconds", 10)
     ast_lock_result = stamp_check_result(
         "ast_lock",
-        initial_ast_lock if initial_ast_lock is not None else ast_lock_fn(source, specification=specification_json),
+        initial_ast_lock if initial_ast_lock is not None else _call_ast_lock(
+            ast_lock_fn, source, specification=specification_json, timeout_seconds=ast_timeout
+        ),
         source_sha256=source_sha,
         specification_sha256=spec_sha,
     )
@@ -987,13 +1054,38 @@ def _execute_planned_extras(
                 stage["static_result"] = stamped_static
                 check_records["static"] = stamped_static
 
+        san_harness: str | None = None
+        if checks.get("status") == "COMPILE_ONLY" and supplied_cases:
+            try:
+                san_harness, _ = build_unit_harness(specification_json, supplied_cases[:6], candidate_source=source)
+            except TestOracleError:
+                san_harness = None
+        san_accepts_harness = False
+        if san_harness is not None:
+            try:
+                sig_s = inspect.signature(sanitized_fn)
+                san_accepts_harness = "harness_source" in sig_s.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_s.parameters.values()
+                )
+            except (TypeError, ValueError):
+                san_accepts_harness = False
+
         for san_tool, san_mode in (("asan", "address"), ("ubsan", "undefined")):
             if san_tool in planned_names:
                 rem_san = int(job_deadline - time.monotonic())
                 if rem_san > 12:
                     try:
                         with app_state.resources.track(f"sanitizer_{san_mode}") as san_meas:
-                            san_res = sanitized_fn(source, san_mode, timeout_seconds=min(25, rem_san), run_seconds=8)
+                            if san_accepts_harness and san_harness is not None:
+                                san_res = sanitized_fn(
+                                    source,
+                                    san_mode,
+                                    harness_source=san_harness,
+                                    timeout_seconds=min(25, rem_san),
+                                    run_seconds=8,
+                                )
+                            else:
+                                san_res = sanitized_fn(source, san_mode, timeout_seconds=min(25, rem_san), run_seconds=8)
                         san_res["resource_measurements"] = san_meas
                     except ResourceUnavailable as exc:
                         san_res = {"status": "BLOCKED", "reason": str(exc)}
@@ -1005,15 +1097,17 @@ def _execute_planned_extras(
                 if stamped_san.get("status") not in {"TIMEOUT", "BLOCKED", "NOT_RUN", "SKIPPED"}:
                     executed_checks.append(f"sanitizer_{san_mode}")
 
+        ver_cfg = getattr(getattr(app_state, "config", None), "verification", None)
         if "mutation" in planned_names and supplied_cases and mutation_fn is not None:
             rem_mut = int(job_deadline - time.monotonic())
             if rem_mut > 15:
                 try:
+                    mut_limit = min(int(getattr(ver_cfg, "mutation_default_limit", 10)), 25)
                     mut_res = mutation_fn(
                         specification_json,
                         source,
                         supplied_cases,
-                        limit=10,
+                        limit=mut_limit,
                         time_budget_seconds=min(25, max(5, rem_mut)),
                         timeout_seconds=15,
                     )
@@ -1038,6 +1132,11 @@ def _execute_planned_extras(
                 "reason": "Formal property specification_id does not match the job specification_id.",
             }
         else:
+            pc_timeout_ms = (
+                fp.timeout_ms
+                if "timeout_ms" in getattr(fp, "model_fields_set", set())
+                else int(getattr(ver_cfg, "proofcraft_timeout_ms", fp.timeout_ms))
+            )
             pc_res = proofcraft_fn(
                 requirement=fp.requirement,
                 property_expression=fp.property_expression,
@@ -1045,7 +1144,7 @@ def _execute_planned_extras(
                 assumptions=fp.assumptions,
                 assumptions_validated=(False if fp.independent_contract_node_id else not (fp.assumptions or fp.array_bounds)),
                 array_bounds=fp.array_bounds,
-                timeout_ms=fp.timeout_ms,
+                timeout_ms=pc_timeout_ms,
             )
         stamped_pc = stamp_check_result("z3", pc_res, source_sha256=source_sha, specification_sha256=spec_sha)
         stage["formal_results"].append(stamped_pc)
@@ -1083,11 +1182,12 @@ def _execute_planned_extras(
                     return "runtime_failure"
                 return None
 
+            min_budget = min(int(getattr(ver_cfg, "minimization_default_budget", 80)), 40)
             min_out = _call_minimizer_with_deadline(
                 minimize_fn,
                 original_case,
                 _standalone_probe,
-                attempt_budget=30,
+                attempt_budget=min_budget,
                 deadline_monotonic=job_deadline,
             )
             min_elapsed = round(time.perf_counter() - t_min, 6)
@@ -1194,7 +1294,10 @@ def execute_verification_pipeline(
     ast_lock_fn = runners.get("validate_generated_against_index") or (
         lambda s, specification=None: validate_generated_against_index(s, specification=specification)
     )
-    initial_ast_raw = ast_lock_fn(source, specification=specification_json)
+    ast_timeout = int(getattr(getattr(getattr(app_state, "config", None), "verification", None), "ast_lock_timeout_seconds", 10))
+    initial_ast_raw = _call_ast_lock(
+        ast_lock_fn, source, specification=specification_json, timeout_seconds=ast_timeout
+    )
     plan = plan_verification(
         source=source,
         specification_complete=True,
@@ -1462,10 +1565,11 @@ def execute_verification_pipeline(
                     return "runtime_failure"
                 return None
 
+            min_repair_budget = min(int(getattr(getattr(getattr(app_state, "config", None), "verification", None), "minimization_default_budget", 80)), 40)
             return minimize_test_case(
                 supplied_cases[failing_idx],
                 _probe,
-                attempt_budget=30,
+                attempt_budget=min_repair_budget,
                 deadline_monotonic=job_deadline,
             )
 
@@ -1478,14 +1582,21 @@ def execute_verification_pipeline(
         rem_total = max(1.0, job_deadline - time.monotonic())
         reverify_reserve = min(15.0, float(payload.time_budget_seconds) * 0.25) if rem_total >= 25.0 else 0.0
         repair_budget = max(1.0, rem_total - reverify_reserve)
+        ver_cfg = getattr(getattr(app_state, "config", None), "verification", None)
+        max_rep_attempts = _safe_env_int(
+            "VERISPEC_MAX_REPAIR_ATTEMPTS",
+            int(getattr(ver_cfg, "max_repair_attempts", 3)),
+            low=1,
+            high=3,
+        )
         repair_history = bounded_repair(
             specification=specification_json,
             source=source,
-            max_attempts=_safe_env_int("VERISPEC_MAX_REPAIR_ATTEMPTS", 3, low=1, high=3),
+            max_attempts=max_rep_attempts,
             test_candidate=_job_test,
             generate_candidate=_job_gen,
             minimize_failure=_minimize_for_job if supplied_cases else None,
-            ast_validator=lambda c: ast_lock_fn(c, specification=specification_json),
+            ast_validator=lambda c: _call_ast_lock(ast_lock_fn, c, specification=specification_json, timeout_seconds=ast_timeout),
             require_ast_pass=req_ast_repair,
             additional_verify=_job_extra_verify if need_extra_verify else None,
             time_budget_seconds=repair_budget,

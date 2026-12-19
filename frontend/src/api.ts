@@ -149,11 +149,13 @@ export const api = {
     justification: string,
     maxSuccess = 100,
     seed = 42,
+    expectedSpecificationHash?: string,
   ) =>
     requestJson<any>('/api/v1/testoracle/rapidcheck', {
       method: 'POST',
       body: JSON.stringify({
         specification_id: specificationId,
+        expected_specification_hash: expectedSpecificationHash || undefined,
         source,
         property_expression: propertyExpression,
         justification,

@@ -9,7 +9,15 @@ interface ProofReceiptPanelProps {
 
 function badgeClass(status?: string | null): string {
   const s = (status || '').toUpperCase();
-  if (s === 'PASSED' || s === 'PASS' || s === 'VERIFIED' || s === 'VERIFIED_FOR_SPECIFIED_PROPERTY') return 'ok';
+  if (
+    s === 'PASSED' ||
+    s === 'PASS' ||
+    s === 'VERIFIED' ||
+    s === 'VERIFIED_WITHIN_DECLARED_SCOPE' ||
+    s === 'VERIFIED_FOR_SPECIFIED_PROPERTY'
+  ) {
+    return 'ok';
+  }
   if (s === 'FAILED' || s === 'BLOCKED' || s === 'RUN_FAILED' || s === 'COMPILE_FAILED') return 'bad';
   if (s === 'INCONCLUSIVE' || s === 'COMPILE_ONLY' || s === 'TIMEOUT' || s === 'PARTIALLY_VERIFIED') return 'warn';
   return 'accent';

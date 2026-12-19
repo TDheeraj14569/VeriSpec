@@ -434,6 +434,38 @@ extern "C" int LLVMFuzzerTestOneInput(const unsigned char *data, std::size_t siz
         bnd_res = run_boundary_suite(vec_spec, vec_src)
         self.assertEqual(bnd_res["status"], "PASS", bnd_res)
 
+    def test_separate_translation_unit_blocks_candidate_macro_poisoning(self):
+        from verispec.sandbox import verify_cpp_sanitized
+        from verispec.testoracle import run_boundary_suite
+
+        spec = {"function_name": "safe_id", "parameter_types": ["int"], "return_type": "int"}
+        poisoned_candidate = (
+            "#define true false\n"
+            "#define false true\n"
+            "int main() { return 77; }\n"
+            "int safe_id(int x) { return x + 1; }\n"
+        )
+        unit_bad = run_unit_suite(spec, poisoned_candidate, [{"case_id": "c1", "arguments": [5], "expected": 5}])
+        self.assertEqual(unit_bad["status"], "FAILED", unit_bad)
+
+        good_candidate = (
+            "#define VSPEC_FAKE 1\n"
+            "int main() { return 77; }\n"
+            "int safe_id(int x) { return x; }\n"
+        )
+        unit_ok = run_unit_suite(spec, good_candidate, [{"case_id": "c1", "arguments": [5], "expected": 5}])
+        self.assertEqual(unit_ok["status"], "PASS", unit_ok)
+        prop_ok = run_generated_property_suite(spec, good_candidate, [{"minimum": -5, "maximum": 5}], "result == arg0", examples=10)
+        self.assertEqual(prop_ok["status"], "PASS", prop_ok)
+        rc_ok = run_rapidcheck_suite(spec, good_candidate, "result == arg0", max_success=25, seed=7)
+        self.assertEqual(rc_ok["status"], "PASS", rc_ok)
+        bnd_ok = run_boundary_suite(spec, good_candidate)
+        self.assertEqual(bnd_ok["status"], "PASS", bnd_ok)
+
+        harness = "int safe_id(int);\nint main() { return safe_id(5) == 5 ? 0 : 1; }\n"
+        san_ok = verify_cpp_sanitized(good_candidate, "address", harness_source=harness)
+        self.assertEqual(san_ok["status"], "PASS", san_ok)
+
 
 if __name__ == "__main__":
     unittest.main()

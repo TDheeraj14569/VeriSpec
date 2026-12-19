@@ -42,8 +42,7 @@ jobs:
       - name: Install pinned Python packages & static analyzers
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.lock
-          pip install ruff mypy
+          pip install -r requirements-dev.txt
           pip install --no-deps --no-build-isolation -e .
           pip check
 
@@ -99,6 +98,7 @@ jobs:
           PY
 
       - name: Run Python test suite & VeriBench 40-task validation
+        id: test_suite
         env:
           PYTHON_DOTENV_DISABLED: "1"
         run: |
@@ -114,6 +114,9 @@ jobs:
 
       - name: Generate and upload CI audit summary artifact
         if: always()
+        env:
+          CI_JOB_STATUS: ${{ job.status }}
+          TEST_SUITE_OUTCOME: ${{ steps.test_suite.outcome }}
         run: |
           mkdir -p artifacts/ci_audit
           python - <<'PY'
@@ -123,7 +126,9 @@ jobs:
               "git_commit": sha,
               "workflow_run_id": os.getenv("GITHUB_RUN_ID"),
               "runner_os": os.getenv("RUNNER_OS"),
-              "status": "COMPLETED",
+              "job_status": os.getenv("CI_JOB_STATUS"),
+              "test_suite_outcome": os.getenv("TEST_SUITE_OUTCOME"),
+              "status": "PASSED" if os.getenv("TEST_SUITE_OUTCOME") == "success" and os.getenv("CI_JOB_STATUS") == "success" else "FAILED",
           }
           pathlib.Path("artifacts/ci_audit/ci_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
           PY
@@ -193,7 +198,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
@@ -240,7 +245,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
@@ -252,11 +257,13 @@ jobs:
           npm --prefix frontend ci
           npm --prefix frontend run build
 
-      - name: Ensure Chromium / Chrome binary is available and run E2E suite
+      - name: Ensure Chromium / Chrome, Bubblewrap & g++ are available and run E2E suite
         run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::ForceIPv4=true update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap g++ util-linux
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           CHROME_BIN="$(command -v google-chrome || command -v chromium || command -v chromium-browser || true)"
           if [ -z "$CHROME_BIN" ]; then
-            sudo apt-get -o Acquire::Retries=3 update
             sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chromium-browser || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chromium
             CHROME_BIN="$(command -v chromium-browser || command -v chromium || command -v google-chrome)"
           fi

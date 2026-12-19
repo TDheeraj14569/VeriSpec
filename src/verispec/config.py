@@ -158,6 +158,8 @@ def load_config(config_dir: str | Path | None = None) -> VeriSpecConfig:
         model["batch_size"] = int(os.environ["VERISPEC_MODEL_BATCH_SIZE"])
     if os.getenv("VERISPEC_MODEL_TEMPERATURE"):
         model["temperature"] = float(os.environ["VERISPEC_MODEL_TEMPERATURE"])
+    if os.getenv("VERISPEC_MODEL_MAX_TOKENS"):
+        model["max_tokens"] = int(os.environ["VERISPEC_MODEL_MAX_TOKENS"])
     if os.getenv("VERISPEC_MODEL_START_TIMEOUT_SECONDS"):
         model["start_timeout_seconds"] = int(os.environ["VERISPEC_MODEL_START_TIMEOUT_SECONDS"])
     if os.getenv("VERISPEC_DRAFT_MODEL_PATH"):

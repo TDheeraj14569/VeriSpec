@@ -98,7 +98,9 @@ def inspect_gguf_file(path: str | Path) -> dict[str, Any]:
                         "path": str(target), "version": version, "size_bytes": file_size}
             metadata: dict[str, Any] = {}
             wanted_prefixes = ("general.", "tokenizer.ggml.model", "tokenizer.ggml.pre")
-            for _ in range(min(kv_count, _MAX_KV_SCAN)):
+            inspected_kv = min(kv_count, _MAX_KV_SCAN)
+            scan_complete = kv_count <= _MAX_KV_SCAN
+            for _ in range(inspected_kv):
                 key = _read_str(stream, file_size=file_size, capture=True) or ""
                 (value_type,) = struct.unpack("<I", _read_exact(stream, 4))
                 want = key.startswith(wanted_prefixes) or key.endswith(
@@ -110,6 +112,24 @@ def inspect_gguf_file(path: str | Path) -> dict[str, Any]:
         architecture = metadata.get("general.architecture")
         context_length = metadata.get(f"{architecture}.context_length") if architecture else None
         tokenizer_model = metadata.get("tokenizer.ggml.model")
+        if not scan_complete:
+            return {
+                "compatible": False,
+                "reason": (
+                    f"GGUF file contains {kv_count} metadata pairs, exceeding the bounded scan limit "
+                    f"of {_MAX_KV_SCAN}; metadata scan is incomplete."
+                ),
+                "path": str(target),
+                "size_bytes": file_size,
+                "gguf_version": version,
+                "tensor_count": tensor_count,
+                "kv_count": kv_count,
+                "inspected_kv_count": inspected_kv,
+                "metadata_scan_complete": False,
+                "architecture": architecture,
+                "model_name": metadata.get("general.name"),
+                "license": metadata.get("general.license"),
+            }
         return {
             "compatible": True,
             "path": str(target),
@@ -117,6 +137,8 @@ def inspect_gguf_file(path: str | Path) -> dict[str, Any]:
             "gguf_version": version,
             "tensor_count": tensor_count,
             "kv_count": kv_count,
+            "inspected_kv_count": inspected_kv,
+            "metadata_scan_complete": True,
             "architecture": architecture,
             "model_name": metadata.get("general.name"),
             "license": metadata.get("general.license"),

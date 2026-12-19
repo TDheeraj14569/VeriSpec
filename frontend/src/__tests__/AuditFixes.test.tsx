@@ -86,14 +86,24 @@ describe('VeriSpec Frontend Audit & Bug Regressions', () => {
 
     const propInput = screen.getByLabelText('RapidCheck Property Expression') as HTMLInputElement;
     const justInput = screen.getByLabelText('RapidCheck Property Justification') as HTMLInputElement;
-    fireEvent.change(propInput, { target: { value: 'result >= low && result <= high' } });
+    expect(propInput.placeholder).not.toContain('&&');
+    expect(propInput.placeholder).toMatch(/arg\d|result/);
+
+    fireEvent.change(propInput, { target: { value: 'result >= arg0 && result < 10' } });
     fireEvent.change(justInput, { target: { value: 'Spec invariant' } });
+    fireEvent.click(rcBtn);
+    await waitFor(() =>
+      expect(screen.getByText(/Python Boolean keywords \(and, or, not\)/i)).toBeInTheDocument(),
+    );
+    expect(rcPayload).toBeNull();
+
+    fireEvent.change(propInput, { target: { value: 'result >= arg1 and result <= arg2' } });
     expect(rcBtn).not.toBeDisabled();
 
     fireEvent.click(rcBtn);
     await waitFor(() => expect(rcPayload).not.toBeNull());
-    expect(rcPayload.property_expression).toBe('result >= low && result <= high');
-    expect(rcPayload.property_expression).not.toContain('result >= 0 || result < 0');
+    expect(rcPayload.property_expression).toBe('result >= arg1 and result <= arg2');
+    expect(rcPayload.expected_specification_hash).toBeTruthy();
     expect(rcPayload.justification).toBe('Spec invariant');
   });
 
