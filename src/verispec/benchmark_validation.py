@@ -11,8 +11,8 @@ from typing import Any
 
 from .config import load_workspace_dotenv
 from .sandbox import find_cpp_compiler
-from .veribench_tasks import TASKS, generate_argument_sets
 from .testoracle import _literal
+from .veribench_tasks import TASKS, generate_argument_sets
 
 
 def build_corpus_syntax_translation_unit() -> tuple[str, int]:

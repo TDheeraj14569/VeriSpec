@@ -10,11 +10,9 @@ from __future__ import annotations
 import hashlib
 import random
 import re
-import secrets
 from typing import Any
 
 from .sandbox import verify_cpp_translation_units
-
 
 _HEADERS = """#include <algorithm>
 #include <cctype>

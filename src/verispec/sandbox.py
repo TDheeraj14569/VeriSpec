@@ -6,11 +6,11 @@ import platform
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-
 
 COMPILER_FILE_SIZE_LIMIT = 64 * 1024 * 1024
 RUNTIME_FILE_SIZE_LIMIT = 2_000_000
@@ -128,7 +128,8 @@ def _preflight_sandbox(
             "BLOCKED",
             f"{context_label} is fail-closed without a systemd user scope for per-run limits.",
         ))
-    if os.geteuid() == 0:
+    geteuid = getattr(os, "geteuid", None)
+    if geteuid is not None and geteuid() == 0:
         return None, None, asdict(RunResult(
             "BLOCKED",
             f"{context_label} is fail-closed when the sandbox worker runs as root.",
@@ -275,9 +276,17 @@ def _run_sandboxed(
             try:
                 rc = proc.wait(timeout=timeout_seconds)
             except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except OSError:
+                if sys.platform != "win32":
+                    try:
+                        killpg = getattr(os, "killpg", None)
+                        sigkill = getattr(signal, "SIGKILL", None)
+                        if killpg is not None and sigkill is not None:
+                            killpg(proc.pid, sigkill)
+                        else:
+                            proc.kill()
+                    except OSError:
+                        proc.kill()
+                else:
                     proc.kill()
                 proc.wait(timeout=5)
                 return None, False, "TIMEOUT"

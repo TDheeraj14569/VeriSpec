@@ -1,12 +1,12 @@
 """ProofReceipt verification report builder with honest status labels, compiler metadata, stage timings, and integrity digest."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from functools import lru_cache
 import hashlib
 import json
 import platform
 import subprocess
+from datetime import UTC, datetime
+from functools import lru_cache
 from typing import Any
 from uuid import uuid4
 
@@ -229,22 +229,22 @@ def build_proof_receipt(
     verification_plan: dict[str, Any] | None = None,
     executed_checks: list[str] | None = None,
     skipped_checks: list[str] | None = None,
-    generation_attempts: int = 1,
+    generation_attempts: int | list[dict[str, Any]] = 1,
     known_limitations: list[str] | None = None,
     request_id: str | None = None,
     check_records: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Assemble a complete, honest, hash-verified ProofReceipt from actually executed verification stages."""
-    comp = compile_and_run or {}
-    static = static_analysis or {}
-    ast_lock = ast_lock_result or {}
-    sanitizers = sanitizer_results or {}
-    tests = test_results or {}
-    repair = repair_history or {}
-    model = model_status or {}
-    gen = generation_metrics or {}
-    plan = verification_plan or {}
-    formal = list(formal_properties or [])
+    comp: dict[str, Any] = compile_and_run or {}
+    static: dict[str, Any] = static_analysis or {}
+    ast_lock: dict[str, Any] = ast_lock_result or {}
+    sanitizers: dict[str, dict[str, Any]] = sanitizer_results or {}
+    tests: dict[str, Any] = test_results or {}
+    repair: dict[str, Any] = repair_history or {}
+    model: dict[str, Any] = model_status or {}
+    gen: dict[str, Any] = generation_metrics or {}
+    plan: dict[str, Any] = verification_plan or {}
+    formal: list[dict[str, Any]] = list(formal_properties or [])
 
     warnings, errors = _collect_warnings_and_errors(comp, static, ast_lock, sanitizers)
 
@@ -252,8 +252,10 @@ def build_proof_receipt(
     san_statuses = {k: _check_status_label(v.get("status")) for k, v in sanitizers.items() if isinstance(v, dict)}
     test_statuses = {k: _check_status_label(v.get("status")) for k, v in tests.items() if isinstance(v, dict)}
 
-    fuzz_info = tests.get("fuzz") if isinstance(tests.get("fuzz"), dict) else {}
-    mut_info = tests.get("mutation") if isinstance(tests.get("mutation"), dict) else {}
+    raw_fuzz = tests.get("fuzz")
+    fuzz_info: dict[str, Any] = raw_fuzz if isinstance(raw_fuzz, dict) else {}
+    raw_mut = tests.get("mutation")
+    mut_info: dict[str, Any] = raw_mut if isinstance(raw_mut, dict) else {}
 
     provenance: dict[str, str] = {}
     for k, v in tests.items():
@@ -353,7 +355,7 @@ def build_proof_receipt(
         "task_id": job_id,
         "request_id": request_id or job_id,
         "job_id": job_id,
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": datetime.now(UTC).isoformat(),
         "status": effective_status,
         "scope": scope,
         "specification_hash": specification_hash,

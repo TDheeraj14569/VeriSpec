@@ -1,20 +1,20 @@
 from __future__ import annotations
 
-import tempfile
-import unittest
-import json
-import threading
 import hashlib
+import json
+import shutil
+import tempfile
+import threading
+import unittest
 from pathlib import Path
 from unittest import mock
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
+from verispec.api import create_app
 from verispec.inference import GenerationCancelled
 from verispec.sandbox import verify_cpp
-
-from verispec.api import create_app
 
 
 class ApiTests(unittest.TestCase):
@@ -735,6 +735,47 @@ class ApiTests(unittest.TestCase):
         receipts_resp = self.client.get("/api/v1/receipts")
         self.assertEqual(receipts_resp.status_code, 200)
         self.assertIn("receipts", receipts_resp.json())
+
+    def test_repository_index_and_context_enforce_workspace_and_symlink_boundaries(self):
+        workspace = Path.cwd()
+        ws_repo = Path(tempfile.mkdtemp(prefix="verispec-ws-repo-", dir=str(workspace)))
+        outside_dir = Path(tempfile.mkdtemp(prefix="verispec-ext-out-"))
+        try:
+            (ws_repo / "mod.cpp").write_text("int mod_fn(int x) { return x + 1; }\n", encoding="utf-8")
+            (outside_dir / "ext.cpp").write_text("int external_secret() { return 999; }\n", encoding="utf-8")
+
+            # Outside workspace indexing MUST fail closed with 403
+            bad_root = self.client.post("/api/v1/repositories/index", json={"path": str(outside_dir)})
+            self.assertEqual(bad_root.status_code, 403)
+
+            # Valid workspace repository index succeeds
+            ok_idx = self.client.post("/api/v1/repositories/index", json={"path": ws_repo.name})
+            self.assertEqual(ok_idx.status_code, 200)
+            repo_id = ok_idx.json()["repository_id"]
+
+            # Context retrieval on tampered DB root pointing outside workspace fails with 403
+            with self.client.app.state.database.connect() as conn:
+                row = conn.execute("SELECT index_json FROM repositories WHERE id=?", (repo_id,)).fetchone()
+                tampered = json.loads(row["index_json"])
+                tampered["root"] = str(outside_dir)
+                conn.execute("UPDATE repositories SET index_json=? WHERE id=?", (json.dumps(tampered), repo_id))
+            tampered_ctx = self.client.post(f"/api/v1/repositories/{repo_id}/context", json={"query": "external_secret"})
+            self.assertEqual(tampered_ctx.status_code, 403)
+
+            # Verify symlinked repository root is blocked on platforms supporting symlinks
+            sym_repo = workspace / f"verispec-sym-root-{uuid4().hex[:8]}"
+            try:
+                sym_repo.symlink_to(outside_dir, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                return
+            try:
+                sym_resp = self.client.post("/api/v1/repositories/index", json={"path": sym_repo.name})
+                self.assertEqual(sym_resp.status_code, 403)
+            finally:
+                sym_repo.unlink(missing_ok=True)
+        finally:
+            shutil.rmtree(ws_repo, ignore_errors=True)
+            shutil.rmtree(outside_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

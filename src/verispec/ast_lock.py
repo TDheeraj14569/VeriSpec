@@ -11,7 +11,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-
 MAX_SOURCE_BYTES = 2_000_000
 MAX_AST_BYTES = 32_000_000
 FUNCTION_KINDS = {"FunctionDecl", "CXXMethodDecl", "CXXConstructorDecl", "CXXConversionDecl", "CXXDestructorDecl"}
@@ -95,7 +94,8 @@ def _resolve_confined_include(
         return None
     if base_dir is None and not allowed_roots:
         return raw_dir
-    base_resolved = (base_dir or allowed_roots[0]).resolve()
+    anchor = base_dir if base_dir is not None else (allowed_roots[0] if allowed_roots else Path.cwd())
+    base_resolved = anchor.resolve()
     roots = [r.resolve() for r in (allowed_roots or [base_resolved])]
     cand = Path(raw_dir)
     resolved = cand.resolve() if cand.is_absolute() else (base_resolved / cand).resolve()
@@ -390,7 +390,12 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
                 else:
                     try:
                         import signal
-                        os.killpg(process.pid, signal.SIGKILL)
+                        killpg = getattr(os, "killpg", None)
+                        sigkill = getattr(signal, "SIGKILL", None)
+                        if killpg is not None and sigkill is not None:
+                            killpg(process.pid, sigkill)
+                        else:
+                            process.kill()
                     except OSError:
                         process.kill()
 

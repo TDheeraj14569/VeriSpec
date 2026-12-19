@@ -3,12 +3,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from typing import Any, Iterable
+from collections.abc import Iterable
+from typing import Any
 
 from pydantic import ValidationError
 
 from .schemas import SpecCreate, Specification
-
 
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _RANGE_RE = re.compile(r"\[\s*(-?\d+)\s*,\s*(-?\d+)\s*\]")
@@ -217,7 +217,8 @@ def classify_requirement_provenance(
         if node is None:
             rejected_refs.append(ref_str)
             continue
-        node_meta = node.get("metadata") if isinstance(node.get("metadata"), dict) else {}
+        raw_node_meta = node.get("metadata")
+        node_meta: dict[str, Any] = raw_node_meta if isinstance(raw_node_meta, dict) else {}
         is_global_scope = bool(node_meta.get("global_scope")) and bool(node_meta.get("scope_approved"))
         node_spec = str(node.get("specification_id") or node_meta.get("specification_id") or "").strip()
         node_fn = str(node.get("function_name") or node_meta.get("function_name") or "").strip()

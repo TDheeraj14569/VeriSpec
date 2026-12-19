@@ -15,6 +15,8 @@ from verispec.ast_lock import (
 )
 from verispec.repograph import (
     _extract_functions_lexical,
+    _extract_includes_lexical,
+    _extract_snippet,
     _is_test_file,
     analyze_impact,
     detect_changed_symbols,
@@ -229,6 +231,7 @@ auto trailing_fn(int x) -> int {
 
     def test_veribench_runtime_timeout_keeps_compiled_true_and_svg_escapes_full_labels(self):
         from unittest import mock
+
         from verispec.veribench_experiments import _evaluate_task_local_linux, _write_bar_svg
 
         task = {
@@ -261,6 +264,108 @@ auto trailing_fn(int x) -> int {
             self.assertIn("Benchmark &lt;Title&gt; &amp; Checks", txt)
         finally:
             shutil.rmtree(svg_tmp, ignore_errors=True)
+
+
+class RepoGraphHardeningTests(unittest.TestCase):
+    def test_lexical_scanner_ignores_strings_raw_literals_comments_and_multiline_macros(self):
+        cpp = r'''
+/*
+#include "ghost_in_comment.hpp"
+int ghost_in_comment(int x) { return x; }
+*/
+#include "real_header.hpp"
+#define FakeDeclMacro(x) \
+    int not_a_function(int x) { return x; }
+const char* s1 = "#include \"fake_str.hpp\"\nint not_fn_str(int a) { return a; }";
+const char* s2 = R"delim(
+int not_fn_raw(int b) { return b; }
+#include "fake_raw.hpp"
+)delim";
+int actual_fn(int v) { return v + 1; }
+'''
+        includes = _extract_includes_lexical(cpp)
+        self.assertEqual(includes, ["real_header.hpp"])
+        fns = _extract_functions_lexical(cpp)
+        self.assertIn("actual_fn", fns)
+        self.assertNotIn("ghost_in_comment", fns)
+        self.assertNotIn("not_a_function", fns)
+        self.assertNotIn("not_fn_str", fns)
+        self.assertNotIn("not_fn_raw", fns)
+
+    def test_transitive_header_change_invalidates_translation_unit_cache(self):
+        tmp = Path(tempfile.mkdtemp(prefix="verispec-repograph-trans-"))
+        try:
+            (tmp / "config.hpp").write_text("#define MULTIPLIER 2\n", encoding="utf-8")
+            (tmp / "api.hpp").write_text('#include "config.hpp"\ninline int scale(int x) { return x * MULTIPLIER; }\n', encoding="utf-8")
+            (tmp / "main.cpp").write_text('#include "api.hpp"\nint entry(int x) { return scale(x); }\n', encoding="utf-8")
+
+            idx1 = index_repository(tmp, max_ast_files=20, ast_time_budget_seconds=15)
+            idx2 = index_repository(tmp, max_ast_files=20, ast_time_budget_seconds=15, previous_index=idx1)
+            self.assertEqual(idx2["incremental_cache_hits"], 3)
+
+            # Mutate ONLY deepest transitive header config.hpp -> MUST invalidate main.cpp too!
+            (tmp / "config.hpp").write_text("#define MULTIPLIER 3\n", encoding="utf-8")
+            idx3 = index_repository(tmp, max_ast_files=20, ast_time_budget_seconds=15, previous_index=idx2)
+            # Only api.hpp's sibling? Wait: api.hpp depends on config.hpp; main.cpp depends on api.hpp -> config.hpp.
+            # Neither config.hpp, api.hpp, nor main.cpp may hit cache with unmodified siblings = 0!
+            self.assertEqual(idx3["incremental_cache_hits"], 0)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_walk_prunes_excluded_directories_and_rejects_external_compile_db_and_traversal(self):
+        tmp = Path(tempfile.mkdtemp(prefix="verispec-repograph-walk-"))
+        outside = Path(tempfile.mkdtemp(prefix="verispec-outside-"))
+        try:
+            (tmp / "src.cpp").write_text("int ok_fn() { return 7; }\n", encoding="utf-8")
+            (tmp / "node_modules" / "deep").mkdir(parents=True)
+            for i in range(40):
+                (tmp / "node_modules" / "deep" / f"ignored_{i}.cpp").write_text("int x(){return 1;}\n", encoding="utf-8")
+            (tmp / "third_party").mkdir()
+            (tmp / "third_party" / "vendor.cpp").write_text("int y(){return 2;}\n", encoding="utf-8")
+
+            (outside / "secret.hpp").write_text("int secret_fn() { return 99; }\n", encoding="utf-8")
+            comp_db = [
+                {"directory": str(outside), "file": str(outside / "secret.hpp"), "arguments": ["clang++", "-c", "secret.hpp"]},
+                {"invalid_entry": 123},
+                "not_a_dict",
+            ]
+            (tmp / "compile_commands.json").write_text(json.dumps(comp_db), encoding="utf-8")
+
+            idx = index_repository(tmp, max_ast_files=20, ast_time_budget_seconds=15, max_visited_entries=25)
+            self.assertEqual(idx["file_count"], 1)
+            self.assertLess(idx["visited_entries"], 25)
+            self.assertGreaterEqual(idx["compile_database_rejected_entries"], 1)
+            self.assertEqual(_extract_snippet(tmp, "../secret.hpp", ["secret_fn"]), "")
+
+            # Malformed non-UTF8 compile_commands.json must not crash indexing
+            (tmp / "compile_commands.json").write_bytes(b"\xff\xfe[bad-utf8")
+            idx_bad = index_repository(tmp, max_ast_files=20, ast_time_budget_seconds=15)
+            self.assertEqual(idx_bad["file_count"], 1)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+            shutil.rmtree(outside, ignore_errors=True)
+
+    def test_symlink_sources_and_snippets_outside_repo_are_rejected(self):
+        tmp = Path(tempfile.mkdtemp(prefix="verispec-repograph-sym-"))
+        outside = Path(tempfile.mkdtemp(prefix="verispec-sym-out-"))
+        try:
+            secret = outside / "leaked.cpp"
+            secret.write_text("int leaked_secret() { return 42; }\n", encoding="utf-8")
+            (tmp / "legit.cpp").write_text("int legit_fn() { return 1; }\n", encoding="utf-8")
+            sym_path = tmp / "linked_secret.cpp"
+            try:
+                sym_path.symlink_to(secret)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"Filesystem symlink creation unavailable without elevated privilege: {exc}")
+
+            idx = index_repository(tmp, max_ast_files=20, ast_time_budget_seconds=15)
+            paths = {f["path"] for f in idx["files"]}
+            self.assertEqual(paths, {"legit.cpp"})
+            self.assertGreaterEqual(idx["skipped_symlinks"], 1)
+            self.assertEqual(_extract_snippet(tmp, "linked_secret.cpp", ["leaked_secret"]), "")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+            shutil.rmtree(outside, ignore_errors=True)
 
 
 if __name__ == "__main__":

@@ -1,14 +1,15 @@
 from __future__ import annotations
 
-from collections import deque
 import hashlib
 import json
+import logging
 import os
 import re
 import shlex
 import shutil
 import subprocess
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from .ast_lock import (
     sanitize_compile_flags,
 )
 
+logger = logging.getLogger(__name__)
 
 CPP_EXTENSIONS = {".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"}
 EXCLUDED_REPO_DIRS = {".git", "node_modules", "build", "build-mingw", "dist", ".venv", "third_party"}
@@ -34,15 +36,150 @@ FUNCTION_RE = re.compile(
 INCLUDE_RE = re.compile(r"^\s*#\s*include\s*[<\"]([^>\"]+)[>\"]", re.MULTILINE)
 
 
+def _is_raw_string_start(text: str, idx: int) -> int:
+    """Return index of `"` if text[idx:] begins a C++ raw string prefix (R", u8R", LR", uR", UR"), else -1."""
+    n = len(text)
+    if idx + 1 < n and text[idx:idx + 2] == 'R"':
+        prev = text[idx - 1] if idx > 0 else ""
+        if not (prev.isalnum() or prev == "_"):
+            return idx + 1
+    for prefix in ("u8R\"", "LR\"", "uR\"", "UR\""):
+        plen = len(prefix)
+        if text[idx:idx + plen] == prefix:
+            prev = text[idx - 1] if idx > 0 else ""
+            if not (prev.isalnum() or prev == "_"):
+                return idx + plen - 1
+    return -1
+
+
+def _scan_cpp_lexical(text: str) -> tuple[str, list[str]]:
+    """Single-pass stateful C++17 lexical scanner stripping comments, strings, raw strings, and preprocessor macros."""
+    n = len(text)
+    out: list[str] = []
+    includes: list[str] = []
+    i = 0
+    at_line_start = True
+
+    def _emit_ws(ch: str) -> None:
+        out.append("\n" if ch == "\n" else " ")
+
+    while i < n:
+        ch = text[i]
+        # Line comment // ...
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            while i < n and text[i] != "\n":
+                out.append(" ")
+                i += 1
+            at_line_start = True
+            continue
+        # Block comment /* ... */
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            out.extend((" ", " "))
+            i += 2
+            while i < n:
+                if text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    out.extend((" ", " "))
+                    i += 2
+                    break
+                _emit_ws(text[i])
+                i += 1
+            continue
+        # Preprocessor directive at logical line start (#... including \ continuations)
+        if at_line_start and ch == "#":
+            dir_buf: list[str] = []
+            while i < n:
+                c = text[i]
+                if c == "/" and i + 1 < n and text[i + 1] == "/":
+                    while i < n and text[i] != "\n":
+                        _emit_ws(text[i])
+                        i += 1
+                    continue
+                if c == "/" and i + 1 < n and text[i + 1] == "*":
+                    out.extend((" ", " "))
+                    i += 2
+                    while i < n:
+                        if text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                            out.extend((" ", " "))
+                            i += 2
+                            break
+                        _emit_ws(text[i])
+                        i += 1
+                    continue
+                _emit_ws(c)
+                if c == "\n":
+                    # Check whether previous non-\r char was backslash line continuation
+                    trimmed = "".join(dir_buf).rstrip("\r")
+                    if trimmed.endswith("\\"):
+                        dir_buf.append("\n")
+                        i += 1
+                        continue
+                    i += 1
+                    break
+                dir_buf.append(c)
+                i += 1
+            directive_text = "".join(dir_buf)
+            m_inc = re.match(r"^\s*#\s*include\s*[<\"]([^>\"]+)[>\"]", directive_text)
+            if m_inc:
+                includes.append(m_inc.group(1).strip())
+            at_line_start = True
+            continue
+        # Raw string literal R"delim(...)delim"
+        quote_pos = _is_raw_string_start(text, i)
+        if quote_pos >= 0:
+            paren_pos = text.find("(", quote_pos + 1)
+            if paren_pos != -1 and paren_pos - (quote_pos + 1) <= 32:
+                delim = text[quote_pos + 1:paren_pos]
+                end_marker = ")" + delim + '"'
+                close_pos = text.find(end_marker, paren_pos + 1)
+                stop = (close_pos + len(end_marker)) if close_pos != -1 else n
+                for j in range(i, stop):
+                    _emit_ws(text[j])
+                i = stop
+                at_line_start = False
+                continue
+        # Double-quoted string literal or single-quoted char literal
+        if ch in {'"', "'"}:
+            quote = ch
+            out.append(" ")
+            i += 1
+            while i < n:
+                cur = text[i]
+                _emit_ws(cur)
+                if cur == "\\" and i + 1 < n:
+                    _emit_ws(text[i + 1])
+                    i += 2
+                    continue
+                i += 1
+                if cur == quote:
+                    break
+            at_line_start = False
+            continue
+
+        out.append(ch)
+        if ch == "\n":
+            at_line_start = True
+        elif ch not in {" ", "\t", "\r"}:
+            at_line_start = False
+        i += 1
+
+    return "".join(out), includes
+
+
 def _extract_functions_lexical(text: str) -> list[str]:
-    """Extract likely C++ function names lexically while filtering comments and control-flow keywords."""
-    cleaned = _LINE_OR_BLOCK_COMMENT_RE.sub(" ", text)
+    """Extract likely C++ function names lexically while filtering comments, strings, macros, and keywords."""
+    cleaned, _ = _scan_cpp_lexical(text)
     names = {
         match.group(1)
         for match in FUNCTION_RE.finditer(cleaned)
         if match.group(1) not in _CPP_CONTROL_KEYWORDS
     }
     return sorted(names)
+
+
+def _extract_includes_lexical(text: str) -> list[str]:
+    """Extract preprocessor #include targets outside comments and string literals."""
+    _, includes = _scan_cpp_lexical(text)
+    return includes
 
 
 def _find_native_indexer(project_root: Path) -> Path | None:
@@ -75,37 +212,118 @@ def _is_test_file(relative_path: str) -> bool:
     return False
 
 
-def _load_compile_database(compile_db_path: Path | None) -> dict[Path, list[str]]:
-    """Parse compile_commands.json and map resolved source file paths to sanitized compile flags."""
-    if not compile_db_path or not compile_db_path.is_file():
-        return {}
+def _is_safe_repo_member(root_resolved: Path, target_path: Path) -> bool:
+    """Reject symlinks and verify that target_path resolves strictly beneath root_resolved."""
     try:
-        entries = json.loads(compile_db_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
+        if target_path.is_symlink():
+            return False
+        try:
+            rel = target_path.relative_to(root_resolved)
+            cur = root_resolved
+            for part in rel.parts:
+                cur = cur / part
+                if cur.is_symlink():
+                    return False
+        except ValueError:
+            pass
+        resolved = target_path.resolve(strict=False)
+        if resolved == root_resolved:
+            return True
+        try:
+            return resolved.is_relative_to(root_resolved)
+        except AttributeError:  # Python < 3.9 fallback
+            return os.path.commonpath([str(resolved), str(root_resolved)]) == str(root_resolved)
+    except OSError:
+        return False
+
+
+def _load_compile_database(
+    compile_db_path: Path | None,
+    *,
+    repo_root: Path | None = None,
+    allowed_external_roots: list[Path] | None = None,
+) -> tuple[dict[Path, list[str]], int]:
+    """Parse compile_commands.json safely, rejecting malformed entries and confining includes to repo_root."""
+    if not compile_db_path or compile_db_path.is_symlink() or not compile_db_path.is_file():
+        return {}, 0
+    root_resolved = (repo_root or compile_db_path.parent).resolve()
+    if not _is_safe_repo_member(root_resolved, compile_db_path):
+        logger.warning("Skipping compile_commands.json outside repository boundary: %s", compile_db_path)
+        return {}, 1
+    try:
+        raw_text = compile_db_path.read_text(encoding="utf-8")
+        entries = json.loads(raw_text)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        return {}, 1
     if not isinstance(entries, list):
-        return {}
+        return {}, 1
     mapping: dict[Path, list[str]] = {}
+    rejected_count = 0
+    allowed_roots = [root_resolved, *(r.resolve() for r in (allowed_external_roots or []))]
+
     for entry in entries:
-        if not isinstance(entry, dict) or not entry.get("file"):
+        if not isinstance(entry, dict):
+            rejected_count += 1
             continue
-        base_dir = Path(entry["directory"]).resolve() if entry.get("directory") else compile_db_path.parent
-        raw_file = Path(str(entry["file"]))
-        resolved = (base_dir / raw_file).resolve() if not raw_file.is_absolute() else raw_file.resolve()
-        raw_args: list[str] = []
-        if isinstance(entry.get("arguments"), list):
-            raw_args = [str(a) for a in entry["arguments"]]
-        elif isinstance(entry.get("command"), str):
-            try:
-                raw_args = shlex.split(entry["command"])
-            except ValueError:
-                raw_args = entry["command"].split()
+        raw_file_val = entry.get("file")
+        if not isinstance(raw_file_val, str) or not raw_file_val.strip():
+            rejected_count += 1
+            continue
+        raw_dir_val = entry.get("directory")
+        if raw_dir_val is not None and not isinstance(raw_dir_val, str):
+            rejected_count += 1
+            continue
+        try:
+            if raw_dir_val:
+                base_dir = Path(raw_dir_val).resolve(strict=False)
+                in_allowed = any(
+                    base_dir == ar or (
+                        base_dir.is_relative_to(ar)
+                        if hasattr(base_dir, "is_relative_to")
+                        else os.path.commonpath([str(base_dir), str(ar)]) == str(ar)
+                    )
+                    for ar in allowed_roots
+                )
+                if not in_allowed:
+                    logger.warning("Rejecting compile_commands entry with external directory: %r", raw_dir_val)
+                    rejected_count += 1
+                    continue
+            else:
+                base_dir = root_resolved
+
+            raw_file = Path(raw_file_val)
+            candidate_file = (base_dir / raw_file) if not raw_file.is_absolute() else raw_file
+            if not _is_safe_repo_member(root_resolved, candidate_file):
+                rejected_count += 1
+                continue
+            resolved = candidate_file.resolve(strict=False)
+
+            raw_args: list[str] = []
+            args_field = entry.get("arguments")
+            cmd_field = entry.get("command")
+            if args_field is not None:
+                if not isinstance(args_field, list) or not all(isinstance(a, str) for a in args_field):
+                    rejected_count += 1
+                    continue
+                raw_args = list(args_field)
+            elif cmd_field is not None:
+                if not isinstance(cmd_field, str):
+                    rejected_count += 1
+                    continue
+                try:
+                    raw_args = shlex.split(cmd_field)
+                except ValueError:
+                    raw_args = cmd_field.split()
+        except (OSError, TypeError, ValueError):
+            rejected_count += 1
+            continue
+
         mapping[resolved] = sanitize_compile_flags(
             raw_args,
             base_dir=base_dir,
-            allowed_roots=[base_dir, compile_db_path.parent.resolve()],
+            allowed_roots=allowed_roots,
         )
-    return mapping
+    return mapping, rejected_count
 
 
 def _extract_include_dirs(compile_flags: list[str]) -> list[Path]:
@@ -179,21 +397,43 @@ def _dependency_signature(
     compile_flags: list[str],
     compiler_id: str,
 ) -> tuple[str, dict[str, str]]:
-    """Compute dependency-aware cache key incorporating included local headers, compile flags, and compiler."""
+    """Compute transitive cycle-safe dependency key across local header chains, compile flags, and compiler."""
     include_dirs = _extract_include_dirs(compile_flags)
     header_hashes: dict[str, str] = {}
     root_resolved = root.resolve()
-    for inc in includes:
-        for base in [file_path.parent, root_resolved, *include_dirs]:
-            cand = (base / inc).resolve()
-            if cand.is_file():
+    visited_headers: set[Path] = {file_path.resolve()}
+    queue: deque[tuple[Path, list[str]]] = deque([(file_path, includes)])
+
+    while queue:
+        cur_file, cur_includes = queue.popleft()
+        for inc in cur_includes:
+            inc_norm = _strip_dot_slash(inc)
+            if not inc_norm:
+                continue
+            for base in [cur_file.parent, root_resolved, *include_dirs]:
+                cand = base / inc_norm
+                if not _is_safe_repo_member(root_resolved, cand):
+                    continue
+                resolved = cand.resolve(strict=False)
+                if not resolved.is_file() or resolved in visited_headers:
+                    if resolved.is_file():
+                        break
+                    continue
+                visited_headers.add(resolved)
                 try:
-                    key = cand.relative_to(root_resolved).as_posix()
+                    raw = resolved.read_bytes()
+                except OSError:
+                    continue
+                try:
+                    key = resolved.relative_to(root_resolved).as_posix()
                 except ValueError:
-                    key = str(cand)
-                if key not in header_hashes:
-                    header_hashes[key] = hashlib.sha256(cand.read_bytes()).hexdigest()
+                    key = str(resolved)
+                header_hashes[key] = hashlib.sha256(raw).hexdigest()
+                sub_includes = _extract_includes_lexical(raw.decode("utf-8", errors="replace"))
+                if sub_includes:
+                    queue.append((resolved, sub_includes))
                 break
+
     hasher = hashlib.sha256()
     hasher.update(compiler_id.encode("utf-8"))
     hasher.update(b"\x00")
@@ -201,6 +441,58 @@ def _dependency_signature(
     hasher.update(b"\x00")
     hasher.update(json.dumps(header_hashes, sort_keys=True).encode("utf-8"))
     return hasher.hexdigest(), header_hashes
+
+
+def _walk_repo_sources(
+    root: Path,
+    *,
+    max_files: int,
+    max_visited_entries: int,
+) -> tuple[list[Path], int, int, bool]:
+    """Bounded deterministic directory walk pruning excluded/symlinked directories before descending."""
+    collected: list[Path] = []
+    skipped_symlinks = 0
+    visited_entries = 0
+    truncated = False
+    stack: list[Path] = [root]
+
+    while stack:
+        cur_dir = stack.pop()
+        if not _is_safe_repo_member(root, cur_dir):
+            skipped_symlinks += 1
+            continue
+        try:
+            with os.scandir(cur_dir) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            continue
+
+        subdirs: list[Path] = []
+        for entry in entries:
+            visited_entries += 1
+            if visited_entries > max_visited_entries:
+                truncated = True
+                break
+            entry_path = Path(entry.path)
+            if entry.is_symlink():
+                skipped_symlinks += 1
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                if entry.name in EXCLUDED_REPO_DIRS:
+                    continue
+                subdirs.append(entry_path)
+            elif entry.is_file(follow_symlinks=False):
+                if entry_path.suffix.lower() in CPP_EXTENSIONS and _is_safe_repo_member(root, entry_path):
+                    collected.append(entry_path)
+                    if len(collected) >= max_files:
+                        truncated = True
+                        break
+        if truncated:
+            break
+        for sd in reversed(subdirs):
+            stack.append(sd)
+
+    return collected, skipped_symlinks, visited_entries, truncated
 
 
 def index_repository(
@@ -211,8 +503,9 @@ def index_repository(
     max_ast_files: int = 100,
     ast_time_budget_seconds: int = 30,
     previous_index: dict[str, Any] | None = None,
+    max_visited_entries: int | None = None,
 ) -> dict[str, Any]:
-    """Bounded RepoGraph: compile_commands.json + dependency-hashed incremental cache + test/call/include edges."""
+    """Bounded RepoGraph: symlink-safe pruned traversal + transitive dependency cache + AST/lexical fallback."""
     root = root.resolve()
     project_root = Path(__file__).resolve().parents[2]
     native_tool = _find_native_indexer(project_root)
@@ -222,10 +515,11 @@ def index_repository(
     compiler_id = str(libtooling_bin or clang_bin or "lexical")
     compile_db_path = next(
         (p for p in (root / "compile_commands.json", root / "build" / "compile_commands.json",
-                     root / "build" / "linux" / "compile_commands.json") if p.is_file()),
+                     root / "build" / "linux" / "compile_commands.json")
+         if _is_safe_repo_member(root, p) and p.is_file()),
         None,
     )
-    compile_db = _load_compile_database(compile_db_path)
+    compile_db, compile_db_rejected = _load_compile_database(compile_db_path, repo_root=root)
 
     previous_by_path: dict[str, dict[str, Any]] = {}
     if previous_index and isinstance(previous_index.get("files"), list):
@@ -238,15 +532,18 @@ def index_repository(
     files: list[dict[str, Any]] = []
     total = 0
 
-    for path in sorted(root.rglob("*")):
-        if not path.is_file() or path.suffix.lower() not in CPP_EXTENSIONS:
+    entry_cap = max_visited_entries if max_visited_entries is not None else max(max_files * 25, 20_000)
+    candidate_paths, skipped_symlinks, visited_entries, traversal_truncated = _walk_repo_sources(
+        root,
+        max_files=max_files,
+        max_visited_entries=entry_cap,
+    )
+
+    for path in candidate_paths:
+        if not _is_safe_repo_member(root, path):
+            skipped_symlinks += 1
             continue
         rel_path = path.relative_to(root)
-        # Filter exclusions strictly relative to repository root, never parent paths like /home/user/build/Repo.
-        if any(part in EXCLUDED_REPO_DIRS for part in rel_path.parts):
-            continue
-        if len(files) >= max_files:
-            break
         try:
             size = path.stat().st_size
             if size > 2_000_000 or total + size > max_bytes:
@@ -258,10 +555,10 @@ def index_repository(
         total += size
         relative = rel_path.as_posix()
         sha256 = hashlib.sha256(raw_bytes).hexdigest()
-        includes = INCLUDE_RE.findall(text)
+        code_body, includes = _scan_cpp_lexical(text)
         tu_flags = compile_db.get(path.resolve()) or compile_db.get(path) or []
         dep_sig, dep_hashes = _dependency_signature(root, path, includes, tu_flags, compiler_id)
-        cache_key = hashlib.sha256(f"{sha256}:{dep_sig}".encode("utf-8")).hexdigest()
+        cache_key = hashlib.sha256(f"{sha256}:{dep_sig}".encode()).hexdigest()
 
         cached = previous_by_path.get(relative)
         if cached and cached.get("cache_key") == cache_key and cached.get("sha256") == sha256:
@@ -330,20 +627,25 @@ def index_repository(
                 "elapsed_seconds": ast_result["elapsed_seconds"],
             } if ast_result else None),
             "includes": includes,
+            "lexical_approximate": ast_result is None,
         })
 
     names = {function for entry in files for function in entry["functions"]}
     indexed_paths = {entry["path"] for entry in files}
     source_by_file: dict[str, str] = {}
     for entry in files:
+        candidate_entry = root / entry["path"]
+        if not _is_safe_repo_member(root, candidate_entry):
+            source_by_file[entry["path"]] = ""
+            continue
         try:
-            source_by_file[entry["path"]] = (root / entry["path"]).read_text(encoding="utf-8", errors="replace")
+            source_by_file[entry["path"]] = candidate_entry.read_text(encoding="utf-8", errors="replace")
         except OSError:
             source_by_file[entry["path"]] = ""
 
     edges: list[dict[str, Any]] = []
     for entry in files:
-        body = source_by_file[entry["path"]]
+        body, _ = _scan_cpp_lexical(source_by_file[entry["path"]])
         inc_dirs = _extract_include_dirs(entry.get("compile_flags") or [])
         for inc in entry.get("includes", []):
             resolved_inc = _resolve_include_relative(root, entry["path"], inc, indexed_paths, inc_dirs)
@@ -384,6 +686,10 @@ def index_repository(
         "mode": mode,
         "compile_database": str(compile_db_path) if compile_db_path else None,
         "compile_database_entries": len(compile_db),
+        "compile_database_rejected_entries": compile_db_rejected,
+        "skipped_symlinks": skipped_symlinks,
+        "visited_entries": visited_entries,
+        "traversal_truncated": traversal_truncated,
         "native_indexer_used": used_native,
         "semantic_ast": semantic_files > 0,
         "semantic_ast_files": semantic_files,
@@ -466,8 +772,12 @@ def analyze_impact(index: dict[str, Any], target_symbols: list[str]) -> dict[str
 
 
 def _extract_snippet(root: Path, rel_path: str, symbol_names: list[str], *, max_chars: int = 1200) -> str:
+    root_resolved = root.resolve()
+    target = root_resolved / rel_path
+    if not _is_safe_repo_member(root_resolved, target):
+        return ""
     try:
-        lines = (root / rel_path).read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = target.resolve(strict=True).read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return ""
     if not lines:

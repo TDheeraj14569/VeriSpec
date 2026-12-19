@@ -6,6 +6,7 @@ import math
 import os
 import platform
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -35,9 +36,6 @@ from verispec.schemas import SpecCreate
 from verispec.specification import build_spec, classify_requirement_provenance
 from verispec.strataroute import plan_verification
 from verispec.testoracle import run_unit_suite
-
-
-import subprocess
 
 
 def _linux_sandbox_ready() -> bool:

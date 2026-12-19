@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 /**
- * Real-browser headless Chromium E2E test against live FastAPI + built frontend/dist.
- * Uses Node's built-in WebSocket + Chromium DevTools Protocol (no extra npm packages).
+ * Real-browser headless Chromium E2E suite against compiled frontend/dist + FastAPI.
+ * Covers:
+ *   Flow A (live production app): theme toggle, HardwareModal Escape, operator-token session auth,
+ *     >= 8 char review validation, live spec approval, and BLOCKED terminal handling when model offline.
+ *   Flow B (deterministic E2E mock lifecycle): approved spec -> generation -> verification -> ProofReceipt
+ *     display, plus mid-run job cancellation -> CANCELLED state, with 0 console/runtime errors.
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -28,33 +32,39 @@ function findFreePort() {
 function findBrowser() {
   const candidates = [
     process.env.VERISPEC_BROWSER_BIN,
+    process.env.CHROME_BIN,
     'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
     'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    '/usr/bin/google-chrome',
     '/usr/bin/chromium',
     '/usr/bin/chromium-browser',
-    '/usr/bin/google-chrome',
   ].filter(Boolean);
   return candidates.find((p) => fs.existsSync(p)) || null;
 }
 
 function findPython() {
+  const wslEnvPy = process.env.HOME
+    ? path.join(process.env.HOME, '.venvs', 'verispec', 'bin', 'python')
+    : '';
   const candidates = [
     process.env.VERISPEC_PYTHON_BIN,
     path.join(ROOT, '.venv', 'Scripts', 'python.exe'),
     path.join(ROOT, '.venv', 'bin', 'python'),
+    wslEnvPy,
+    'python3',
     'python',
   ].filter(Boolean);
-  return candidates.find((p) => p === 'python' || fs.existsSync(p)) || 'python';
+  return candidates.find((p) => (p === 'python' || p === 'python3') || fs.existsSync(p)) || 'python3';
 }
 
-async function waitForHttp(url, timeoutMs = 15000) {
+async function waitForHttp(url, timeoutMs = 20000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
       const res = await fetch(url);
       if (res.ok) return res;
     } catch {
-      // retry until ready
+      // retry
     }
     await new Promise((r) => setTimeout(r, 150));
   }
@@ -108,14 +118,15 @@ class CdpClient {
     return res?.result?.value;
   }
 
-  async waitFor(predicateJs, label, timeoutMs = 10000) {
+  async waitFor(predicateJs, label, timeoutMs = 15000) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       const ok = await this.eval(`Boolean(${predicateJs})`);
       if (ok) return true;
       await new Promise((r) => setTimeout(r, 120));
     }
-    throw new Error(`Timed out waiting for browser condition: ${label}`);
+    const diag = await this.eval(`(() => ({ text: (document.body?.innerText || '').slice(0, 900) }))()`);
+    throw new Error(`Timed out waiting for browser condition: ${label}\nVisible UI snapshot:\n${diag?.text || ''}`);
   }
 
   close() {
@@ -123,10 +134,104 @@ class CdpClient {
   }
 }
 
+async function waitExit(proc) {
+  if (!proc || proc.killed) return;
+  await new Promise((resolve) => {
+    proc.once('exit', resolve);
+    proc.kill();
+    setTimeout(resolve, 600);
+  });
+}
+
+async function configureTokenAndApproveSpec(cdp, operatorToken) {
+  await cdp.eval(`Array.from(document.querySelectorAll('button')).find((b) => b.textContent.includes('Operator Token')).click()`);
+  await cdp.waitFor(`Boolean(document.querySelector('[aria-label="Operator Token Configuration"] input'))`, 'Operator token popover');
+  await cdp.eval(`(() => {
+    const inp = document.querySelector('[aria-label="Operator Token Configuration"] input');
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(inp, ${JSON.stringify(operatorToken)});
+    inp.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('[aria-label="Operator Token Configuration"] button.btn-primary').click();
+  })()`);
+  await cdp.waitFor(`Array.from(document.querySelectorAll('button')).some((b) => b.textContent.includes('Token Set'))`, 'Operator token active pill');
+
+  await cdp.eval(`Array.from(document.querySelectorAll('button')).find((b) => b.textContent.trim() === 'Extract Spec').click()`);
+  await cdp.waitFor(`Boolean(document.querySelector('[aria-label="Review Decision Note"]'))`, 'Spec extracted + review box visible');
+
+  await cdp.eval(`(() => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    const rev = document.querySelector('[aria-label="Reviewer Name"]');
+    const note = document.querySelector('[aria-label="Review Decision Note"]');
+    setter.call(rev, 'Chrome E2E');
+    rev.dispatchEvent(new Event('input', { bubbles: true }));
+    setter.call(note, 'short7c');
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  const sevenDisabled = await cdp.eval(`(() => {
+    const btn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent.includes('Approve & Lock Specification'));
+    return Boolean(btn && btn.disabled && document.body.innerText.includes('needs 1 more character'));
+  })()`);
+  if (!sevenDisabled) throw new Error('Expected 7-char review note to keep Approve button disabled with character hint');
+
+  await cdp.eval(`(() => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    const note = document.querySelector('[aria-label="Review Decision Note"]');
+    setter.call(note, 'Verified spec contract in Chromium E2E.');
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await cdp.waitFor(`(() => {
+    const btn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent.includes('Approve & Lock Specification'));
+    return Boolean(btn && !btn.disabled);
+  })()`, '8+ char review note enables approval button');
+
+  await cdp.eval(`Array.from(document.querySelectorAll('button')).find((b) => b.textContent.includes('Approve & Lock Specification')).click()`);
+  await cdp.waitFor(`Array.from(document.querySelectorAll('.pill')).some((p) => p.textContent.trim() === 'VALIDATED')`, 'Live backend returned VALIDATED spec');
+}
+
+async function runWithBrowser(browserBin, tmpDir, subName, targetUrl, runFn) {
+  const cdpPort = await findFreePort();
+  const chromeProfile = path.join(tmpDir, `profile-${subName}`);
+  const chrome = spawn(
+    browserBin,
+    [
+      '--headless=new',
+      '--no-sandbox',
+      '--disable-gpu',
+      '--disable-dev-shm-usage',
+      `--remote-debugging-port=${cdpPort}`,
+      `--user-data-dir=${chromeProfile}`,
+      '--window-size=1440,900',
+      'about:blank',
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  let cdp = null;
+  try {
+    const targetsRes = await waitForHttp(`http://127.0.0.1:${cdpPort}/json/list`, 15000);
+    const targets = await targetsRes.json();
+    const pageTarget = targets.find((t) => t.type === 'page') || targets[0];
+    if (!pageTarget?.webSocketDebuggerUrl) {
+      throw new Error('Could not obtain Chrome DevTools WebSocket URL');
+    }
+    cdp = new CdpClient(pageTarget.webSocketDebuggerUrl);
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+    await cdp.send('Page.navigate', { url: targetUrl });
+    await cdp.waitFor(`document.body && document.body.innerText.includes('Extract Spec')`, 'initial workbench mount');
+    await runFn(cdp);
+    if (cdp.consoleErrors.length || cdp.exceptions.length) {
+      throw new Error(`Browser reported errors: console=${JSON.stringify(cdp.consoleErrors)} exceptions=${JSON.stringify(cdp.exceptions)}`);
+    }
+  } finally {
+    cdp?.close();
+    await waitExit(chrome);
+  }
+}
+
 async function main() {
   const browserBin = findBrowser();
   if (!browserBin) {
-    console.error('No headless Chrome/Edge binary found for browser E2E test.');
+    console.error('No headless Chrome/Chromium/Edge binary found for browser E2E test.');
     process.exit(2);
   }
   const distIndex = path.join(ROOT, 'frontend', 'dist', 'index.html');
@@ -135,157 +240,135 @@ async function main() {
   }
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'verispec-e2e-'));
-  const dbPath = path.join(tmpDir, 'e2e.sqlite3');
-  const chromeProfile = path.join(tmpDir, 'chrome-profile');
-  const apiPort = await findFreePort();
-  const cdpPort = await findFreePort();
   const pythonBin = findPython();
   const operatorToken = 'e2e-browser-secret-99';
 
-  const backend = spawn(
+  // Flow A: Live production verispec.api:app with no model loaded -> BLOCKED terminal handling + UI controls
+  const portA = await findFreePort();
+  const backendA = spawn(
     pythonBin,
-    ['-m', 'uvicorn', 'verispec.api:app', '--host', '127.0.0.1', '--port', String(apiPort), '--log-level', 'warning'],
+    ['-m', 'uvicorn', 'verispec.api:app', '--host', '127.0.0.1', '--port', String(portA), '--log-level', 'warning'],
     {
       cwd: ROOT,
       env: {
         ...process.env,
         PYTHON_DOTENV_DISABLED: '1',
-        VERISPEC_DB_PATH: dbPath,
+        VERISPEC_DB_PATH: path.join(tmpDir, 'e2e-a.sqlite3'),
+        VERISPEC_OPERATOR_TOKEN: operatorToken,
+        VERISPEC_REQUIRE_OPERATOR_TOKEN: '1',
+        VERISPEC_MODEL_PATH: '',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  );
+  try {
+    await waitForHttp(`http://127.0.0.1:${portA}/api/v1/health`, 20000);
+    await runWithBrowser(browserBin, tmpDir, 'flowA', `http://127.0.0.1:${portA}/`, async (cdp) => {
+      const initialTheme = await cdp.eval(`document.documentElement.getAttribute('data-theme')`);
+      if (initialTheme !== 'dark') throw new Error(`Expected initial dark theme, got ${initialTheme}`);
+      await cdp.eval(`document.querySelector('[aria-label="Toggle color theme"]').click()`);
+      await cdp.waitFor(`document.documentElement.getAttribute('data-theme') === 'light'`, 'light theme toggle');
+      await cdp.eval(`document.querySelector('[aria-label="Toggle color theme"]').click()`);
+      await cdp.waitFor(`document.documentElement.getAttribute('data-theme') === 'dark'`, 'dark theme restore');
+
+      await cdp.eval(`Array.from(document.querySelectorAll('button')).find((b) => b.textContent.trim() === 'Hardware').click()`);
+      await cdp.waitFor(`Boolean(document.querySelector('[role="dialog"]'))`, 'Hardware modal visible');
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      await cdp.waitFor(`!document.querySelector('[role="dialog"]')`, 'Hardware modal closed via Escape');
+
+      await configureTokenAndApproveSpec(cdp, operatorToken);
+
+      await cdp.eval(`Array.from(document.querySelectorAll('button')).find((b) => b.textContent.includes('Generate & Verify')).click()`);
+      await cdp.waitFor(`document.body.innerText.includes('BLOCKED')`, 'BLOCKED terminal handling when model is offline', 15000);
+    });
+  } finally {
+    await waitExit(backendA);
+  }
+
+  // Flow B: Full generation -> verification -> ProofReceipt AND mid-run cancellation -> CANCELLED
+  const portB = await findFreePort();
+  const backendB = spawn(
+    pythonBin,
+    [path.join(ROOT, 'scripts', 'e2e_mock_server.py')],
+    {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        PYTHON_DOTENV_DISABLED: '1',
+        VERISPEC_DB_PATH: path.join(tmpDir, 'e2e-b.sqlite3'),
+        VERISPEC_E2E_PORT: String(portB),
         VERISPEC_OPERATOR_TOKEN: operatorToken,
         VERISPEC_REQUIRE_OPERATOR_TOKEN: '1',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     },
   );
-
-  let chrome = null;
-  let cdp = null;
   try {
-    await waitForHttp(`http://127.0.0.1:${apiPort}/api/v1/health`, 20000);
+    await waitForHttp(`http://127.0.0.1:${portB}/api/v1/health`, 20000);
+    await runWithBrowser(browserBin, tmpDir, 'flowB', `http://127.0.0.1:${portB}/`, async (cdp) => {
+      await configureTokenAndApproveSpec(cdp, operatorToken);
 
-    chrome = spawn(
-      browserBin,
-      [
-        '--headless=new',
-        '--no-sandbox',
-        '--disable-gpu',
-        '--disable-dev-shm-usage',
-        `--remote-debugging-port=${cdpPort}`,
-        `--user-data-dir=${chromeProfile}`,
-        '--window-size=1440,900',
-        'about:blank',
-      ],
-      { stdio: ['ignore', 'pipe', 'pipe'] },
-    );
+      await cdp.eval(`Array.from(document.querySelectorAll('button')).find((b) => b.textContent.includes('Generate & Verify')).click()`);
+      await cdp.waitFor(
+        `document.body.innerText.includes('ProofReceipt ·') && document.body.innerText.includes('E2E-GENERATED-CLAMP') && !Array.from(document.querySelectorAll('button')).some((b) => b.textContent.includes('Cancel Job'))`,
+        'Terminal ProofReceipt + generated C++17 source rendered',
+        25000,
+      );
+      await cdp.waitFor(
+        `!document.body.innerText.includes('Model missing')`,
+        'loaded e2e_mock_server model status rendered',
+        15000,
+      );
+      // Verify ProofReceipt tab displays structured receipt metadata cleanly
+      await cdp.eval(`Array.from(document.querySelectorAll('button')).find((b) => b.textContent.includes('ProofReceipt')).click()`);
+      await cdp.waitFor(
+        `document.body.innerText.includes('ProofReceipt ·') && document.body.innerText.includes('Checks executed')`,
+        'ProofReceipt panel active',
+        8000,
+      );
 
-    const targetsRes = await waitForHttp(`http://127.0.0.1:${cdpPort}/json/list`, 15000);
-    const targets = await targetsRes.json();
-    const pageTarget = targets.find((t) => t.type === 'page') || targets[0];
-    if (!pageTarget?.webSocketDebuggerUrl) {
-      throw new Error('Could not obtain Chrome DevTools WebSocket URL');
-    }
-
-    cdp = new CdpClient(pageTarget.webSocketDebuggerUrl);
-    await cdp.send('Page.enable');
-    await cdp.send('Runtime.enable');
-    await cdp.send('Page.navigate', { url: `http://127.0.0.1:${apiPort}/` });
-
-    await cdp.waitFor(`document.body && document.body.innerText.includes('Extract Spec')`, 'initial workbench mount');
-
-    // 1. Theme toggle check (dark -> light -> dark)
-    const initialTheme = await cdp.eval(`document.documentElement.getAttribute('data-theme')`);
-    if (initialTheme !== 'dark') throw new Error(`Expected initial dark theme, got ${initialTheme}`);
-    await cdp.eval(`document.querySelector('[aria-label="Toggle color theme"]').click()`);
-    await cdp.waitFor(`document.documentElement.getAttribute('data-theme') === 'light'`, 'light theme toggle');
-    await cdp.eval(`document.querySelector('[aria-label="Toggle color theme"]').click()`);
-    await cdp.waitFor(`document.documentElement.getAttribute('data-theme') === 'dark'`, 'dark theme restore');
-
-    // 2. Hardware modal opens and closes cleanly on Escape
-    await cdp.eval(`Array.from(document.querySelectorAll('button')).find((b) => b.textContent.trim() === 'Hardware').click()`);
-    await cdp.waitFor(`Boolean(document.querySelector('[role="dialog"]'))`, 'Hardware modal visible');
-    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-    await cdp.waitFor(`!document.querySelector('[role="dialog"]')`, 'Hardware modal closed via Escape');
-
-    // 3. Configure runtime X-VeriSpec-Operator-Token in UI popover
-    await cdp.eval(`Array.from(document.querySelectorAll('button')).find((b) => b.textContent.includes('Operator Token')).click()`);
-    await cdp.waitFor(`Boolean(document.querySelector('[aria-label="Operator Token Configuration"] input'))`, 'Operator token popover');
-    await cdp.eval(`(() => {
-      const inp = document.querySelector('[aria-label="Operator Token Configuration"] input');
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-      setter.call(inp, ${JSON.stringify(operatorToken)});
-      inp.dispatchEvent(new Event('input', { bubbles: true }));
-      const saveBtn = document.querySelector('[aria-label="Operator Token Configuration"] button.btn-primary');
-      saveBtn.click();
-    })()`);
-    await cdp.waitFor(`Array.from(document.querySelectorAll('button')).some((b) => b.textContent.includes('Token Set'))`, 'Operator token active pill');
-
-    // 4. Extract Spec -> validate 7-char vs 8-char review note -> approve against live backend with operator token
-    await cdp.eval(`Array.from(document.querySelectorAll('button')).find((b) => b.textContent.trim() === 'Extract Spec').click()`);
-    await cdp.waitFor(`Boolean(document.querySelector('[aria-label="Review Decision Note"]'))`, 'Spec extracted + review box visible');
-
-    await cdp.eval(`(() => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-      const rev = document.querySelector('[aria-label="Reviewer Name"]');
-      const note = document.querySelector('[aria-label="Review Decision Note"]');
-      setter.call(rev, 'Chrome E2E');
-      rev.dispatchEvent(new Event('input', { bubbles: true }));
-      setter.call(note, 'short7c');
-      note.dispatchEvent(new Event('input', { bubbles: true }));
-    })()`);
-    const sevenDisabled = await cdp.eval(`(() => {
-      const btn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent.includes('Approve & Lock Specification'));
-      return Boolean(btn && btn.disabled && document.body.innerText.includes('needs 1 more character'));
-    })()`);
-    if (!sevenDisabled) throw new Error('Expected 7-char review note to keep Approve button disabled with character hint');
-
-    await cdp.eval(`(() => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-      const note = document.querySelector('[aria-label="Review Decision Note"]');
-      setter.call(note, 'Verified spec contract in Chromium E2E.');
-      note.dispatchEvent(new Event('input', { bubbles: true }));
-    })()`);
-    await cdp.waitFor(`(() => {
-      const btn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent.includes('Approve & Lock Specification'));
-      return Boolean(btn && !btn.disabled);
-    })()`, '8+ char review note enables approval button');
-
-    await cdp.eval(`Array.from(document.querySelectorAll('button')).find((b) => b.textContent.includes('Approve & Lock Specification')).click()`);
-    await cdp.waitFor(`Array.from(document.querySelectorAll('.pill')).some((p) => p.textContent.trim() === 'VALIDATED')`, 'Live backend returned VALIDATED spec');
-
-    if (cdp.consoleErrors.length || cdp.exceptions.length) {
-      throw new Error(`Browser reported errors: console=${JSON.stringify(cdp.consoleErrors)} exceptions=${JSON.stringify(cdp.exceptions)}`);
-    }
-
-    console.log(JSON.stringify({
-      status: 'PASSED',
-      browser: path.basename(browserBin),
-      checks: [
-        'dist_bundle_render',
-        'theme_toggle_dark_light_dark',
-        'hardware_modal_escape_close',
-        'runtime_operator_token_session_auth',
-        'review_note_8_char_guard_real_dom',
-        'live_fastapi_spec_extract_and_validate',
-        'zero_console_errors',
-      ],
-    }));
+      // Slow task mid-run cancellation flow -> CANCELLED
+      await cdp.eval(`(() => {
+        const ta = document.querySelector('section[aria-label="Task and Specification Controls"] textarea');
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+        setter.call(ta, 'slow_cancel_task: keep waiting cleanly so Cancel Job can interrupt mid-run');
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await cdp.eval(`Array.from(document.querySelectorAll('button')).find((b) => b.textContent.includes('Generate & Verify')).click()`);
+      await cdp.waitFor(
+        `Array.from(document.querySelectorAll('button')).some((b) => b.textContent.includes('Cancel Job'))`,
+        'Cancel Job button visible mid-run',
+        10000,
+      );
+      await cdp.eval(`Array.from(document.querySelectorAll('button')).find((b) => b.textContent.includes('Cancel Job')).click()`);
+      await cdp.waitFor(`document.body.innerText.includes('CANCELLED')`, 'CANCELLED terminal state rendered', 15000);
+    });
   } finally {
-    cdp?.close();
-    const waitExit = (proc) => proc && !proc.killed
-      ? new Promise((resolve) => {
-          proc.once('exit', resolve);
-          proc.kill();
-          setTimeout(resolve, 500);
-        })
-      : Promise.resolve();
-    await Promise.all([waitExit(chrome), waitExit(backend)]);
+    await waitExit(backendB);
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
     } catch {
-      // Best-effort temp cleanup on Windows file locks.
+      // Best-effort cleanup on Windows handles
     }
   }
+
+  console.log(JSON.stringify({
+    status: 'PASSED',
+    browser: path.basename(browserBin),
+    checks: [
+      'dist_bundle_render',
+      'theme_toggle_dark_light_dark',
+      'hardware_modal_escape_close',
+      'runtime_operator_token_session_auth',
+      'review_note_8_char_guard_real_dom',
+      'live_fastapi_spec_extract_and_validate',
+      'offline_model_blocked_terminal_ui',
+      'job_generation_verification_receipt_render',
+      'mid_run_cancel_job_terminal_cancelled',
+      'zero_console_errors',
+    ],
+  }));
 }
 
 main().catch((err) => {

@@ -7,10 +7,8 @@ from verispec.minimizer import minimize_test_case
 from verispec.proofcraft import check_integer_property
 from verispec.repair import bounded_repair, rollback_revision
 from verispec.resources import ResourceCoordinator
-from verispec.testoracle import (TestOracleError, build_property_harness, build_unit_harness,
-                                 generate_integer_examples)
+from verispec.testoracle import TestOracleError, build_property_harness, build_unit_harness, generate_integer_examples
 from verispec.veribench_tasks import TASKS, build_generation_prompt, generate_argument_sets
-
 
 SPEC = {"function_name": "sum", "parameter_types": ["int", "int"], "return_type": "int",
         "content_hash": "a" * 64}

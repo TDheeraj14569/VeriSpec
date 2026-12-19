@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC
 from pathlib import Path
-from typing import Any, Iterator
-
+from typing import Any
 
 SCHEMA_VERSION = 6
 
@@ -137,9 +138,9 @@ class Database:
                 connection.execute("UPDATE schema_meta SET version = ?", (SCHEMA_VERSION,))
 
     def audit(self, event: str, fields: dict[str, Any]) -> None:
-        from datetime import datetime, timezone
+        from datetime import datetime
         with self.connect() as connection:
             connection.execute(
                 "INSERT INTO audit_logs(event, fields_json, created_at) VALUES (?, ?, ?)",
-                (event, json.dumps(fields, sort_keys=True), datetime.now(timezone.utc).isoformat()),
+                (event, json.dumps(fields, sort_keys=True), datetime.now(UTC).isoformat()),
             )

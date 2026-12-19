@@ -17,14 +17,17 @@ from fastapi.testclient import TestClient
 from verispec.api import create_app
 from verispec.job_pipeline import (
     compute_available_tools,
+    detect_contract_drift,
     evaluate_job_acceptance,
     execute_verification_pipeline,
 )
+from verispec.minimizer import minimize_test_case
 from verispec.proofcraft import check_integer_property
 from verispec.receipt import build_proof_receipt
 from verispec.resources import ResourceCoordinator
 from verispec.schemas import JobCreate, SpecCreate
 from verispec.specification import build_spec
+from verispec.testoracle import run_mutation_suite
 from verispec.veribench_experiments import _task_formal_property
 
 
@@ -182,7 +185,7 @@ class JobPipelineUnitAndIntegrationTests(unittest.TestCase):
     def test_post_repair_reruns_all_channels_and_catches_regressed_property_and_ubsan(self):
         v1 = "int clamp_x(int x) { return -1; }"
         v2 = "int clamp_x(int x) { return x + 1; } // fixes unit, breaks prop & ubsan"
-        v1_sha, v2_sha = _sha(v1), _sha(v2)
+        v1_sha = _sha(v1)
         spec, spec_json = _make_spec()
 
         def prop_runner(_spec, src, _bounds, _expr, **_kw):
@@ -286,21 +289,21 @@ class JobPipelineUnitAndIntegrationTests(unittest.TestCase):
             def unit_fn(_s, src, _c, **_kw):
                 return {"status": "PASS", "case_results": [{"case_id": "u1", "status": "PASS"}]}
 
-            def prop_fn(_s, src, _b, _e, **_kw):
-                seen_prop_calls["n"] += 1
-                if scenario == "property_no_unit" and src == v1_bad:
+            def prop_fn(_s, src, _b, _e, _sc=scenario, _calls=seen_prop_calls, **_kw):
+                _calls["n"] += 1
+                if _sc == "property_no_unit" and src == v1_bad:
                     return {"status": "FAILED", "reason": "Negative x not clamped"}
                 return {"status": "PASS"}
 
-            def san_fn(src, mode, **_kw):
-                if scenario == "asan_only" and mode == "address" and src == v1_bad:
+            def san_fn(src, mode, _sc=scenario, **_kw):
+                if _sc == "asan_only" and mode == "address" and src == v1_bad:
                     return {"status": "SANITIZER_FINDING", "reason": "ASan OOB on V1"}
-                if scenario == "ubsan_only" and mode == "undefined" and src == v1_bad:
+                if _sc == "ubsan_only" and mode == "undefined" and src == v1_bad:
                     return {"status": "SANITIZER_FINDING", "reason": "UBSan overflow on V1"}
                 return {"status": "PASS"}
 
-            def ast_fn(src, specification=None):
-                if scenario == "ast_only" and src == v1_bad:
+            def ast_fn(src, specification=None, _sc=scenario):
+                if _sc == "ast_only" and src == v1_bad:
                     return {"status": "SIGNATURE_MISMATCH", "semantic_ast": True, "signature_mismatches": ["wrong param"]}
                 return {"status": "PASS", "semantic_ast": True, "functions": [{"name": "clamp_x", "signature": "int clamp_x(int)", "return_type": "int"}], "calls": []}
 
@@ -586,7 +589,7 @@ class JobPipelineUnitAndIntegrationTests(unittest.TestCase):
         from verispec.specification import build_spec
 
         src = "int clamp_x(int x) { return x < 0 ? 0 : x; }"
-        spec, spec_prov = build_spec(SpecCreate(
+        spec, _spec_prov = build_spec(SpecCreate(
             title="Clamp",
             description="Clamp non-negative",
             function_name="clamp_x",
@@ -701,7 +704,8 @@ class JobPipelineUnitAndIntegrationTests(unittest.TestCase):
     def test_contract_drift_repair_diagnostics_revision_hashes_and_ast_tier_policies(self):
         from verispec.job_pipeline import detect_contract_drift, evaluate_job_acceptance
         from verispec.receipt import build_proof_receipt
-        from verispec.repair import bounded_repair, source_hash as sha256_text
+        from verispec.repair import bounded_repair
+        from verispec.repair import source_hash as sha256_text
 
         # 1. detect_contract_drift rejects omitted return_type, interface, output_contract, input_domain, preconditions
         approved = {
@@ -730,7 +734,7 @@ class JobPipelineUnitAndIntegrationTests(unittest.TestCase):
         self.assertTrue(any("preconditions" in d for d in drifts))
 
         # 2. bounded_repair propagates additional_verify failure diagnostics to next attempt (never "Failure (PASS)")
-        seen_failures: list[dict[str, Any]] = []
+        seen_failures: list[dict[str, object]] = []
         v1 = "int clamp_x(int x) { return x; }"
         v2 = "int clamp_x(int x) { return x < 0 ? 0 : x; } // fixed san"
 
@@ -811,6 +815,7 @@ class JobPipelineUnitAndIntegrationTests(unittest.TestCase):
 
     def test_api_job_generation_prompt_includes_full_approved_specification_constraints(self):
         from fastapi.testclient import TestClient
+
         from verispec.api import create_app
 
         tmp_dir = Path(tempfile.mkdtemp(prefix="verispec-fullspec-prompt-"))
@@ -905,6 +910,391 @@ class JobPipelineUnitAndIntegrationTests(unittest.TestCase):
                 self.assertEqual(job_data["result"]["receipt"]["specification_hash"], sp["content_hash"])
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_mutation_zero_valid_mutants_downgrades_required_acceptance_without_false_full_pass(self):
+        src = "void noop_fn(int x) { return; }"
+        src_sha = _sha(src)
+        spec, spec_json = _make_spec(fn_name="noop_fn")
+        spec_sha = spec_json["content_hash"]
+
+        with mock.patch("verispec.testoracle.run_unit_suite", return_value={"status": "PASS", "case_results": []}):
+            zero_mut = run_mutation_suite(
+                spec_json,
+                src,
+                [{"case_id": "u1", "arguments": [5], "expected": None}],
+            )
+        self.assertEqual(zero_mut["status"], "COMPLETED")
+        self.assertEqual(zero_mut["execution_status"], "COMPLETED")
+        self.assertEqual(zero_mut["adequacy_status"], "INSUFFICIENT_NO_VALID_MUTANTS")
+        self.assertEqual(zero_mut["valid_mutants"], 0)
+        self.assertTrue(zero_mut["zero_valid_mutants_warning"])
+        self.assertIsNone(zero_mut["mutation_score"])
+
+        # All generated mutants failing compilation -> also valid_mutants == 0 and INSUFFICIENT_NO_VALID_MUTANTS
+        calls = {"n": 0}
+
+        def _baseline_ok_mutants_invalid(*_a, **_kw):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return {"status": "PASS", "case_results": []}
+            return {"status": "COMPILE_FAILED", "reason": "invalid mutant"}
+
+        with mock.patch("verispec.testoracle.run_unit_suite", side_effect=_baseline_ok_mutants_invalid):
+            all_inv_live = run_mutation_suite(
+                spec_json,
+                "int fn_inv(int x) { return x + 1; }",
+                [{"case_id": "u1", "arguments": [5], "expected": 6}],
+            )
+        self.assertGreaterEqual(all_inv_live["total_generated"], 1)
+        self.assertEqual(all_inv_live["valid_mutants"], 0)
+        self.assertEqual(all_inv_live["adequacy_status"], "INSUFFICIENT_NO_VALID_MUTANTS")
+        self.assertIsNone(all_inv_live["mutation_score"])
+
+        all_invalid_mut = {
+            **zero_mut,
+            "total_generated": 2,
+            "mutants_generated": 2,
+            "invalid": 2,
+            "valid_mutants": 0,
+            "source_sha256": src_sha,
+            "specification_sha256": spec_sha,
+        }
+        st_req_zero, outcomes_zero = evaluate_job_acceptance(
+            checks={"status": "PASS", "source_sha256": src_sha, "specification_sha256": spec_sha},
+            ast_lock_result={"status": "PASS", "source_sha256": src_sha, "specification_sha256": spec_sha},
+            static_result=None,
+            sanitizer_results={},
+            test_results={
+                "unit": {"status": "PASS", "source_sha256": src_sha, "specification_sha256": spec_sha},
+                "mutation": {**zero_mut, "source_sha256": src_sha, "specification_sha256": spec_sha},
+            },
+            required_checks={"compile", "ast_lock", "unit", "mutation"},
+            expected_source_sha256=src_sha,
+            expected_specification_sha256=spec_sha,
+        )
+        self.assertEqual(st_req_zero, "PARTIALLY_VERIFIED")
+        self.assertEqual(outcomes_zero["mutation"], "INSUFFICIENT_NO_VALID_MUTANTS")
+
+        st_req_inv, outcomes_inv = evaluate_job_acceptance(
+            checks={"status": "PASS", "source_sha256": src_sha, "specification_sha256": spec_sha},
+            ast_lock_result={"status": "PASS", "source_sha256": src_sha, "specification_sha256": spec_sha},
+            static_result=None,
+            sanitizer_results={},
+            test_results={
+                "unit": {"status": "PASS", "source_sha256": src_sha, "specification_sha256": spec_sha},
+                "mutation": all_invalid_mut,
+            },
+            required_checks={"compile", "ast_lock", "unit", "mutation"},
+            expected_source_sha256=src_sha,
+            expected_specification_sha256=spec_sha,
+        )
+        self.assertEqual(st_req_inv, "PARTIALLY_VERIFIED")
+        self.assertEqual(outcomes_inv["mutation"], "INSUFFICIENT_NO_VALID_MUTANTS")
+
+        # Non-mandatory mutation keeps behavioral PASS while COMPLETED & valid mutants pass cleanly
+        st_opt_ok, _ = evaluate_job_acceptance(
+            checks={"status": "PASS", "source_sha256": src_sha, "specification_sha256": spec_sha},
+            ast_lock_result={"status": "PASS", "source_sha256": src_sha, "specification_sha256": spec_sha},
+            static_result=None,
+            sanitizer_results={},
+            test_results={
+                "unit": {"status": "PASS", "source_sha256": src_sha, "specification_sha256": spec_sha},
+                "mutation": {**zero_mut, "source_sha256": src_sha, "specification_sha256": spec_sha},
+            },
+            required_checks={"compile", "ast_lock", "unit"},
+            expected_source_sha256=src_sha,
+            expected_specification_sha256=spec_sha,
+        )
+        self.assertEqual(st_opt_ok, "VERIFIED_WITHIN_DECLARED_SCOPE")
+
+    def test_contract_drift_catches_changed_and_omitted_constraints_across_all_fields_and_halts_job(self):
+        approved = {
+            "function_name": "clamp_bounded",
+            "return_type": "int",
+            "parameter_types": ["int", "int", "int"],
+            "interface": "int clamp_bounded(int x, int lo, int hi)",
+            "output_contract": "Returns x clamped to [lo, hi].",
+            "input_domain": "0 <= lo <= hi <= 1000",
+            "preconditions": ["lo <= hi", "x >= -1000"],
+            "postconditions": ["result >= lo", "result <= hi"],
+            "invariants": ["no integer overflow"],
+            "edge_cases": ["x == lo", "x == hi"],
+            "error_conditions": ["throw std::invalid_argument if lo > hi"],
+            "memory_constraints": "O(1) auxiliary stack memory",
+            "time_constraints": "< 1 microsecond",
+            "complexity_constraints": "O(1) time",
+            "concurrency_constraints": "Reentrant and stateless",
+            "user_assumptions": ["inputs fit in signed 32-bit int"],
+        }
+        # Exact match with reordered list items and whitespace differences must NOT flag false drift
+        reordered = {
+            **approved,
+            "input_domain": "0 <= lo <= hi <= 1000",
+            "preconditions": ["x >= -1000", "lo <= hi"],
+            "postconditions": ["result <= hi", "result >= lo"],
+            "edge_cases": ["x == hi", "x == lo"],
+        }
+        self.assertEqual(detect_contract_drift(approved, reordered), [])
+
+        scalar_mutations = {
+            "function_name": "clamp_other",
+            "return_type": "long",
+            "output_contract": "Returns raw x.",
+            "input_domain": "10 <= lo <= hi <= 100",
+            "memory_constraints": "O(n) heap memory",
+            "time_constraints": "< 10 milliseconds",
+            "complexity_constraints": "O(n) time",
+            "concurrency_constraints": "Requires external mutex",
+        }
+        for field_name, bad_val in scalar_mutations.items():
+            changed = {**approved, field_name: bad_val}
+            self.assertTrue(detect_contract_drift(approved, changed), f"Missed changed {field_name}")
+            omitted = {**approved, field_name: None}
+            self.assertTrue(detect_contract_drift(approved, omitted), f"Missed omitted {field_name}")
+
+        list_mutations = {
+            "parameter_types": ["int", "int"],
+            "preconditions": ["lo <= hi", "x >= 0"],
+            "postconditions": ["result > lo", "result <= hi"],
+            "invariants": ["uses dynamic allocation"],
+            "edge_cases": ["x == lo"],
+            "error_conditions": ["return -1 if lo > hi"],
+            "user_assumptions": ["inputs fit in unsigned 64-bit"],
+        }
+        for field_name, bad_list in list_mutations.items():
+            changed = {**approved, field_name: bad_list}
+            self.assertTrue(detect_contract_drift(approved, changed), f"Missed changed list {field_name}")
+            omitted = {**approved, field_name: []}
+            self.assertTrue(detect_contract_drift(approved, omitted), f"Missed empty list {field_name}")
+
+        self.assertTrue(detect_contract_drift(approved, {**approved, "interface": "int clamp_bounded(int a, long b, int c)"}))
+
+        # Full API /api/v1/jobs halt verification: drifted postcondition stops before compile or repair
+        tmp_dir = Path(tempfile.mkdtemp(prefix="verispec-drift-api-"))
+        try:
+            app = create_app(tmp_dir / "drift.sqlite3")
+            with TestClient(app) as client:
+                sp = client.post("/api/v1/specifications", json={
+                    "title": "Bounded Clamp",
+                    "description": "Clamp value inside [lo, hi].",
+                    "language_standard": "C++17",
+                    "function_name": "clamp_x",
+                    "interface": "int clamp_x(int x, int lo, int hi)",
+                    "parameter_types": ["int", "int", "int"],
+                    "return_type": "int",
+                    "input_domain": "0 <= lo <= hi",
+                    "output_contract": "Returns value in [lo, hi].",
+                    "preconditions": ["lo <= hi"],
+                    "postconditions": ["result >= lo", "result <= hi"],
+                }).json()["specification"]
+                client.post(f"/api/v1/specifications/{sp['specification_id']}/validate", json={
+                    "reviewer": "AuditTester",
+                    "review_note": "Verify drifted model postconditions stop before sandbox.",
+                })
+                drifted_payload = {
+                    "specification": {
+                        "title": sp["title"],
+                        "description": sp["description"],
+                        "language": "C++",
+                        "language_standard": "C++17",
+                        "function_name": "clamp_x",
+                        "interface": "int clamp_x(int x, int lo, int hi)",
+                        "parameter_types": ["int", "int", "int"],
+                        "return_type": "int",
+                        "input_domain": "0 <= lo <= hi",
+                        "output_contract": "Returns value in [lo, hi].",
+                        "preconditions": ["lo <= hi"],
+                        "postconditions": ["result > lo"],  # Silenty weakened postcondition
+                        "invariants": [],
+                        "edge_cases": [],
+                        "error_conditions": [],
+                        "memory_constraints": None,
+                        "time_constraints": None,
+                        "complexity_constraints": None,
+                        "concurrency_constraints": None,
+                        "user_assumptions": [],
+                        "model_assumptions": [],
+                        "ambiguity_items": [],
+                        "source_references": [],
+                    },
+                    "explanation": "Drifted",
+                    "assumptions": [],
+                    "approach": "branch",
+                    "complexity": "O(1)",
+                    "source_code": "int clamp_x(int x, int lo, int hi) { return x; }",
+                    "potential_risks": [],
+                    "recommended_tests": [],
+                }
+                model = client.app.state.model
+                with (
+                    mock.patch.object(model, "status", return_value={"available": True, "runtime": "mock", "model_identity": "mock"}),
+                    mock.patch.object(model, "generate", return_value={"text": json.dumps(drifted_payload), "elapsed_seconds": 0.02}),
+                    mock.patch("verispec.api.verify_cpp") as compile_mock,
+                ):
+                    resp = client.post("/api/v1/jobs", json={
+                        "request": "Implement clamp_x",
+                        "specification_id": sp["specification_id"],
+                        "execute_plan": True,
+                        "run_repair": True,
+                    })
+                    self.assertEqual(resp.status_code, 202)
+                    jid = resp.json()["job_id"]
+                    job_data = {}
+                    for _ in range(60):
+                        job_data = client.get(f"/api/v1/jobs/{jid}").json()
+                        if job_data["state"] in {"COMPLETED", "FAILED", "BLOCKED", "CANCELLED"}:
+                            break
+                        time.sleep(0.05)
+
+                compile_mock.assert_not_called()
+                self.assertEqual(job_data["state"], "COMPLETED")
+                self.assertEqual(job_data["result"]["status"], "INCONCLUSIVE")
+                self.assertEqual(job_data["result"]["receipt"]["status"], "INCONCLUSIVE")
+                self.assertTrue(any("postconditions" in item for item in job_data["result"]["contract_drift"]))
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_minimizer_deadline_exhaustion_property_gating_and_runtime_crash_shrinking(self):
+        # 1. Expired deadline stops BEFORE calling failure_probe cleanly
+        probe_calls = 0
+
+        def _never_called(_cand):
+            nonlocal probe_calls
+            probe_calls += 1
+            return True
+
+        expired = minimize_test_case(
+            [1, 2, 3, 4],
+            _never_called,
+            deadline_monotonic=time.monotonic() - 1.0,
+        )
+        self.assertEqual(expired["status"], "BUDGET_EXHAUSTED")
+        self.assertTrue(expired["budget_exhausted"])
+        self.assertEqual(probe_calls, 0)
+
+        # 2. Property-only tools exclude minimizer (no unit cases)
+        prop_only_tools = compute_available_tools(
+            isolated=True,
+            has_compiler=True,
+            has_unit_cases=False,
+            has_property_spec=True,
+            has_differential_spec=False,
+            has_z3=False,
+            has_callable_spec=True,
+            has_formal_property=False,
+        )
+        self.assertNotIn("minimizer", prop_only_tools)
+        self.assertIn("property", prop_only_tools)
+
+        # 3. FAILED_RUNTIME with NOT_RUN row STILL shrinks failing vector via execute_verification_pipeline
+        spec, spec_json = _make_spec(fn_name="sum_vec")
+        src = "int sum_vec(const std::vector<int>& v) { return v.size() >= 2 ? 1/0 : 0; }"
+        payload = JobCreate(
+            request="Implement sum_vec",
+            specification_id=spec.specification_id,
+            verification_cases=[{"case_id": "crash-vec", "arguments": [[1, 2, 3, 4]], "expected": 10}],
+            execute_plan=True,
+            run_repair=False,
+            time_budget_seconds=120,
+        )
+        parsed = SimpleNamespace(
+            source_code=src, explanation="", assumptions=[], approach="", complexity="",
+            potential_risks=[], recommended_tests=[],
+        )
+        ast_ok = {
+            "status": "PASS", "semantic_ast": True,
+            "functions": [{"name": "sum_vec", "signature": "int sum_vec(const std::vector<int>&)", "return_type": "int"}],
+            "calls": [],
+        }
+
+        def _crash_unit_runner(_s, _src, cases, **_kw):
+            vec = cases[0]["arguments"][0]
+            if len(vec) >= 2:
+                return {"status": "FAILED_RUNTIME", "case_results": [{"case_id": cases[0]["case_id"], "status": "NOT_RUN"}]}
+            return {"status": "PASS", "case_results": [{"case_id": cases[0]["case_id"], "status": "PASS"}]}
+
+        out = execute_verification_pipeline(
+            job_id="job-crash-min",
+            payload=payload,
+            spec=spec,
+            specification_json=spec_json,
+            spec_provenance={"explicit_user_requirements": [], "evidence_supported_requirements": [], "model_inferred_assumptions": []},
+            evidence_analysis={"status": "NO_EVIDENCE", "classifications": [], "contradictions": []},
+            parsed=parsed,
+            generated={"elapsed_seconds": 0.05},
+            schema_attempts=[],
+            history={},
+            available_tools={"compile", "unit", "boundary", "minimizer"},
+            isolated=True,
+            memory_available=8_000_000_000,
+            job_deadline=time.monotonic() + 60.0,
+            app_state=_DummyAppState(),
+            model=_DummyModel(),
+            cancelled_fn=lambda: False,
+            decode_json_fn=json.loads,
+            missing_entrypoint_fn=lambda _: False,
+            record_metric_fn=lambda *a: None,
+            runners={
+                "validate_generated_against_index": lambda _src, specification=None: ast_ok,
+                "verify_cpp": lambda _src, **_kw: {"status": "PASS", "compiler": "clang++", "compile_flags": ["-std=c++17"]},
+                "run_cpp_static_analysis": lambda _src, **_kw: {"status": "STATIC_PASS"},
+                "verify_cpp_sanitized": lambda _src, **_kw: {"status": "PASS"},
+                "run_unit_suite": _crash_unit_runner,
+                "run_boundary_suite": lambda _s, _src, **_kw: {"status": "PASS"},
+                "run_generated_property_suite": lambda *a, **kw: {"status": "NOT_RUN"},
+                "run_differential_suite": lambda *a, **kw: {"status": "NOT_RUN"},
+                "run_mutation_suite": lambda *a, **kw: {"status": "NOT_RUN"},
+                "bounded_repair": lambda *a, **kw: {"status": "NOT_NEEDED", "revisions": [], "final_source_code": src},
+                "minimize_test_case": minimize_test_case,
+            },
+            prompt_version="test",
+        )
+        assert out is not None
+        self.assertEqual(out["receipt"]["counterexample_minimization"]["status"], "REDUCED")
+        self.assertEqual(len(out["receipt"]["counterexample_minimization"]["minimized_case"]["arguments"][0]), 2)
+
+        # 4. NOT_REPRODUCIBLE status is preserved accurately instead of being overwritten to NO_REDUCTION
+        out_nonrepro = execute_verification_pipeline(
+            job_id="job-nonrepro-min",
+            payload=payload,
+            spec=spec,
+            specification_json=spec_json,
+            spec_provenance={"explicit_user_requirements": [], "evidence_supported_requirements": [], "model_inferred_assumptions": []},
+            evidence_analysis={"status": "NO_EVIDENCE", "classifications": [], "contradictions": []},
+            parsed=parsed,
+            generated={"elapsed_seconds": 0.05},
+            schema_attempts=[],
+            history={},
+            available_tools={"compile", "unit", "boundary", "minimizer"},
+            isolated=True,
+            memory_available=8_000_000_000,
+            job_deadline=time.monotonic() + 60.0,
+            app_state=_DummyAppState(),
+            model=_DummyModel(),
+            cancelled_fn=lambda: False,
+            decode_json_fn=json.loads,
+            missing_entrypoint_fn=lambda _: False,
+            record_metric_fn=lambda *a: None,
+            runners={
+                "validate_generated_against_index": lambda _src, specification=None: ast_ok,
+                "verify_cpp": lambda _src, **_kw: {"status": "PASS", "compiler": "clang++", "compile_flags": ["-std=c++17"]},
+                "run_cpp_static_analysis": lambda _src, **_kw: {"status": "STATIC_PASS"},
+                "verify_cpp_sanitized": lambda _src, **_kw: {"status": "PASS"},
+                "run_unit_suite": _crash_unit_runner,
+                "run_boundary_suite": lambda _s, _src, **_kw: {"status": "PASS"},
+                "run_generated_property_suite": lambda *a, **kw: {"status": "NOT_RUN"},
+                "run_differential_suite": lambda *a, **kw: {"status": "NOT_RUN"},
+                "run_mutation_suite": lambda *a, **kw: {"status": "NOT_RUN"},
+                "bounded_repair": lambda *a, **kw: {"status": "NOT_NEEDED", "revisions": [], "final_source_code": src},
+                "minimize_test_case": lambda case, _probe, **_kw: {
+                    "status": "NOT_REPRODUCIBLE", "reduced": False, "attempts": 1,
+                    "original_case": case, "minimized_case": case,
+                },
+            },
+            prompt_version="test",
+        )
+        assert out_nonrepro is not None
+        self.assertEqual(out_nonrepro["receipt"]["counterexample_minimization"]["status"], "NOT_REPRODUCIBLE")
 
 
 if __name__ == "__main__":

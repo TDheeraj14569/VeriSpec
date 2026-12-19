@@ -5,7 +5,6 @@ import struct
 from pathlib import Path
 from typing import Any, BinaryIO
 
-
 GGUF_MAGIC = b"GGUF"
 _MAX_STRING_BYTES = 1_048_576
 _MAX_ARRAY_SKIP = 10_000_000

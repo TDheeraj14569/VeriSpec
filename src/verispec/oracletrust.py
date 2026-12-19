@@ -1,10 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Iterable
-
-from .schemas import EvidenceCreate, RelationshipCreate
+from typing import Any
 
 
 class EvidenceClass(StrEnum):
@@ -30,7 +29,7 @@ class FaultResult:
     rationale: str
 
 
-def classify_evidence(node: EvidenceCreate, relations: Iterable[RelationshipCreate]) -> EvidenceClass:
+def classify_evidence(node: Any, relations: Iterable[Any]) -> EvidenceClass:
     edges = list(relations)
     if any(edge.relationship_type.value in {"CONTRADICTS", "INVALIDATES"} and edge.validation_state == "VALIDATED" for edge in edges):
         return EvidenceClass.CONTRADICTED

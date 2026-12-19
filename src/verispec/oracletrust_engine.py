@@ -3,16 +3,16 @@ and sandboxed fault-contamination analysis.
 """
 from __future__ import annotations
 
-from collections import deque
-from dataclasses import dataclass
 import hashlib
 import json
 import re
-from typing import Any, Iterable
+from collections import deque
+from collections.abc import Iterable
+from dataclasses import dataclass
+from typing import Any
 
-from .oracletrust import EvidenceClass, FaultClass, classify_evidence, classify_fault_contamination
+from .oracletrust import EvidenceClass, FaultClass, classify_fault_contamination
 from .schemas import EvidenceType, RelationType
-
 
 AUTHORITY_TIER: dict[str, int] = {
     EvidenceType.CONTRACT.value: 1,
@@ -55,7 +55,8 @@ class ClaimSignature:
 
 def _extract_subject(node: dict[str, Any], assertions: list[tuple[str, str, str]]) -> tuple[str, str]:
     """Identify the specification_id and function/symbol subject so unrelated functions do not collide."""
-    metadata = node.get("metadata") if isinstance(node.get("metadata"), dict) else {}
+    raw_meta = node.get("metadata")
+    metadata: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
     spec_id = str(node.get("specification_id") or metadata.get("specification_id") or "").strip()
     explicit_subject = str(
         node.get("function_name")
@@ -537,7 +538,8 @@ def generate_counterfactual_challenges(
         nid = str(n.get("node_id") or n.get("id") or "").strip()
         if not nid:
             continue
-        meta = n.get("metadata") if isinstance(n.get("metadata"), dict) else {}
+        raw_meta = n.get("metadata")
+        meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
         ev_spec = str(n.get("specification_id") or meta.get("specification_id") or "").strip()
         if target_spec_id and ev_spec != target_spec_id:
             continue
@@ -620,11 +622,12 @@ def generate_counterfactual_challenges(
             if not _is_trustworthy_for_support(n):
                 continue
             nid = str(n.get("node_id") or n.get("id") or "").strip()
-            meta = n.get("metadata") if isinstance(n.get("metadata"), dict) else {}
+            raw_meta_2 = n.get("metadata")
+            meta: dict[str, Any] = raw_meta_2 if isinstance(raw_meta_2, dict) else {}
             edges_for_node = support_edges_by_target.get(nid, [])
             explicit_interp = str(meta.get("interpretation") or "").strip().casefold()
             edge_interps = {
-                str((e.get("metadata") or {}).get("interpretation") or e.get("interpretation") or "").strip().casefold()
+                str((e_meta if isinstance((e_meta := e.get("metadata")), dict) else {}).get("interpretation") or e.get("interpretation") or "").strip().casefold()
                 for e in edges_for_node
             } - {""}
 

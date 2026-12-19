@@ -3,24 +3,22 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
 import sqlite3
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from verispec.veribench_tasks import TASKS, _evaluate_task, build_generation_prompt  # noqa: E402
-
 
 TERMINAL_STATES = {"COMPLETED", "FAILED", "BLOCKED", "CANCELLED"}
 
@@ -186,7 +184,7 @@ def rebuild_trial_from_database(args: argparse.Namespace) -> Path:
         })
         matched_times.append(created_at)
     started_at = min(matched_times)
-    finished_at = datetime.now(timezone.utc).isoformat()
+    finished_at = datetime.now(UTC).isoformat()
     return _write_artifact(args, tasks, results, model_status, started_at, finished_at, reconstructed=True)
 
 
@@ -202,7 +200,7 @@ def run_trial(args: argparse.Namespace) -> Path:
     base_url = args.api_url.rstrip("/") + "/api/v1"
     model_status = ensure_model_loaded(base_url)
     results: list[dict[str, Any]] = []
-    started = datetime.now(timezone.utc)
+    started = datetime.now(UTC)
 
     for index, task in enumerate(tasks, start=1):
         print(f"[{index}/{len(tasks)}] Generating {task['task_id']} — {task['title']}", flush=True)
@@ -245,10 +243,10 @@ def run_trial(args: argparse.Namespace) -> Path:
         results.append(result_record)
         state = evaluation.get("status") if evaluation else "NO_CANDIDATE"
         _write_artifact(args, tasks, results, model_status, started.isoformat(),
-                        datetime.now(timezone.utc).isoformat())
+                        datetime.now(UTC).isoformat())
         print(f"    job={job.get('state')} evaluation={state}", flush=True)
 
-    finished = datetime.now(timezone.utc)
+    finished = datetime.now(UTC)
     return _write_artifact(args, tasks, results, model_status, started.isoformat(), finished.isoformat())
 
 

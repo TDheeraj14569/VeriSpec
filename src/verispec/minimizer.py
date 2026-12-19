@@ -27,9 +27,9 @@ def _shrinks(value: Any) -> Iterator[Any]:
                 yield candidate
         return
     if isinstance(value, float) and math.isfinite(value):
-        for candidate in (0.0, -1.0 if value < 0 else 1.0, value / 2.0):
-            if candidate != value and math.isfinite(candidate):
-                yield candidate
+        for f_cand in (0.0, -1.0 if value < 0 else 1.0, value / 2.0):
+            if f_cand != value and math.isfinite(f_cand):
+                yield f_cand
         return
     if isinstance(value, str):
         if value:
@@ -62,11 +62,14 @@ def _ddmin_sequence(
     failure_probe: Callable[[dict[str, Any]], str | None],
     attempt_budget: int,
     attempts: int,
-) -> tuple[dict[str, Any], int]:
+    deadline_monotonic: float | None = None,
+) -> tuple[dict[str, Any], int, bool]:
     """Zeller/Hildebrandt delta debugging (`ddmin`) for list/str sequence arguments."""
     seq = current["arguments"][argument_index]
     n = 2
     while len(seq) >= 2 and attempts < attempt_budget:
+        if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+            return current, attempts, True
         chunk = max(1, len(seq) // n)
         slices = [seq[i:min(len(seq), i + chunk)] for i in range(0, len(seq), chunk)]
         reduced = False
@@ -75,6 +78,8 @@ def _ddmin_sequence(
             for sub in slices:
                 if attempts >= attempt_budget:
                     break
+                if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+                    return current, attempts, True
                 candidate = copy.deepcopy(current)
                 candidate["arguments"][argument_index] = sub
                 attempts += 1
@@ -91,6 +96,8 @@ def _ddmin_sequence(
             for i in range(len(slices)):
                 if attempts >= attempt_budget:
                     break
+                if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+                    return current, attempts, True
                 complement = seq[:0].join(slices[:i] + slices[i + 1:]) if isinstance(seq, str) else [
                     x for j, sl in enumerate(slices) if j != i for x in sl
                 ]
@@ -108,43 +115,85 @@ def _ddmin_sequence(
         if n >= len(seq):
             break
         n = min(len(seq), n * 2)
-    return current, attempts
+    return current, attempts, False
 
 
-def minimize_test_case(case: dict[str, Any], failure_probe: Callable[[dict[str, Any]], str | None],
-                       *, attempt_budget: int = 100) -> dict[str, Any]:
-    """Find a deterministic reduced reproducer via ddmin + value shrinking; verifies every reduction."""
+def minimize_test_case(
+    case: dict[str, Any],
+    failure_probe: Callable[[dict[str, Any]], str | None],
+    *,
+    attempt_budget: int = 100,
+    deadline_monotonic: float | None = None,
+) -> dict[str, Any]:
+    """Find a deterministic reduced reproducer via ddmin + value shrinking respecting monotonic deadlines."""
     if not 1 <= attempt_budget <= 1000:
         raise ValueError("attempt_budget must be between 1 and 1000")
     original = copy.deepcopy(case)
-    failure_class = failure_probe(copy.deepcopy(original))
     started = time.perf_counter()
+    if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+        return {
+            "status": "BUDGET_EXHAUSTED",
+            "budget_exhausted": True,
+            "reduced": False,
+            "initial_case": original,
+            "reduced_case": original,
+            "attempts": 0,
+            "failure_class": None,
+            "elapsed_seconds": time.perf_counter() - started,
+            "minimality": "Job time deadline already exhausted before minimization started.",
+        }
+    failure_class = failure_probe(copy.deepcopy(original))
     attempts = 1
     if failure_class is None:
-        return {"status": "NOT_REPRODUCIBLE", "initial_case": original,
-                "reduced_case": original, "attempts": attempts,
-                "failure_class": None, "elapsed_seconds": time.perf_counter() - started,
-                "minimality": "No failure reproduced; no minimization claimed."}
+        return {
+            "status": "NOT_REPRODUCIBLE",
+            "budget_exhausted": False,
+            "reduced": False,
+            "initial_case": original,
+            "reduced_case": original,
+            "attempts": attempts,
+            "failure_class": None,
+            "elapsed_seconds": time.perf_counter() - started,
+            "minimality": "No failure reproduced; no minimization claimed.",
+        }
     current = copy.deepcopy(original)
     arguments = current.get("arguments")
     if not isinstance(arguments, list):
-        return {"status": "UNSUPPORTED_INPUT_SHAPE", "initial_case": original,
-                "reduced_case": original, "attempts": attempts,
-                "failure_class": failure_class, "elapsed_seconds": time.perf_counter() - started,
-                "minimality": "Only JSON cases with an arguments array are supported."}
+        return {
+            "status": "UNSUPPORTED_INPUT_SHAPE",
+            "budget_exhausted": False,
+            "reduced": False,
+            "initial_case": original,
+            "reduced_case": original,
+            "attempts": attempts,
+            "failure_class": failure_class,
+            "elapsed_seconds": time.perf_counter() - started,
+            "minimality": "Only JSON cases with an arguments array are supported.",
+        }
     used_ddmin = False
+    budget_exhausted = False
     for argument_index in range(len(arguments)):
+        if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+            budget_exhausted = True
+            break
         if isinstance(current["arguments"][argument_index], (list, str)) and attempts < attempt_budget:
             used_ddmin = True
-            current, attempts = _ddmin_sequence(
-                current, argument_index, failure_class, failure_probe, attempt_budget, attempts
+            current, attempts, dd_exhausted = _ddmin_sequence(
+                current, argument_index, failure_class, failure_probe, attempt_budget, attempts,
+                deadline_monotonic=deadline_monotonic,
             )
+            if dd_exhausted:
+                budget_exhausted = True
+                break
         improved = True
         while improved and attempts < attempt_budget:
             improved = False
             value = current["arguments"][argument_index]
             seen = set()
             for candidate_value in _shrinks(value):
+                if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+                    budget_exhausted = True
+                    break
                 key = repr(candidate_value)
                 if key in seen:
                     continue
@@ -158,9 +207,25 @@ def minimize_test_case(case: dict[str, Any], failure_probe: Callable[[dict[str, 
                     break
                 if attempts >= attempt_budget:
                     break
-    return {"status": "REDUCED" if current != original else "UNCHANGED",
-            "initial_case": original, "reduced_case": current,
-            "attempts": attempts, "failure_class": failure_class,
-            "method": "ddmin+value_shrink" if used_ddmin else "value_shrink",
-            "elapsed_seconds": time.perf_counter() - started,
-            "minimality": "Verified delta-debugged reduction (re-probed after every step); 1-minimality holds only up to attempt_budget."}
+            if budget_exhausted:
+                break
+        if budget_exhausted:
+            break
+    was_reduced = current != original
+    status = "BUDGET_EXHAUSTED" if budget_exhausted else ("REDUCED" if was_reduced else "UNCHANGED")
+    return {
+        "status": status,
+        "budget_exhausted": budget_exhausted,
+        "reduced": was_reduced,
+        "initial_case": original,
+        "reduced_case": current,
+        "attempts": attempts,
+        "failure_class": failure_class,
+        "method": "ddmin+value_shrink" if used_ddmin else "value_shrink",
+        "elapsed_seconds": time.perf_counter() - started,
+        "minimality": (
+            "Minimization halted when overall job deadline expired; partial reduced witness retained if found."
+            if budget_exhausted
+            else "Verified delta-debugged reduction (re-probed after every step); 1-minimality holds only up to attempt_budget."
+        ),
+    }

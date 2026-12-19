@@ -1,30 +1,26 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import platform
 import shutil
-import hashlib
-import json
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 import psutil
-
 from fastapi.testclient import TestClient
 
 from verispec.api import create_app
 from verispec.sandbox import find_cpp_compiler, run_libfuzzer, verify_cpp, verify_cpp_sanitized
 from verispec.testoracle import run_generated_property_suite, run_rapidcheck_suite, run_unit_suite
-from verispec.veribench_tasks import get_development_task, evaluate_development_task
-
-
-import subprocess
+from verispec.veribench_tasks import evaluate_development_task, get_development_task
 
 
 def _linux_sandbox_ready() -> bool:
@@ -226,9 +222,11 @@ int main() {
             "--property=MemoryMax=134217728", "--property=MemorySwapMax=0",
             "--property=TasksMax=64", "--",
             sys.executable, "-c",
-            "data=bytearray(201326592); "
-            "[data.__setitem__(i, 1) for i in range(0, len(data), 4096)]; "
-            "print('memory-cap-bypassed')",
+            (
+                "data=bytearray(201326592); "
+                "[data.__setitem__(i, 1) for i in range(0, len(data), 4096)]; "
+                "print('memory-cap-bypassed')"
+            ),
         ]
         result = subprocess.run(command, capture_output=True, text=True, timeout=15, check=False)
         self.assertNotIn("memory-cap-bypassed", result.stdout, result)

@@ -6,7 +6,6 @@ from typing import Any
 
 from .expressions import ExpressionError, to_z3_expression
 
-
 PROOF_STATUSES = {
     "VERIFIED_FOR_SPECIFIED_PROPERTY",
     "COUNTEREXAMPLE_FOUND",
@@ -102,7 +101,7 @@ def check_integer_property(
             "status": "INVALID_SPECIFICATION",
             "intermediate_representation": {
                 "kind": "RestrictedIntegerAndBoundsIR-v1",
-                "variables": {name: "Int" for name in variable_names},
+                "variables": dict.fromkeys(variable_names, "Int"),
                 "assumptions": assumptions,
                 "array_index_bounds": ir_bounds,
                 "property": property_expression,
@@ -129,7 +128,7 @@ def check_integer_property(
     smt2 = solver.to_smt2()
     ir = {
         "kind": "RestrictedIntegerAndBoundsIR-v1",
-        "variables": {name: "Int" for name in variable_names},
+        "variables": dict.fromkeys(variable_names, "Int"),
         "assumptions": assumptions,
         "array_index_bounds": ir_bounds,
         "property": property_expression,

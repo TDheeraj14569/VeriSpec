@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import time
 import math
 import statistics
+import time
 
 from .oracletrust import FaultClass, classify_fault_contamination
 
@@ -31,8 +31,8 @@ def run_oracletrust_microbench() -> dict:
                      "passed": result.classification == expected,
                      "latency_seconds": time.perf_counter() - case_started})
     elapsed = time.perf_counter() - started
-    passed = sum(row["passed"] for row in rows)
-    latencies = sorted(row["latency_seconds"] for row in rows)
+    passed = sum(1 for row in rows if row["passed"])
+    latencies: list[float] = sorted(float(row["latency_seconds"]) for row in rows)
     p95_index = min(len(latencies) - 1, math.ceil(0.95 * len(latencies)) - 1)
     return {"suite": "OracleTrust decision-table microbench v1",
             "scope": "Unit-level classifier validation only; no model or generated-code quality measurement.",

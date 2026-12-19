@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import ast
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 
 class ExpressionError(ValueError):
@@ -26,7 +27,7 @@ def parse_restricted_expression(expression: str, allowed_names: set[str]) -> ast
         if isinstance(node, ast.Name) and node.id not in allowed_names:
             raise ExpressionError(f"Unknown symbol: {node.id}")
         if isinstance(node, ast.Constant) and not (isinstance(node.value, bool) or
-                                                    isinstance(node.value, int) and abs(node.value) <= 2**63 - 1):
+                                                    (isinstance(node.value, int) and abs(node.value) <= 2**63 - 1)):
             raise ExpressionError("Only Boolean and signed 64-bit integer constants are supported.")
         if isinstance(node, ast.BinOp) and type(node.op) not in _BINOPS:
             raise ExpressionError("Only addition, subtraction, and multiplication are supported.")
@@ -62,8 +63,8 @@ def _cpp(node: ast.AST) -> str:
     if isinstance(node, ast.Compare):
         terms = []
         left = node.left
-        for op, right in zip(node.ops, node.comparators):
-            terms.append(f"({_cpp(left)} {_CMPOPS[type(op)]} {_cpp(right)})")
+        for op_node, right in zip(node.ops, node.comparators):
+            terms.append(f"({_cpp(left)} {_CMPOPS[type(op_node)]} {_cpp(right)})")
             left = right
         return "(" + " && ".join(terms) + ")"
     if isinstance(node, ast.BoolOp):

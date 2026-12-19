@@ -264,6 +264,13 @@ def run_oracletrust_baseline_comparison() -> dict[str, Any]:
         non_accept_total = sum(t != "ACCEPT_ORACLE" for t in truths)
         summary.append({
             "baseline": baseline,
+            "baseline_kind": (
+                "synthetic_frequency_heuristic_not_live_llm"
+                if baseline == "llm_only"
+                else "oracletrust_complete_engine"
+                if baseline == "oracletrust_complete"
+                else "ablation_or_heuristic_baseline"
+            ),
             "scenario_count": len(scenarios),
             "exact_accuracy": round(exact / len(scenarios), 4),
             "exact_matches": exact,

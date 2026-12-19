@@ -7,11 +7,10 @@ import os
 import platform
 import shutil
 import sqlite3
-import subprocess
 import threading
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -38,29 +37,53 @@ from .job_pipeline import (
 )
 from .minimizer import minimize_test_case
 from .oracletrust import classify_evidence, classify_fault_contamination
-from .oracletrust_engine import (analyze_provenance_graph, generate_counterfactual_challenges,
-                                 run_fault_contamination_experiment)
+from .oracletrust_engine import analyze_provenance_graph, generate_counterfactual_challenges, run_fault_contamination_experiment
 from .oracletrust_eval import run_oracletrust_baseline_comparison
 from .proofcraft import check_integer_property
 from .receipt import build_proof_receipt
+from .repair import bounded_repair, rollback_revision
 from .repograph import analyze_impact, index_repository, retrieve_relevant_context
 from .resources import ResourceCoordinator, ResourceUnavailable
-from .repair import bounded_repair, rollback_revision
-from .sandbox import (find_cpp_compiler, run_cpp_static_analysis, run_libfuzzer,
-                      verify_cpp, verify_cpp_sanitized)
-from .schemas import (EvidenceCreate, FaultContaminationRequest, JobCreate, JobState,
-                      EvidenceType, EvidenceValidationRequest, ReceiptStatus, RelationType, RelationshipCreate, SpecCreate,
-                      UnitSuiteRequest, PropertySuiteRequest, DifferentialSuiteRequest,
-                      MetamorphicSuiteRequest, MutationSuiteRequest, FuzzSuiteRequest,
-                      ProofCraftRequest, RepairRequest, RepairCandidate, RepairRollbackRequest,
-                      GeneratedResponse, BenchmarkTaskEvaluationRequest, Specification, UnitTestCase)
+from .sandbox import find_cpp_compiler, run_cpp_static_analysis, run_libfuzzer, verify_cpp, verify_cpp_sanitized
+from .schemas import (
+    BenchmarkTaskEvaluationRequest,
+    DifferentialSuiteRequest,
+    EvidenceCreate,
+    EvidenceType,
+    EvidenceValidationRequest,
+    FaultContaminationRequest,
+    FuzzSuiteRequest,
+    GeneratedResponse,
+    JobCreate,
+    JobState,
+    MetamorphicSuiteRequest,
+    MutationSuiteRequest,
+    ProofCraftRequest,
+    PropertySuiteRequest,
+    ReceiptStatus,
+    RelationshipCreate,
+    RelationType,
+    RepairCandidate,
+    RepairRequest,
+    RepairRollbackRequest,
+    SpecCreate,
+    Specification,
+    UnitSuiteRequest,
+    UnitTestCase,
+)
 from .specification import build_spec, classify_requirement_provenance
 from .strataroute import compare_planner_strategies
-from .testoracle import (TestOracleError, generate_integer_examples, run_boundary_suite,
-                         run_generated_property_suite, run_mutation_suite, run_rapidcheck_suite, run_unit_suite)
+from .testoracle import (
+    TestOracleError,
+    generate_integer_examples,
+    run_boundary_suite,
+    run_generated_property_suite,
+    run_mutation_suite,
+    run_rapidcheck_suite,
+    run_unit_suite,
+)
 from .veribench import run_oracletrust_microbench
-from .veribench_tasks import (development_catalog, evaluate_development_task,
-                              get_development_task, public_task)
+from .veribench_tasks import development_catalog, evaluate_development_task, get_development_task, public_task
 
 logging.basicConfig(level=os.getenv("VERISPEC_LOG_LEVEL", "INFO"))
 load_workspace_dotenv()
@@ -139,7 +162,7 @@ class StructuredOutputInvalid(ValueError):
 
 
 def now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def create_app(db_path: str | Path | None = None) -> FastAPI:
@@ -483,9 +506,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.post("/api/v1/repositories/index")
     def repository_index(payload: RepoIndexRequest) -> dict:
         workspace = Path.cwd().resolve()
-        target = (workspace / payload.path).resolve()
-        if target != workspace and workspace not in target.parents:
-            raise HTTPException(status_code=403, detail="Repository path must remain under the VeriSpec workspace.")
+        raw_target = workspace / payload.path
+        target = raw_target.resolve()
+        if raw_target.is_symlink() or (target != workspace and workspace not in target.parents):
+            raise HTTPException(status_code=403, detail="Repository path must remain under the VeriSpec workspace without symlinks.")
         if not target.is_dir():
             raise HTTPException(status_code=404, detail="Repository directory not found.")
         result = index_repository(target)
@@ -634,7 +658,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     skipped_checks=["remaining model generation", "compilation", "unit tests", "sandbox execution"],
                     generation_attempts=schema_attempts, specification_hash=specification_hash,
                     source_hash=final_source_hash)
-                result = {"receipt": receipt}
+                result: dict[str, Any] = {"receipt": receipt}
                 if evidence_analysis is not None:
                     result["oracletrust_analysis"] = evidence_analysis
                 set_job(job_id, JobState.CANCELLED, result=result, receipt=receipt,
@@ -829,7 +853,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                             *drifts,
                         ],
                     )
-                    result = {
+                    result_drift: dict[str, Any] = {
                         "status": "INCONCLUSIVE",
                         "contract_drift": drifts,
                         "specification": target_spec,
@@ -839,12 +863,12 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                         "oracletrust_analysis": evidence_analysis,
                         "model_metrics": generated,
                     }
-                    set_job(job_id, JobState.COMPLETED, result=result, receipt=inconclusive_receipt,
+                    set_job(job_id, JobState.COMPLETED, result=result_drift, receipt=inconclusive_receipt,
                             progress={"phase": "complete", "message": "Model altered approved contract; halted for review.", "percent": 100})
                     return
                 spec_fields = {k: v for k, v in target_spec.items() if k in Specification.model_fields}
                 spec = Specification(**spec_fields)
-                issues = []
+                issues: list[Any] = []
                 specification_hash = spec.content_hash
                 specification_json = dict(target_spec)
             else:
@@ -879,7 +903,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                         "Unreviewed REQUIRES_REVIEW specifications never authorize sandbox verification, TestOracle checks, or bounded repair.",
                     ],
                 )
-                result = {
+                result_unreviewed: dict[str, Any] = {
                     "status": "INCONCLUSIVE",
                     "verification_authorized": False,
                     "specification": specification_json,
@@ -891,7 +915,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     "oracletrust_analysis": evidence_analysis,
                     "model_metrics": generated,
                 }
-                set_job(job_id, JobState.COMPLETED, result=result, receipt=inconclusive_receipt,
+                set_job(job_id, JobState.COMPLETED, result=result_unreviewed, receipt=inconclusive_receipt,
                         progress={"phase": "complete", "message": "Approve the extracted specification before verification.", "percent": 100})
                 return
 
@@ -915,13 +939,13 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                         "Specification requires human resolution of ambiguities/validation issues before code verification."
                     ],
                 )
-                result = {"status": "INCONCLUSIVE", "specification": specification_json,
+                result_ambiguous: dict[str, Any] = {"status": "INCONCLUSIVE", "specification": specification_json,
                           "validation_issues": issues, "ambiguity_items": spec.ambiguity_items,
                           "counterfactuals": counterfactuals,
                           "receipt": inconclusive_receipt,
                           "oracletrust_analysis": evidence_analysis,
                           "model_metrics": generated}
-                set_job(job_id, JobState.COMPLETED, result=result, receipt=inconclusive_receipt,
+                set_job(job_id, JobState.COMPLETED, result=result_ambiguous, receipt=inconclusive_receipt,
                         progress={"phase": "complete", "message": "Specification needs review before verification.", "percent": 100})
                 return
             if cancelled():
@@ -1051,7 +1075,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             set_job(job_id, final_job_state, result=result,
                     receipt=receipt,
                     progress={"phase": "complete", "message": f"Job finished with {final_status}.", "percent": 100})
-        except GenerationCancelled as exc:
+        except GenerationCancelled:
             receipt = terminal_receipt(job_id, ReceiptStatus.CANCELLED, scope="Local model generation was interrupted.",
                 skipped_checks=["remaining generation", "specification review", "compilation", "unit tests", "sandbox execution"],
                 generation_attempts=schema_attempts, specification_hash=specification_hash,
@@ -1730,6 +1754,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.post("/api/v1/repositories/{repository_id}/context")
     def repository_context(repository_id: str, payload: RepoQueryRequest) -> dict:
         repo_index = get_repository(repository_id)
+        workspace = Path.cwd().resolve()
+        root_str = str(repo_index.get("root") or "")
+        root_resolved = Path(root_str).resolve(strict=False)
+        if root_resolved != workspace and workspace not in root_resolved.parents:
+            raise HTTPException(status_code=403, detail="Indexed repository root lies outside the allowed workspace.")
         return retrieve_relevant_context(repo_index, payload.query)
 
     @app.post("/api/v1/testoracle/rapidcheck", status_code=201)

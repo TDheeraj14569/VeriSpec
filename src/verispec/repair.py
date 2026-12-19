@@ -7,7 +7,6 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-
 FORBIDDEN_UNSAFE_PATTERNS = (
     (re.compile(r"\bsystem\s*\("), "Calls std::system(), which is disallowed in repaired candidate code."),
     (re.compile(r"\bpopen\s*\("), "Calls popen(), which is disallowed in repaired candidate code."),

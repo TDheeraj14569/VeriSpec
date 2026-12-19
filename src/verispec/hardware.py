@@ -1,12 +1,11 @@
 """Hardware, compiler, acceleration-backend, disk, and model capability detection."""
 from __future__ import annotations
 
-from functools import lru_cache
 import os
 import platform
-import re
 import shutil
 import subprocess
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -59,10 +58,12 @@ def _detect_cpu_details() -> dict[str, Any]:
             details["model_name"] = output.strip().splitlines()[0].strip()
         try:
             import ctypes
-            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-            # PF_AVX2_INSTRUCTIONS_AVAILABLE = 40, PF_AVX512F_INSTRUCTIONS_AVAILABLE = 41
-            details["avx2"] = bool(kernel32.IsProcessorFeaturePresent(40))
-            details["avx512f"] = bool(kernel32.IsProcessorFeaturePresent(41))
+            windll = getattr(ctypes, "windll", None)
+            if windll is not None:
+                kernel32 = windll.kernel32
+                # PF_AVX2_INSTRUCTIONS_AVAILABLE = 40, PF_AVX512F_INSTRUCTIONS_AVAILABLE = 41
+                details["avx2"] = bool(kernel32.IsProcessorFeaturePresent(40))
+                details["avx512f"] = bool(kernel32.IsProcessorFeaturePresent(41))
         except (AttributeError, OSError):
             pass
     return details

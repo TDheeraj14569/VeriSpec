@@ -6,8 +6,6 @@ import hashlib
 import html
 import json
 import math
-import os
-from pathlib import Path
 import platform
 import re
 import shutil
@@ -15,6 +13,7 @@ import statistics
 import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 from .ast_lock import validate_generated_against_index
@@ -24,18 +23,17 @@ from .oracletrust_engine import analyze_provenance_graph, run_fault_contaminatio
 from .oracletrust_eval import run_oracletrust_baseline_comparison
 from .proofcraft import check_integer_property
 from .repair import bounded_repair
-from .sandbox import run_cpp_static_analysis, verify_cpp, verify_cpp_sanitized
+from .sandbox import run_cpp_static_analysis, verify_cpp_sanitized
 from .schemas import SpecCreate
 from .specification import build_spec
 from .strataroute import compare_planner_strategies, plan_verification
-from .testoracle import generate_standard_boundary_inputs, run_mutation_suite, run_unit_suite
+from .testoracle import run_mutation_suite, run_unit_suite
 from .veribench_tasks import (
     TASKS,
     evaluate_benchmark_task_offline,
     generate_argument_sets,
     public_task,
 )
-
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _FENCE_RE = re.compile(r"```(?:cpp|c\+\+|cc|hpp|json)?\s*([\s\S]*?)```", re.IGNORECASE)
@@ -146,7 +144,8 @@ def _evaluate_task_local_linux(
         all_cases = (visible_cases + hidden_cases)[:6]
         mutation_res = run_mutation_suite(spec, source, all_cases, limit=10, timeout_seconds=20, time_budget_seconds=35)
 
-    exec_obj = eval_res.get("execution") if isinstance(eval_res.get("execution"), dict) else {}
+    raw_exec = eval_res.get("execution")
+    exec_obj: dict[str, Any] = raw_exec if isinstance(raw_exec, dict) else {}
     eval_status = str(eval_res.get("status") or "UNKNOWN")
     timeout_in_runtime = (
         eval_status == "TIMEOUT"
@@ -382,6 +381,7 @@ def _build_contamination_probe(task: dict[str, Any]) -> dict[str, Any]:
     if vis and tid in {"VS-V01", "VS-V05", "VS-V07", "VS-V09", "VS-V10", "VS-021", "VS-025", "VS-027"}:
         first_hid = hid[0] if hid else vis[0]
         raw_exp = first_hid["expected"]
+        wrong_expected: Any
         if isinstance(raw_exp, bool):
             wrong_expected = not raw_exp
         elif isinstance(raw_exp, int):
@@ -892,7 +892,8 @@ def run_veribench_experiment_suite(
 
                 # Determine whether initial gate saw failure -> repair trigger (using config's own gate, never hidden oracle!).
                 gate_needs_repair = not compiled
-                unit_gate_cached: dict[str, Any] | None = plan_exec.get("unit_result") if use_adaptive else None
+                raw_unit_cached = plan_exec.get("unit_result") if use_adaptive else None
+                unit_gate_cached: dict[str, Any] | None = raw_unit_cached if isinstance(raw_unit_cached, dict) else None
                 if compiled and cfg_name != "C_compiler_feedback":
                     if use_adaptive and not plan_exec["all_passed"]:
                         gate_needs_repair = True

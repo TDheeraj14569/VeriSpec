@@ -1,19 +1,19 @@
 from __future__ import annotations
 
-import platform
 import os
+import platform
 import sqlite3
 import tempfile
 import unittest
-from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from verispec.database import Database
 from verispec.oracletrust import EvidenceClass, FaultClass, classify_evidence, classify_fault_contamination
 from verispec.repograph import index_repository
 from verispec.sandbox import _is_bubblewrap_error, _sanitizer_initialization_failed, verify_cpp
-from verispec.schemas import EvidenceCreate, EvidenceType, RelationType, RelationshipCreate, SpecCreate
+from verispec.schemas import EvidenceCreate, EvidenceType, RelationType, SpecCreate
 from verispec.specification import build_spec, infer_ambiguities
 from verispec.strataroute import plan_verification
 from verispec.veribench import run_oracletrust_microbench
@@ -46,7 +46,7 @@ class SpecificationTests(unittest.TestCase):
 
 class OracleTrustTests(unittest.TestCase):
     def test_confirmed_requires_independent_contract(self):
-        args = dict(buggy_compile=True, corrected_compile=True, test_on_buggy="PASS", test_on_corrected="FAIL", exercises_relevant_behavior=True)
+        args = {"buggy_compile": True, "corrected_compile": True, "test_on_buggy": "PASS", "test_on_corrected": "FAIL", "exercises_relevant_behavior": True}
         result = classify_fault_contamination(**args, independent_contract=False)
         self.assertEqual(result.classification, FaultClass.SUSPECTED_FAULT_ENFORCING)
         result = classify_fault_contamination(**args, independent_contract=True)
@@ -83,7 +83,7 @@ class PlannerAndStorageTests(unittest.TestCase):
                 self.assertEqual(connection.execute("PRAGMA foreign_keys").fetchone()[0], 1)
                 self.assertEqual(connection.execute("SELECT version FROM schema_meta").fetchone()[0], 6)
                 self.assertIn("artifact_replays", {row["name"] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")})
-                with self.assertRaises(Exception):
+                with self.assertRaises(sqlite3.IntegrityError):
                     connection.execute("INSERT INTO evidence_relationships (id,source_node,target_node,relationship_type,justification,validation_state,created_at) VALUES ('x','missing','also-missing','SUPPORTS','why','UNVERIFIED','now')")
 
     def test_database_upgrades_v1_relationship_schema(self):

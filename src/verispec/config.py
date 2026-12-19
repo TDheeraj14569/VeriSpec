@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import platform
+from pathlib import Path
 from typing import Any
 
-from dotenv import dotenv_values
 import yaml
+from dotenv import dotenv_values
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -169,10 +169,10 @@ def load_config(config_dir: str | Path | None = None) -> VeriSpecConfig:
     if os.getenv("VERISPEC_MAX_REPAIR_ATTEMPTS"):
         verification["max_repair_attempts"] = int(os.environ["VERISPEC_MAX_REPAIR_ATTEMPTS"])
 
-    return VeriSpecConfig(
-        app=app,
-        resources=resources,
-        model=model,
-        verification=verification,
-        sandbox=merged.get("sandbox") or {},
-    )
+    return VeriSpecConfig.model_validate({
+        "app": app,
+        "resources": resources,
+        "model": model,
+        "verification": verification,
+        "sandbox": merged.get("sandbox") or {},
+    })

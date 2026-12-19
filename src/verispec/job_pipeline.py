@@ -1,13 +1,15 @@
 """Modular job verification pipeline, ProofCraft contract binding, acceptance evaluation, and trust boundaries."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import hashlib
+import inspect
 import json
 import os
 import re
 import time
-from typing import Any, Callable
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
 
 from fastapi import HTTPException, Request
 
@@ -18,7 +20,7 @@ from .receipt import build_proof_receipt
 from .repair import bounded_repair
 from .resources import ResourceUnavailable
 from .schemas import ProofCraftRequest, ReceiptStatus
-from .specification import classify_requirement_provenance, split_cpp_parameters
+from .specification import split_cpp_parameters
 from .strataroute import escalate_on_failure, plan_verification
 from .testoracle import TestOracleError
 
@@ -59,7 +61,7 @@ def _sha256_text(text: str) -> str:
 
 
 def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _normalize_token(value: Any) -> str:
@@ -101,7 +103,7 @@ def enforce_local_review_boundary(request: Request) -> str:
 
 
 def detect_contract_drift(approved_spec: dict[str, Any], generated_spec: Any) -> list[str]:
-    """Detect whether an LLM response silently altered the approved interface or output contract."""
+    """Detect whether an LLM response silently altered or omitted any approved contract or constraint."""
     gen_dict = generated_spec.model_dump(mode="json") if hasattr(generated_spec, "model_dump") else dict(generated_spec)
     drifts: list[str] = []
 
@@ -126,33 +128,53 @@ def detect_contract_drift(approved_spec: dict[str, Any], generated_spec: Any) ->
         if not gen_iface:
             drifts.append(f"interface omitted relative to approved '{app_iface}'")
         else:
-            m_app = re.search(r"\((.*)\)", app_iface)
-            m_gen = re.search(r"\((.*)\)", gen_iface)
+            m_app = re.search(r"^(.*?)\((.*)\)(.*)$", app_iface)
+            m_gen = re.search(r"^(.*?)\((.*)\)(.*)$", gen_iface)
             if m_app and not m_gen:
                 drifts.append(f"interface malformed relative to approved '{app_iface}': '{gen_iface}'")
             elif m_app and m_gen:
-                a_list = [_normalize_expr(p) for p in split_cpp_parameters(m_app.group(1))]
-                g_list = [_normalize_expr(p) for p in split_cpp_parameters(m_gen.group(1))]
-                if a_list != g_list:
-                    drifts.append(f"interface parameters altered from '{app_iface}' to '{gen_iface}'")
+                a_prefix = _normalize_token(m_app.group(1))
+                g_prefix = _normalize_token(m_gen.group(1))
+                a_suffix = _normalize_token(m_app.group(3))
+                g_suffix = _normalize_token(m_gen.group(3))
+                a_list = [_normalize_expr(p) for p in split_cpp_parameters(m_app.group(2))]
+                g_list = [_normalize_expr(p) for p in split_cpp_parameters(m_gen.group(2))]
+                if a_list != g_list or a_prefix != g_prefix or a_suffix != g_suffix:
+                    drifts.append(f"interface altered from '{app_iface}' to '{gen_iface}'")
 
-    app_contract = _normalize_token(approved_spec.get("output_contract")).casefold()
-    gen_contract = _normalize_token(gen_dict.get("output_contract")).casefold()
-    if app_contract and gen_contract != app_contract:
-        if not gen_contract:
-            drifts.append("output_contract omitted relative to approved specification contract")
-        else:
-            drifts.append("output_contract differs from the approved specification contract")
+    scalar_constraints = (
+        "output_contract",
+        "input_domain",
+        "memory_constraints",
+        "time_constraints",
+        "complexity_constraints",
+        "concurrency_constraints",
+    )
+    for field in scalar_constraints:
+        app_val = _normalize_token(approved_spec.get(field)).casefold()
+        gen_val = _normalize_token(gen_dict.get(field)).casefold()
+        if app_val and gen_val != app_val:
+            if not gen_val:
+                drifts.append(f"{field} omitted relative to approved specification")
+            else:
+                drifts.append(f"{field} differs from approved specification ('{approved_spec.get(field)}' vs '{gen_dict.get(field)}')")
 
-    app_dom = _normalize_token(approved_spec.get("input_domain"))
-    gen_dom = _normalize_token(gen_dict.get("input_domain"))
-    if app_dom and not gen_dom:
-        drifts.append("input_domain omitted relative to approved specification")
-
-    app_pre = [_normalize_token(p) for p in (approved_spec.get("preconditions") or []) if _normalize_token(p)]
-    gen_pre = [_normalize_token(p) for p in (gen_dict.get("preconditions") or []) if _normalize_token(p)]
-    if app_pre and not gen_pre:
-        drifts.append("preconditions omitted relative to approved specification")
+    list_constraints = (
+        "preconditions",
+        "postconditions",
+        "invariants",
+        "edge_cases",
+        "error_conditions",
+        "user_assumptions",
+    )
+    for field in list_constraints:
+        app_set = sorted({_normalize_expr(item).casefold() for item in (approved_spec.get(field) or []) if _normalize_expr(item)})
+        gen_set = sorted({_normalize_expr(item).casefold() for item in (gen_dict.get(field) or []) if _normalize_expr(item)})
+        if app_set and gen_set != app_set:
+            if not gen_set:
+                drifts.append(f"{field} omitted relative to approved specification")
+            else:
+                drifts.append(f"{field} changed relative to approved specification")
 
     return drifts
 
@@ -434,8 +456,6 @@ def compute_available_tools(
             tools.add("differential")
         elif has_property_spec:
             tools.add("property")
-        if has_property_spec:
-            tools.add("minimizer")
     if has_z3 and has_formal_property:
         tools.add("z3")
     return tools
@@ -580,7 +600,24 @@ def evaluate_job_acceptance(
 
     mut_res = test_results.get("mutation") if isinstance(test_results.get("mutation"), dict) else None
     mut_status = str((mut_res or {}).get("status") or "").upper()
+    zero_valid_mutants = False
     if mut_res is not None:
+        mut_killed = mut_res.get("mutants_killed", mut_res.get("killed"))
+        mut_survived = mut_res.get("mutants_survived", mut_res.get("survived"))
+        if mut_res.get("valid_mutants") is not None:
+            mut_valid = int(mut_res.get("valid_mutants") or 0)
+        elif mut_killed is not None or mut_survived is not None:
+            mut_valid = int(mut_killed or 0) + int(mut_survived or 0)
+        else:
+            mut_valid = int(mut_res.get("mutants_generated", mut_res.get("total_generated", 0)) or 0)
+        zero_valid_mutants = bool(
+            mut_res.get("zero_valid_mutants_warning")
+            or mut_res.get("adequacy_status") == "INSUFFICIENT_NO_VALID_MUTANTS"
+            or mut_res.get("coverage_strength") == "INSUFFICIENT_NO_VALID_MUTANTS"
+            or mut_valid <= 0
+        )
+        if mut_status == "COMPLETED" and zero_valid_mutants:
+            outcomes["mutation"] = "INSUFFICIENT_NO_VALID_MUTANTS"
         if mut_status == "BASELINE_NOT_PASSING":
             # Behavioral failure would already return FAILED above; without a recorded behavioral fail, fail safely as INCONCLUSIVE.
             return ReceiptStatus.INCONCLUSIVE.value, outcomes
@@ -604,7 +641,7 @@ def evaluate_job_acceptance(
                 if st not in {"PASS", "COMPILE_ONLY"}:
                     return ReceiptStatus.PARTIALLY_VERIFIED.value, outcomes
             elif req == "mutation":
-                if st != "COMPLETED":
+                if mut_status != "COMPLETED" or zero_valid_mutants:
                     return ReceiptStatus.PARTIALLY_VERIFIED.value, outcomes
             elif st not in ACCEPTED_PASS_STATUSES:
                 return ReceiptStatus.PARTIALLY_VERIFIED.value, outcomes
@@ -708,12 +745,9 @@ def _collect_all_requested_checks(
     """Run all active/planned verification channels consistently against one exact source revision."""
     verify_cpp_fn = runners["verify_cpp"]
     static_fn = runners["run_cpp_static_analysis"]
-    sanitized_fn = runners["verify_cpp_sanitized"]
     unit_fn = runners["run_unit_suite"]
     prop_fn = runners["run_generated_property_suite"]
     boundary_fn = runners.get("run_boundary_suite")
-    mutation_fn = runners.get("run_mutation_suite")
-    proofcraft_fn = runners.get("check_integer_property")
     ast_lock_fn = runners.get("validate_generated_against_index") or (
         lambda s, specification=None: validate_generated_against_index(s, specification=specification)
     )
@@ -956,8 +990,9 @@ def _execute_planned_extras(
         check_records["z3"] = stamped_pc
         executed_checks.append("proofcraft")
 
-    # Execute standalone counterexample minimization only when planned/escalated AND an actual unit failure exists.
-    unit_status_now = str((test_results.get("unit") or {}).get("status") or "")
+    # Execute standalone counterexample minimization only when planned/escalated AND an actual unit failure/crash exists.
+    unit_res_now = test_results.get("unit") if isinstance(test_results.get("unit"), dict) else {}
+    unit_status_now = str(unit_res_now.get("status") or "")
     minimize_fn = runners.get("minimize_test_case") or minimize_test_case
     if (
         "minimizer" in planned_names
@@ -968,17 +1003,16 @@ def _execute_planned_extras(
         and unit_status_now in {"FAILED", "FAILED_RUNTIME"}
     ):
         unit_fn = runners["run_unit_suite"]
-        failing_idx = next(
-            (i for i, row in enumerate(test_results["unit"].get("case_results") or [])
-             if isinstance(row, dict) and row.get("status") == "FAIL"),
-            None,
-        )
-        if failing_idx is not None and failing_idx < len(supplied_cases) and (job_deadline - time.monotonic()) > 6:
+        failing_idx = _select_failing_case_index(unit_res_now, supplied_cases)
+        if failing_idx is not None and failing_idx < len(supplied_cases) and (job_deadline - time.monotonic()) > 1.0:
             t_min = time.perf_counter()
             original_case = supplied_cases[failing_idx]
 
             def _standalone_probe(cand_case: dict[str, Any]) -> str | None:
-                rem_m = max(1, min(10, int(job_deadline - time.monotonic())))
+                remaining_s = job_deadline - time.monotonic()
+                if remaining_s <= 0.2:
+                    return None
+                rem_m = max(1, min(10, int(remaining_s)))
                 r = unit_fn(specification_json, source, [cand_case], timeout_seconds=rem_m)
                 if r.get("status") == "FAILED":
                     return "assertion_failure"
@@ -986,17 +1020,27 @@ def _execute_planned_extras(
                     return "runtime_failure"
                 return None
 
-            min_out = minimize_fn(original_case, _standalone_probe, attempt_budget=30)
+            min_out = _call_minimizer_with_deadline(
+                minimize_fn,
+                original_case,
+                _standalone_probe,
+                attempt_budget=30,
+                deadline_monotonic=job_deadline,
+            )
             min_elapsed = round(time.perf_counter() - t_min, 6)
             reduced_case = min_out.get("reduced_case") if isinstance(min_out, dict) else None
             initial_case = min_out.get("initial_case") if isinstance(min_out, dict) else original_case
+            raw_min_status = str((min_out or {}).get("status") or "").upper()
             reduced_flag = bool(
                 isinstance(min_out, dict)
                 and (min_out.get("reduced") or (reduced_case is not None and reduced_case != initial_case))
             )
+            # Preserve NOT_REPRODUCIBLE, BUDGET_EXHAUSTED, UNSUPPORTED_INPUT_SHAPE, REDUCED, or UNCHANGED truthfully.
+            preserved_status = raw_min_status or ("REDUCED" if reduced_flag else "NO_REDUCTION")
             raw_min_res = {
                 **(min_out if isinstance(min_out, dict) else {}),
-                "status": "REDUCED" if reduced_flag else "NO_REDUCTION",
+                "status": preserved_status,
+                "reduced": reduced_flag,
                 "elapsed_seconds": min_elapsed,
                 "original_case": original_case,
                 "minimized_case": reduced_case,
@@ -1007,6 +1051,50 @@ def _execute_planned_extras(
             executed_checks.append("counterexample_minimizer")
 
     return escalated_actions
+
+
+def _select_failing_case_index(unit_result: dict[str, Any], supplied_cases: list[dict[str, Any]]) -> int | None:
+    """Pick the triggering unit-case index across assertion failures and pre-marker runtime crashes."""
+    rows = [
+        (i, row)
+        for i, row in enumerate(unit_result.get("case_results") or [])
+        if isinstance(row, dict) and not str(row.get("case_id", "")).startswith("__channel_")
+    ]
+    explicit_fail = next((i for i, row in rows if row.get("status") == "FAIL"), None)
+    if explicit_fail is not None and explicit_fail < len(supplied_cases):
+        return explicit_fail
+    if str(unit_result.get("status") or "") == "FAILED_RUNTIME":
+        crash_candidate = next(
+            (i for i, row in rows if row.get("status") in {"FAIL", "FAILED_RUNTIME", "CRASH", "NOT_RUN", "ERROR"}),
+            None,
+        )
+        if crash_candidate is not None and crash_candidate < len(supplied_cases):
+            return crash_candidate
+        if supplied_cases:
+            return 0
+    return None
+
+
+def _call_minimizer_with_deadline(
+    minimize_fn: Callable[..., dict[str, Any]],
+    case: dict[str, Any],
+    probe_fn: Callable[[dict[str, Any]], str | None],
+    *,
+    attempt_budget: int,
+    deadline_monotonic: float,
+) -> dict[str, Any]:
+    """Forward monotonic deadline to minimizers supporting it while staying compatible with custom mocks."""
+    try:
+        sig = inspect.signature(minimize_fn)
+        accepts_deadline = (
+            "deadline_monotonic" in sig.parameters
+            or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+        )
+    except (TypeError, ValueError):
+        accepts_deadline = False
+    if accepts_deadline:
+        return minimize_fn(case, probe_fn, attempt_budget=attempt_budget, deadline_monotonic=deadline_monotonic)
+    return minimize_fn(case, probe_fn, attempt_budget=attempt_budget)
 
 
 def execute_verification_pipeline(
@@ -1028,7 +1116,7 @@ def execute_verification_pipeline(
     app_state: Any,
     model: Any,
     cancelled_fn: Callable[[], bool],
-    on_repair_start_fn: Callable[[], None] | None = None,
+    on_repair_start_fn: Callable[[], Any] | None = None,
     decode_json_fn: Callable[[str], Any],
     missing_entrypoint_fn: Callable[[dict[str, Any]], bool],
     record_metric_fn: Callable[[str, dict[str, Any], str], None],
@@ -1275,18 +1363,17 @@ def execute_verification_pipeline(
                 return {"source_code": None, "patch_summary": "Malformed repair output", "model_metrics": gen_out}
 
         def _minimize_for_job(failure_info: dict[str, Any], curr_src: str) -> dict[str, Any] | None:
-            if not supplied_cases or failure_info.get("status") != "FAILED":
+            if not supplied_cases or failure_info.get("status") not in {"FAILED", "FAILED_RUNTIME"}:
                 return None
-            failing_idx = next(
-                (i for i, row in enumerate(failure_info.get("case_results") or [])
-                 if not str(row.get("case_id", "")).startswith("__channel_") and row.get("status") == "FAIL"),
-                None,
-            )
+            failing_idx = _select_failing_case_index(failure_info, supplied_cases)
             if failing_idx is None:
                 return None
 
             def _probe(cand_case: dict[str, Any]) -> str | None:
-                rem_m = max(1, min(10, int(job_deadline - time.monotonic())))
+                remaining_s = job_deadline - time.monotonic()
+                if remaining_s <= 0.2:
+                    return None
+                rem_m = max(1, min(10, int(remaining_s)))
                 res = unit_fn(specification_json, curr_src, [cand_case], timeout_seconds=rem_m)
                 if res.get("status") == "FAILED":
                     return "assertion_failure"
@@ -1294,7 +1381,12 @@ def execute_verification_pipeline(
                     return "runtime_failure"
                 return None
 
-            return minimize_test_case(supplied_cases[failing_idx], _probe, attempt_budget=30)
+            return minimize_test_case(
+                supplied_cases[failing_idx],
+                _probe,
+                attempt_budget=30,
+                deadline_monotonic=job_deadline,
+            )
 
         need_extra_verify = bool(had_static or (isolated and (had_asan or had_ubsan)))
         req_ast_repair = (

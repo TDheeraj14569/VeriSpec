@@ -36,12 +36,18 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::ForceIPv4=true bubblewrap cmake ninja-build clang llvm-dev libclang-dev libclang-cpp-dev libzstd-dev zlib1g-dev libxml2-dev libedit-dev libffi-dev libcurl4-openssl-dev
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
-      - name: Install pinned Python packages
+      - name: Install pinned Python packages & static analyzers
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.lock
+          pip install ruff mypy
           pip install --no-deps --no-build-isolation -e .
           pip check
+
+      - name: Run Ruff lint & Mypy static type checks
+        run: |
+          ruff check src tests
+          mypy src/verispec --ignore-missing-imports
 
       - name: Build native C++17 indexer & LibTooling AST-Lock (CTest)
         run: |
@@ -98,6 +104,28 @@ jobs:
           python -m verispec bench-oracletrust
           python -m verispec config > /dev/null
           python -m verispec hardware > /dev/null
+
+      - name: Generate and upload CI audit summary artifact
+        if: always()
+        run: |
+          mkdir -p artifacts/ci_audit
+          python - <<'PY'
+          import json, os, pathlib, subprocess
+          sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          summary = {
+              "git_commit": sha,
+              "workflow_run_id": os.getenv("GITHUB_RUN_ID"),
+              "runner_os": os.getenv("RUNNER_OS"),
+              "status": "COMPLETED",
+          }
+          pathlib.Path("artifacts/ci_audit/ci_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+          PY
+
+      - name: Upload CI audit artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-linux-audit-summary
+          path: artifacts/ci_audit/ci_summary.json
 
   windows-suite-and-native:
     name: Windows Suite & Native C++17 Indexer
@@ -184,3 +212,44 @@ jobs:
           assert not bad, f"Unexpected external URLs in frontend/dist: {bad}"
           print("Frontend offline asset verification passed.")
           PY
+
+  browser-e2e:
+    name: Browser E2E (Chromium CDP + Live FastAPI)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python & Node.js
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.lock
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Python dependencies & build frontend production bundle
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.lock
+          pip install --no-deps --no-build-isolation -e .
+          npm --prefix frontend ci
+          npm --prefix frontend run build
+
+      - name: Ensure Chromium / Chrome binary is available and run E2E suite
+        run: |
+          CHROME_BIN="$(command -v google-chrome || command -v chromium || command -v chromium-browser || true)"
+          if [ -z "$CHROME_BIN" ]; then
+            sudo apt-get -o Acquire::Retries=3 update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chromium-browser || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chromium
+            CHROME_BIN="$(command -v chromium-browser || command -v chromium || command -v google-chrome)"
+          fi
+          echo "Using browser: $CHROME_BIN"
+          CHROME_BIN="$CHROME_BIN" VERISPEC_PYTHON_BIN="$(command -v python)" npm --prefix frontend run e2e

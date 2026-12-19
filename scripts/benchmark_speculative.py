@@ -4,10 +4,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from pathlib import Path
 import statistics
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
@@ -17,7 +17,6 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from verispec.gguf_meta import inspect_gguf_file
 from verispec.inference import LlamaCppAdapter, ModelUnavailable
-
 
 PROMPTS = [
     {

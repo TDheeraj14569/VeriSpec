@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
 import hashlib
 import http.client
 import json
@@ -10,8 +9,10 @@ import socket
 import subprocess
 import threading
 import time
+from abc import ABC, abstractmethod
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 from uuid import uuid4
 
 from .gguf_meta import inspect_gguf_file
@@ -123,7 +124,7 @@ class LlamaCppAdapter(InferenceAdapter):
         self.draft_gguf: dict[str, Any] | None = None
         self.peak_rss_bytes: int | None = None
         self.log_path: str | None = None
-        self._log_handle = None
+        self._log_handle: Any = None
         self._active: dict[str, http.client.HTTPConnection] = {}
         self._cancelled: set[str] = set()
         self._active_lock = threading.Lock()
@@ -141,11 +142,12 @@ class LlamaCppAdapter(InferenceAdapter):
 
     def status(self) -> dict[str, Any]:
         model, server = self._resolved_paths()
-        running = self.process is not None and self.process.poll() is None
-        if running:
+        proc = self.process
+        running = proc is not None and proc.poll() is None
+        if running and proc is not None:
             try:
                 import psutil
-                rss = int(psutil.Process(self.process.pid).memory_info().rss)
+                rss = int(psutil.Process(proc.pid).memory_info().rss)
                 self.peak_rss_bytes = max(self.peak_rss_bytes or 0, rss)
             except (ImportError, OSError):
                 pass
@@ -160,7 +162,7 @@ class LlamaCppAdapter(InferenceAdapter):
                 "model_gguf": self.model_gguf,
                 "server_path_configured": bool(self.server_path),
                 "server_file_present": bool(self.server_path and server.is_file()),
-                "endpoint": self.base_url, "pid": self.process.pid if running else None,
+                "endpoint": self.base_url, "pid": proc.pid if (running and proc is not None) else None,
                 "context_size": self.context_size, "threads": self.threads,
                 "gpu_layers": self.gpu_layers, "parallel_slots": self.parallel_slots,
                 "batch_size": self.batch_size,
@@ -559,11 +561,11 @@ class LlamaCppAdapter(InferenceAdapter):
                     break
                 if not line.startswith(b"data:"):
                     continue
-                text = line[5:].strip()
-                if text == b"[DONE]":
+                raw_data = line[5:].strip()
+                if raw_data == b"[DONE]":
                     break
                 try:
-                    event = json.loads(text)
+                    event = json.loads(raw_data)
                 except json.JSONDecodeError:
                     continue
                 if isinstance(event.get("usage"), dict):

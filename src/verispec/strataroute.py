@@ -1,10 +1,10 @@
 """StrataRoute deterministic resource-aware adaptive verification planner."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
 import random
 import re
 import time
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from .proofcraft import check_integer_property

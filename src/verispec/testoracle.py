@@ -1,15 +1,17 @@
 from __future__ import annotations
 
-import json
 import math
 import re
 import secrets
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Callable, Sequence
+from typing import Any
 from uuid import uuid4
 
-from hypothesis import given, seed as hypothesis_seed, settings, strategies as st
+from hypothesis import given, settings
+from hypothesis import seed as hypothesis_seed
+from hypothesis import strategies as st
 
 from .expressions import ExpressionError, to_cpp_expression
 from .sandbox import verify_cpp, verify_cpp_rapidcheck
@@ -18,7 +20,6 @@ from .sandbox import verify_cpp, verify_cpp_rapidcheck
 class TestOracleError(ValueError):
     __test__ = False
 
-    pass
 
 
 _INT_LIMITS = {
@@ -93,7 +94,7 @@ def _literal(value: Any, type_name: str) -> str:
         if math.isinf(fval):
             sign = "-" if fval < 0 else ""
             return f"({sign}std::numeric_limits<{type_name}>::infinity())"
-        return f"{repr(fval)}f" if type_name == "float" else repr(fval)
+        return f"{fval!r}f" if type_name == "float" else repr(fval)
     if type_name in _STRING_TYPES:
         if not isinstance(value, str):
             raise TestOracleError(f"Expected a JSON string for {type_name}.")
@@ -135,7 +136,7 @@ def build_unit_harness(spec: dict[str, Any], cases: Sequence[dict[str, Any]], *,
         args = ", ".join(_literal(value, type_name) for value, type_name in zip(arguments, parameter_types))
         actual_name = f"vs_actual_{index}"
         lines.append(f"  const auto {actual_name} = {function}({args});")
-        if result_type in _FLOAT_TYPES:
+        if result_type in _FLOAT_TYPES and raw_expected is not None:
             fval = float(raw_expected)
             if math.isnan(fval):
                 comparison = f"std::isnan(static_cast<double>({actual_name}))"
@@ -148,7 +149,7 @@ def build_unit_harness(spec: dict[str, Any], cases: Sequence[dict[str, Any]], *,
                 comparison = (
                     f"(std::isfinite(static_cast<double>({actual_name})) && "
                     f"std::fabs(static_cast<double>({actual_name}) - static_cast<double>({expected})) <= "
-                    f"({repr(atol)} + {repr(rtol)} * std::fabs(static_cast<double>({expected}))))"
+                    f"({atol!r} + {rtol!r} * std::fabs(static_cast<double>({expected}))))"
                 )
         else:
             comparison = f"({actual_name} == {expected})"
@@ -232,7 +233,7 @@ def build_property_harness(spec: dict[str, Any], examples: Sequence[Sequence[int
         raise TestOracleError("Property generation requires at least one parameter.")
     if len(examples) > 2000 or not examples:
         raise TestOracleError("Property suite must contain 1 to 2000 examples.")
-    if any(_vector_element(kind) or kind not in _INT_LIMITS and kind not in _BOOL_TYPES for kind in parameter_types):
+    if any(_vector_element(kind) or (kind not in _INT_LIMITS and kind not in _BOOL_TYPES) for kind in parameter_types):
         raise TestOracleError("Property generation currently supports integral and Boolean scalar parameters only.")
     if result_type not in _INT_LIMITS and result_type not in _BOOL_TYPES:
         raise TestOracleError("Property expressions currently support integral or Boolean return values only.")
@@ -243,7 +244,8 @@ def build_property_harness(spec: dict[str, Any], examples: Sequence[Sequence[int
         allowed.add("transformed_result")
     try:
         compiled_expression = to_cpp_expression(expression, allowed)
-        compiled_reference = to_cpp_expression(reference_expression, allowed - {"result", "reference"}) if reference_expression else None
+        if reference_expression:
+            to_cpp_expression(reference_expression, allowed - {"result", "reference"})
     except ExpressionError as exc:
         raise TestOracleError(str(exc)) from exc
     if transformed_arguments is not None and len(transformed_arguments) != len(examples):
@@ -316,7 +318,7 @@ def _code_tokens(source: str) -> list[tuple[str, int, int]]:
     tokens = []
     for match in _TOKEN_RE.finditer(source):
         text = match.group(0)
-        if text.lstrip().startswith("#") or text.startswith("//") or text.startswith("/*") or text.startswith('"') or text.startswith("'"):
+        if text.lstrip().startswith("#") or text.startswith(("//", "/*", '"', "'")):
             continue
         tokens.append((text, match.start(), match.end()))
     return tokens
@@ -418,7 +420,7 @@ def run_mutation_suite(spec: dict[str, Any], source: str, cases: Sequence[dict[s
                 "invalid": 0, "suspected_equivalent": 0, "blocked": 0, "mutants": []}
     baseline_sig = _token_signature(source)
     mutants = generate_mutations(source, limit=limit)
-    rows = []
+    rows: list[dict[str, Any]] = []
     for mutation in mutants:
         remaining = deadline - time.perf_counter()
         if remaining <= 0:
@@ -444,10 +446,14 @@ def run_mutation_suite(spec: dict[str, Any], source: str, cases: Sequence[dict[s
     ]
     if denominator == 0:
         limitations.append("Zero valid/compilable mutants were evaluated; mutation analysis does not establish test-oracle strength.")
-    return {"mode": "mutation", "status": "COMPLETED" if not counts["blocked"] and not counts["not_run"] else "PARTIAL",
+    exec_status = "COMPLETED" if not counts["blocked"] and not counts["not_run"] else "PARTIAL"
+    adequacy_status = "INSUFFICIENT_NO_VALID_MUTANTS" if denominator == 0 else "EVALUATED"
+    return {"mode": "mutation", "status": exec_status,
+            "execution_status": exec_status,
+            "adequacy_status": adequacy_status,
             "baseline": baseline, "total_generated": len(mutants), "executed": denominator,
             "valid_mutants": denominator, "zero_valid_mutants_warning": denominator == 0,
-            "coverage_strength": "INSUFFICIENT_NO_VALID_MUTANTS" if denominator == 0 else "EVALUATED",
+            "coverage_strength": adequacy_status,
             "killed": counts["killed"], "survived": counts["survived"], "invalid": counts["invalid"],
             "suspected_equivalent": counts["suspected_equivalent"],
             "blocked": counts["blocked"], "mutation_score": counts["killed"] / denominator if denominator else None,

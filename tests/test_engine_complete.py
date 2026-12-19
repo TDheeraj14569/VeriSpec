@@ -1,7 +1,6 @@
 """Comprehensive unit tests covering config, GGUF metadata, hardware, CLI, specs, mutations, ProofCraft, StrataRoute, repair, and receipts."""
 from __future__ import annotations
 
-import json
 import struct
 import tempfile
 import unittest
@@ -16,7 +15,7 @@ from verispec.receipt import build_proof_receipt
 from verispec.repair import bounded_repair, validate_patch_structure
 from verispec.schemas import SpecCreate
 from verispec.specification import build_spec, classify_requirement_provenance, detect_spec_contradictions
-from verispec.strataroute import compare_planner_strategies, escalate_on_failure, plan_verification
+from verispec.strataroute import compare_planner_strategies, escalate_on_failure
 from verispec.testoracle import generate_mutations, generate_standard_boundary_inputs
 
 

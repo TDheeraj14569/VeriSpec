@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Literal
 from uuid import uuid4
@@ -89,7 +89,7 @@ class Specification(StrictModel):
     origin: str
     version: int = 1
     content_hash: str
-    creation_timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    creation_timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
 class EvidenceType(StrEnum):
@@ -186,7 +186,7 @@ class IntegerRange(StrictModel):
     maximum: int = Field(ge=-(2**63), le=2**64 - 1)
 
     @model_validator(mode="after")
-    def ordered_bounds(self) -> "IntegerRange":
+    def ordered_bounds(self) -> IntegerRange:
         if self.minimum > self.maximum:
             raise ValueError("IntegerRange minimum must be <= maximum.")
         return self
