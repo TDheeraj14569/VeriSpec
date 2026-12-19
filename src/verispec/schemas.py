@@ -283,6 +283,7 @@ class JobCreate(StrictModel):
     prompt_version: str = Field(default="verispec-gen-v2", min_length=1, max_length=64)
     execute_plan: bool = True
     run_repair: bool = False
+    require_ast_lock: bool | None = None
     evidence_ids: list[str] = Field(default_factory=list, max_length=500)
     verification_cases: list[UnitTestCase] = Field(default_factory=list, max_length=200)
     property_expression: str | None = Field(default=None, max_length=1024)

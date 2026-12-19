@@ -672,14 +672,29 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             target_spec = load_specification(payload.specification_id, require_review=True)
             specification_hash = target_spec["content_hash"]
             target_spec_context = (
-                "\nAuthoritative VALIDATED specification contract JSON (must NOT alter function_name, parameter_types, return_type, or output_contract):\n"
+                "\nAuthoritative VALIDATED specification contract JSON (must NOT alter function_name, parameter_types, return_type, output_contract, or drop approved constraints):\n"
                 + json.dumps({
                     "specification_id": target_spec.get("specification_id"),
+                    "title": target_spec.get("title"),
+                    "description": target_spec.get("description"),
+                    "language": target_spec.get("language"),
+                    "language_standard": target_spec.get("language_standard"),
                     "function_name": target_spec.get("function_name"),
                     "interface": target_spec.get("interface"),
                     "parameter_types": target_spec.get("parameter_types"),
                     "return_type": target_spec.get("return_type"),
+                    "input_domain": target_spec.get("input_domain"),
                     "output_contract": target_spec.get("output_contract"),
+                    "preconditions": target_spec.get("preconditions"),
+                    "postconditions": target_spec.get("postconditions"),
+                    "invariants": target_spec.get("invariants"),
+                    "edge_cases": target_spec.get("edge_cases"),
+                    "error_conditions": target_spec.get("error_conditions"),
+                    "memory_constraints": target_spec.get("memory_constraints"),
+                    "time_constraints": target_spec.get("time_constraints"),
+                    "complexity_constraints": target_spec.get("complexity_constraints"),
+                    "concurrency_constraints": target_spec.get("concurrency_constraints"),
+                    "user_assumptions": target_spec.get("user_assumptions"),
                     "content_hash": target_spec.get("content_hash"),
                 }, ensure_ascii=False, sort_keys=True)
             )

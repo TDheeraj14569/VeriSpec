@@ -438,18 +438,23 @@ def run_mutation_suite(spec: dict[str, Any], source: str, cases: Sequence[dict[s
     counts = {status.lower(): sum(row["status"] == status for row in rows)
               for status in ("KILLED", "SURVIVED", "INVALID", "SUSPECTED_EQUIVALENT", "BLOCKED", "NOT_RUN")}
     denominator = counts["killed"] + counts["survived"]
+    limitations = [
+        "Token/statement fallback mutator covers relational, boundary, arithmetic, boolean, return-value, and simple statement deletion.",
+        "A high mutation score does not prove specification correctness or cover equivalent mutants semantically.",
+    ]
+    if denominator == 0:
+        limitations.append("Zero valid/compilable mutants were evaluated; mutation analysis does not establish test-oracle strength.")
     return {"mode": "mutation", "status": "COMPLETED" if not counts["blocked"] and not counts["not_run"] else "PARTIAL",
-            "baseline": baseline, "total_generated": len(mutants), "executed": counts["killed"] + counts["survived"],
+            "baseline": baseline, "total_generated": len(mutants), "executed": denominator,
+            "valid_mutants": denominator, "zero_valid_mutants_warning": denominator == 0,
+            "coverage_strength": "INSUFFICIENT_NO_VALID_MUTANTS" if denominator == 0 else "EVALUATED",
             "killed": counts["killed"], "survived": counts["survived"], "invalid": counts["invalid"],
             "suspected_equivalent": counts["suspected_equivalent"],
             "blocked": counts["blocked"], "mutation_score": counts["killed"] / denominator if denominator else None,
             "not_run": counts["not_run"], "time_budget_seconds": time_budget_seconds,
             "elapsed_seconds": time.perf_counter() - started,
             "mull_compatibility": "Mull is unavailable for Clang/LLVM 21 on Ubuntu 26.04; using bounded 6-operator VeriSpec C++ fallback mutator.",
-            "limitations": [
-                "Token/statement fallback mutator covers relational, boundary, arithmetic, boolean, return-value, and simple statement deletion.",
-                "A high mutation score does not prove specification correctness or cover equivalent mutants semantically.",
-            ],
+            "limitations": limitations,
             "mutants": rows}
 
 

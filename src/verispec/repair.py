@@ -229,6 +229,31 @@ def bounded_repair(*, specification: dict[str, Any], source: str, max_attempts: 
                     "elapsed_seconds": time.perf_counter() - started,
                     "scope": "The final revision passed the supplied regression tests and configured additional checks; this does not prove general correctness."}
 
+        # Preserve additional verification failure diagnostics so later attempts never see "Failure (PASS)".
+        next_failure = dict(verification)
+        if not extra_passed and isinstance(extra_checks, dict):
+            extra_parts: list[str] = []
+            if extra_checks.get("reason"):
+                extra_parts.append(str(extra_checks["reason"]))
+            if extra_checks.get("stderr"):
+                extra_parts.append(str(extra_checks["stderr"]))
+            details = extra_checks.get("details")
+            if isinstance(details, dict):
+                for tool_key, tool_res in details.items():
+                    if not isinstance(tool_res, dict):
+                        continue
+                    t_status = str(tool_res.get("status") or "UNKNOWN")
+                    if t_status not in ACCEPTED_EXTRA_STATUSES:
+                        t_msg = tool_res.get("reason") or tool_res.get("stderr") or tool_res.get("warnings") or ""
+                        extra_parts.append(f"[{tool_key}:{t_status}] {str(t_msg)[:1200]}")
+            combined_stderr = "\n".join(part for part in (verification.get("stderr"), *extra_parts) if part)
+            next_failure = {
+                **verification,
+                "status": (extra_checks.get("status") or "FAILED") if verification.get("status") == "PASS" else verification.get("status"),
+                "stderr": combined_stderr,
+                "additional_verification": extra_checks,
+            }
+
         # Do not advance `current` to a candidate that broke previously passing regression cases,
         # failed to compile, or whose mandatory additional verification was blocked/timed out.
         if (
@@ -239,14 +264,14 @@ def bounded_repair(*, specification: dict[str, Any], source: str, max_attempts: 
         ):
             current = candidate_text
             current_revision = revision_id
-            failure = verification
+            failure = next_failure
             if minimize_failure is not None:
                 minimized = minimize_failure(failure, current)
                 if minimized:
                     failure = {**failure, "minimized_counterexample": minimized}
         else:
             failure = {
-                **verification,
+                **next_failure,
                 "regressed_cases": regressed_cases,
                 "previous_failure": failure.get("status"),
             }

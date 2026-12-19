@@ -10,9 +10,12 @@ from pathlib import Path
 from verispec.ast_lock import (
     find_clangxx,
     index_translation_unit,
+    sanitize_compile_flags,
     validate_generated_against_index,
 )
 from verispec.repograph import (
+    _extract_functions_lexical,
+    _is_test_file,
     analyze_impact,
     detect_changed_symbols,
     index_repository,
@@ -164,6 +167,100 @@ class RepoGraphTests(unittest.TestCase):
             self.assertIn(("src/sub/deep/leaf.cpp", "include/util/helper.hpp"), edges)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_lexical_extraction_ignores_control_keywords_handles_qualifiers_and_cc_tests(self):
+        cpp = """
+// int ignored_comment_fn(int a) { return a; }
+int compute_val(int a) const noexcept override {
+    if (a < 0) {
+        return 0;
+    } else if (a > 10) {
+        return 10;
+    }
+    return a;
+}
+auto trailing_fn(int x) -> int {
+    for (int i = 0; i < x; ++i) {}
+    return x;
+}
+"""
+        fns = _extract_functions_lexical(cpp)
+        self.assertIn("compute_val", fns)
+        self.assertIn("trailing_fn", fns)
+        self.assertNotIn("if", fns)
+        self.assertNotIn("for", fns)
+        self.assertNotIn("ignored_comment_fn", fns)
+
+        self.assertTrue(_is_test_file("src/math_unittest.cc"))
+        self.assertTrue(_is_test_file("src/math_test.cxx"))
+        self.assertTrue(_is_test_file("include/helper.test.hpp"))
+        self.assertTrue(_is_test_file("tests/smoke.cc"))
+        self.assertFalse(_is_test_file("src/contest.cpp"))
+        self.assertFalse(_is_test_file("src/detest_helper.cpp"))
+
+    def test_sanitize_compile_flags_confines_includes_validates_two_arg_pairs_and_logs(self):
+        tmp = Path(tempfile.mkdtemp(prefix="verispec-flags-"))
+        try:
+            inc = tmp / "include"
+            inc.mkdir()
+            with self.assertLogs("verispec.ast_lock", level="WARNING") as cm:
+                cleaned = sanitize_compile_flags(
+                    [
+                        "-I", "include",
+                        "-I", "../outside_dir",
+                        "-isystem", "/etc",
+                        "-D", "SAFE_DEF=1",
+                        "-D", "BAD_DEF=1;rm -rf /",
+                        "-std=c++17",
+                        "-O3",
+                    ],
+                    base_dir=tmp,
+                )
+            self.assertIn("-I", cleaned)
+            self.assertIn(str(inc.resolve()), cleaned)
+            self.assertIn("SAFE_DEF=1", cleaned)
+            self.assertNotIn("/etc", cleaned)
+            self.assertFalse(any("outside_dir" in tok for tok in cleaned))
+            self.assertFalse(any("rm -rf" in tok for tok in cleaned))
+            self.assertNotIn("-O3", cleaned)
+            self.assertTrue(any("Dropping" in msg for msg in cm.output))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_veribench_runtime_timeout_keeps_compiled_true_and_svg_escapes_full_labels(self):
+        from unittest import mock
+        from verispec.veribench_experiments import _evaluate_task_local_linux, _write_bar_svg
+
+        task = {
+            "task_id": "VS-T1",
+            "specification": {"function_name": "f", "parameter_types": ["int"], "return_type": "int"},
+            "visible_examples": [],
+            "hidden_cases": [],
+        }
+        with (
+            mock.patch("verispec.veribench_experiments.evaluate_benchmark_task_offline", return_value={
+                "status": "TIMEOUT",
+                "execution": {"status": "TIMEOUT", "reason": "Program exceeded its time limit."},
+            }),
+            mock.patch("verispec.veribench_experiments.run_unit_suite", return_value={"status": "NOT_RUN", "case_results": []}),
+        ):
+            ev = _evaluate_task_local_linux(task, "int f(int x){for(;;){}return x;}")
+        self.assertTrue(ev["compiled"])
+        self.assertFalse(ev["hidden_passed"])
+
+        svg_tmp = Path(tempfile.mkdtemp(prefix="verispec-svg-"))
+        try:
+            out_svg = svg_tmp / "chart.svg"
+            _write_bar_svg(
+                out_svg,
+                "Benchmark <Title> & Checks",
+                [("ablation no adaptive verification", 85.0)],
+            )
+            txt = out_svg.read_text(encoding="utf-8")
+            self.assertIn("ablation no adaptive verification", txt)
+            self.assertIn("Benchmark &lt;Title&gt; &amp; Checks", txt)
+        finally:
+            shutil.rmtree(svg_tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

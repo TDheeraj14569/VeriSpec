@@ -80,7 +80,10 @@ export function TaskSpecPanel(props: TaskSpecPanelProps) {
     onAddEvidence,
   } = props;
 
-  const canSubmitReview = reviewerName.trim().length >= 2 && reviewNote.trim().length >= 5;
+  const trimmedReviewer = reviewerName.trim();
+  const trimmedNote = reviewNote.trim();
+  const noteTooShort = trimmedNote.length > 0 && trimmedNote.length < 8;
+  const canSubmitReview = trimmedReviewer.length >= 2 && trimmedNote.length >= 8;
 
   return (
     <section className="pane" aria-label="Task and Specification Controls">
@@ -232,14 +235,19 @@ export function TaskSpecPanel(props: TaskSpecPanelProps) {
                     aria-label="Review Decision Note"
                     value={reviewNote}
                     onChange={(e) => onChangeReviewNote(e.target.value)}
-                    placeholder="Enter explicit review decision rationale..."
+                    placeholder="Enter explicit review decision rationale (min 8 chars)..."
                   />
+                  <div style={{ fontSize: 10.5, color: noteTooShort ? 'var(--red)' : 'var(--text-muted)' }}>
+                    {noteTooShort
+                      ? `Review rationale needs ${8 - trimmedNote.length} more character(s) (minimum 8 required).`
+                      : 'Reviewer name (>= 2 chars) and decision note (>= 8 chars) required to authorize.'}
+                  </div>
                   <button
                     type="button"
                     className="btn btn-sm btn-primary"
                     disabled={busyAction !== null || !canSubmitReview}
                     onClick={onApproveSpec}
-                    title={canSubmitReview ? 'Lock specification as VALIDATED' : 'Enter reviewer name and decision note first'}
+                    title={canSubmitReview ? 'Lock specification as VALIDATED' : 'Enter reviewer name (>= 2 chars) and decision note (>= 8 chars)'}
                   >
                     <Check size={12} /> Approve &amp; Lock Specification
                   </button>

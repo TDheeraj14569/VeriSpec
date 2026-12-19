@@ -291,4 +291,57 @@ describe('VeriSpec Job Lifecycle, Cancellation, Repair & Terminal States', () =>
     fireEvent.click(screen.getByText(/Cancel Job/i));
     await waitFor(() => expect(cancelCalled).toBe(true));
   });
+
+  it('enforces >= 8 char review note validation in UI matching backend schema, handles blocked localStorage, and closes HardwareModal on Escape', async () => {
+    const getSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('Blocked storage', 'SecurityError');
+    });
+    const setSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Blocked storage', 'SecurityError');
+    });
+    try {
+      vi.stubGlobal('fetch', createBaseFetchMock());
+      render(<App />);
+
+      await waitFor(() => expect(screen.getByText('Extract Spec')).toBeInTheDocument());
+      fireEvent.click(screen.getByText('Extract Spec'));
+      await waitFor(() => expect(screen.getByText(/Approve & Lock Specification/i)).toBeInTheDocument());
+
+      const approveBtn = screen.getByText(/Approve & Lock Specification/i).closest('button')!;
+      const revInput = screen.getByLabelText('Reviewer Name') as HTMLInputElement;
+      const noteInput = screen.getByLabelText('Review Decision Note') as HTMLInputElement;
+
+      fireEvent.change(revInput, { target: { value: 'Bob' } });
+      fireEvent.change(noteInput, { target: { value: '12345' } });
+      expect(approveBtn).toBeDisabled();
+      expect(screen.getByText(/needs 3 more character/i)).toBeInTheDocument();
+
+      fireEvent.change(noteInput, { target: { value: '1234567' } });
+      expect(approveBtn).toBeDisabled();
+      expect(screen.getByText(/needs 1 more character/i)).toBeInTheDocument();
+
+      fireEvent.change(noteInput, { target: { value: '12345678' } });
+      expect(approveBtn).not.toBeDisabled();
+
+      // Theme toggle stays responsive even when localStorage throws SecurityError.
+      const themeBtn = screen.getByLabelText('Toggle color theme');
+      expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+      fireEvent.click(themeBtn);
+      await waitFor(() => expect(document.documentElement.getAttribute('data-theme')).toBe('light'));
+
+      // Opening Hardware modal sets aria-labelledby, captures focus, and Escape closes + restores focus.
+      const hwBtn = screen.getByText('Hardware').closest('button')!;
+      hwBtn.focus();
+      fireEvent.click(hwBtn);
+      const dialog = await screen.findByRole('dialog');
+      expect(dialog).toHaveAttribute('aria-modal', 'true');
+      expect(dialog).toHaveAttribute('aria-labelledby');
+      fireEvent.keyDown(window, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(document.activeElement).toBe(hwBtn);
+    } finally {
+      getSpy.mockRestore();
+      setSpy.mockRestore();
+    }
+  });
 });

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -73,39 +74,114 @@ def _normalize_cpp_type(spelling: str | None) -> str:
     return cleaned
 
 
+logger = logging.getLogger(__name__)
 _ALLOWED_FLAG_PREFIXES = ("-I", "-isystem", "-D", "-U", "-std=")
+_UNSAFE_FLAG_FRAGMENTS = ("\n", "\r", "\x00", ";", "`", "$(", "|", "&", "<", ">")
 
 
-def sanitize_compile_flags(flags: list[str] | None, *, base_dir: Path | None = None) -> list[str]:
-    """Filter compiler flags from compile_commands.json to safe include/define/std options."""
+def _is_safe_flag_token(token: str) -> bool:
+    return bool(token) and not any(bad in token for bad in _UNSAFE_FLAG_FRAGMENTS)
+
+
+def _resolve_confined_include(
+    raw_dir: str,
+    base_dir: Path | None,
+    *,
+    allowed_roots: list[Path] | None = None,
+    allow_outside_base: bool = False,
+) -> str | None:
+    if not _is_safe_flag_token(raw_dir):
+        logger.warning("Dropping include directory with unsafe characters: %r", raw_dir)
+        return None
+    if base_dir is None and not allowed_roots:
+        return raw_dir
+    base_resolved = (base_dir or allowed_roots[0]).resolve()
+    roots = [r.resolve() for r in (allowed_roots or [base_resolved])]
+    cand = Path(raw_dir)
+    resolved = cand.resolve() if cand.is_absolute() else (base_resolved / cand).resolve()
+    if not allow_outside_base:
+        in_bounds = False
+        for root in roots:
+            try:
+                if resolved.is_relative_to(root):
+                    in_bounds = True
+                    break
+            except AttributeError:  # Python < 3.9 fallback
+                if os.path.commonpath([str(resolved), str(root)]) == str(root):
+                    in_bounds = True
+                    break
+        if not in_bounds:
+            logger.warning("Dropping out-of-workspace include directory %r (allowed=%s)", raw_dir, [str(r) for r in roots])
+            return None
+    return str(resolved)
+
+
+def sanitize_compile_flags(
+    flags: list[str] | None,
+    *,
+    base_dir: Path | None = None,
+    allowed_roots: list[Path] | None = None,
+    allow_outside_base: bool = False,
+) -> list[str]:
+    """Filter compiler flags from compile_commands.json to safe, workspace-confined options."""
     if not flags:
         return []
     safe: list[str] = []
     i = 0
     while i < len(flags):
         flag = str(flags[i]).strip()
-        if not flag or any(bad in flag for bad in ("\n", "\r", "\x00", ";", "`", "$(", "|", "&")):
+        if not _is_safe_flag_token(flag):
+            logger.warning("Dropping unsafe compile flag token: %r", flag)
             i += 1
             continue
         if flag in {"-I", "-isystem", "-D", "-U"} and i + 1 < len(flags):
             arg = str(flags[i + 1]).strip()
-            if flag in {"-I", "-isystem"} and base_dir is not None:
-                p = Path(arg)
-                arg = str((base_dir / p).resolve()) if not p.is_absolute() else str(p.resolve())
+            if not _is_safe_flag_token(arg):
+                logger.warning("Dropping unsafe compile flag pair: %r %r", flag, arg)
+                i += 2
+                continue
+            if flag in {"-I", "-isystem"}:
+                confined = _resolve_confined_include(
+                    arg,
+                    base_dir,
+                    allowed_roots=allowed_roots,
+                    allow_outside_base=allow_outside_base,
+                )
+                if confined is None:
+                    i += 2
+                    continue
+                arg = confined
             safe.extend([flag, arg])
             i += 2
             continue
         if flag.startswith(_ALLOWED_FLAG_PREFIXES):
-            if flag.startswith("-I") and len(flag) > 2 and base_dir is not None:
-                raw_dir = flag[2:]
-                p = Path(raw_dir)
-                norm_dir = str((base_dir / p).resolve()) if not p.is_absolute() else str(p.resolve())
-                safe.append(f"-I{norm_dir}")
+            if flag.startswith("-I") and len(flag) > 2:
+                confined = _resolve_confined_include(
+                    flag[2:],
+                    base_dir,
+                    allowed_roots=allowed_roots,
+                    allow_outside_base=allow_outside_base,
+                )
+                if confined is not None:
+                    safe.append(f"-I{confined}")
+            elif flag.startswith("-isystem") and len(flag) > len("-isystem"):
+                confined = _resolve_confined_include(
+                    flag[len("-isystem"):],
+                    base_dir,
+                    allowed_roots=allowed_roots,
+                    allow_outside_base=allow_outside_base,
+                )
+                if confined is not None:
+                    safe.extend(["-isystem", confined])
             elif flag.startswith("-std="):
                 if flag in {"-std=c++17", "-std=gnu++17"}:
                     safe.append("-std=c++17")
+                else:
+                    logger.warning("Dropping non-C++17 standard flag: %r", flag)
             else:
                 safe.append(flag)
+        else:
+            logger.warning("Dropping disallowed compile flag: %r", flag)
         i += 1
     return safe
 
@@ -253,7 +329,8 @@ def _index_with_libtooling(
 
 def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
                            max_ast_bytes: int = MAX_AST_BYTES,
-                           compile_flags: list[str] | None = None) -> dict[str, Any]:
+                           compile_flags: list[str] | None = None,
+                           allowed_roots: list[Path] | None = None) -> dict[str, Any]:
     """Extract compiler AST for one bounded C++ translation unit via LibTooling or clang++ JSON."""
     source_path = Path(path).resolve(strict=True)
     if not source_path.is_file() or source_path.stat().st_size > MAX_SOURCE_BYTES:
@@ -262,7 +339,11 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
         raise ValueError("AST-Lock limits are outside the allowed range.")
     source_text = source_path.read_text(encoding="utf-8", errors="replace")
     includes = _INCLUDE_RE.findall(source_text)
-    clean_flags = sanitize_compile_flags(compile_flags, base_dir=source_path.parent)
+    clean_flags = sanitize_compile_flags(
+        compile_flags,
+        base_dir=source_path.parent,
+        allowed_roots=allowed_roots,
+    )
     extra_non_std = [f for f in clean_flags if not f.startswith("-std=")]
     started = time.perf_counter()
 

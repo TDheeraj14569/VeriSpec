@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import html
 import json
 import math
 import os
@@ -145,9 +146,17 @@ def _evaluate_task_local_linux(
         all_cases = (visible_cases + hidden_cases)[:6]
         mutation_res = run_mutation_suite(spec, source, all_cases, limit=10, timeout_seconds=20, time_budget_seconds=35)
 
+    exec_obj = eval_res.get("execution") if isinstance(eval_res.get("execution"), dict) else {}
+    eval_status = str(eval_res.get("status") or "UNKNOWN")
+    timeout_in_runtime = (
+        eval_status == "TIMEOUT"
+        and "program" in str(exec_obj.get("reason") or exec_obj.get("scope") or "").lower()
+    )
+    compiled = eval_status not in {"COMPILE_FAILED", "BLOCKED", "TIMEOUT"} or timeout_in_runtime
+
     return {
         "task_id": task["task_id"],
-        "compiled": eval_res.get("status") not in {"COMPILE_FAILED", "BLOCKED", "TIMEOUT"},
+        "compiled": compiled,
         "eval_status": eval_res.get("status"),
         "failure_kind": eval_res.get("failure_kind"),
         "visible_run": vis_run,
@@ -1087,22 +1096,78 @@ def _write_csv(path: Path, rows: list[dict[str, Any]]) -> None:
 
 
 def _write_bar_svg(path: Path, title: str, bars: list[tuple[str, float]], *, accent: str = "#58a6ff") -> None:
-    """Render VeriBench SVG bar charts using VeriSpec dark obsidian & sky-blue/violet styling."""
-    width, height = 760, max(240, 56 + 38 * len(bars))
+    """Render VeriBench SVG bar charts using VeriSpec dark obsidian & sky-blue/violet styling with XML escaping."""
+    width, height = 860, max(240, 56 + 38 * len(bars))
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
         '<rect width="100%" height="100%" fill="#0a0a0a"/>',
-        f'<text x="20" y="30" fill="#ededed" font-family="system-ui,sans-serif" font-size="15" font-weight="600">{title}</text>',
+        f'<text x="20" y="30" fill="#ededed" font-family="system-ui,sans-serif" font-size="15" font-weight="600">{html.escape(title)}</text>',
     ]
     max_val = max([v for _, v in bars] + [100.0])
     for i, (label, val) in enumerate(bars):
         y = 54 + i * 36
-        bar_w = max(2, int((val / max_val) * 380))
-        lines.append(f'<text x="20" y="{y + 16}" fill="#a1a1aa" font-family="monospace" font-size="12">{label[:28]}</text>')
-        lines.append(f'<rect x="260" y="{y}" width="{bar_w}" height="22" rx="3" fill="{accent}"/>')
-        lines.append(f'<text x="{270 + bar_w}" y="{y + 16}" fill="#ededed" font-family="monospace" font-size="12">{val:.1f}%</text>')
+        bar_w = max(2, int((val / max_val) * 430))
+        safe_label = html.escape(str(label)[:38])
+        lines.append(f'<text x="20" y="{y + 16}" fill="#a1a1aa" font-family="monospace" font-size="12">{safe_label}</text>')
+        lines.append(f'<rect x="300" y="{y}" width="{bar_w}" height="22" rx="3" fill="{accent}"/>')
+        lines.append(f'<text x="{310 + bar_w}" y="{y + 16}" fill="#ededed" font-family="monospace" font-size="12">{val:.1f}%</text>')
     lines.append("</svg>")
     path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def regenerate_veribench_svgs(
+    report_path: Path | None = None,
+    *,
+    output_dirs: list[Path] | None = None,
+) -> dict[str, Any]:
+    """Re-render all VeriBench SVG charts directly from an existing benchmark report JSON without fabricating metrics."""
+    src_report = report_path or (PROJECT_ROOT / "benchmarks" / "results" / "veribench_full_report.json")
+    data = json.loads(src_report.read_text(encoding="utf-8"))
+    summary_rows = data.get("configurations") or data.get("summary") or []
+    ot_eval = data.get("oracletrust_evaluation") or data.get("oracletrust_50_scenarios") or {}
+    sr_eval = data.get("strataroute_evaluation") or data.get("strataroute_strategies") or {}
+    targets = output_dirs or [
+        PROJECT_ROOT / "benchmarks" / "results",
+        PROJECT_ROOT / "artifacts" / "veribench",
+    ]
+    written: list[str] = []
+    for dest in targets:
+        dest.mkdir(parents=True, exist_ok=True)
+        if len(summary_rows) >= 7:
+            p1 = dest / "baselines_accuracy.svg"
+            _write_bar_svg(
+                p1,
+                "VeriBench A-G Post-Repair Correctness (%)",
+                [(r["configuration"].replace("_", " "), r["post_repair_correctness"] * 100.0) for r in summary_rows[:7]],
+                accent="#58a6ff",
+            )
+            p2 = dest / "ablations_accuracy.svg"
+            _write_bar_svg(
+                p2,
+                "VeriBench Complete vs Component Ablations (%)",
+                [(r["configuration"].replace("_", " "), r["post_repair_correctness"] * 100.0) for r in [summary_rows[6], *summary_rows[7:]]],
+                accent="#8b5cf6",
+            )
+            written.extend([str(p1), str(p2)])
+        if ot_eval.get("baselines"):
+            p3 = dest / "oracletrust_baselines.svg"
+            _write_bar_svg(
+                p3,
+                "OracleTrust 50-Scenario Accuracy Across 5 Baselines (%)",
+                [(b["baseline"], b["exact_accuracy"] * 100.0) for b in ot_eval["baselines"]],
+                accent="#58a6ff",
+            )
+            written.append(str(p3))
+        if sr_eval.get("strategies"):
+            p4 = dest / "strataroute_strategies.svg"
+            _write_bar_svg(
+                p4,
+                "StrataRoute Real-Execution Defect Detection Rate (%)",
+                [(s["strategy"], s["detection_rate"] * 100.0) for s in sr_eval["strategies"]],
+                accent="#3fb950",
+            )
+            written.append(str(p4))
+    return {"source_report": str(src_report), "written_svgs": written}
 
 
 def _eval_worker_loop() -> int:

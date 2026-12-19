@@ -22,8 +22,27 @@ from .ast_lock import (
 
 CPP_EXTENSIONS = {".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"}
 EXCLUDED_REPO_DIRS = {".git", "node_modules", "build", "build-mingw", "dist", ".venv", "third_party"}
-FUNCTION_RE = re.compile(r"(?:[A-Za-z_][\w:<>&*\s]*?)\s+([A-Za-z_]\w*)\s*\([^;{}]*\)\s*(?:const\s*)?\{")
+_CPP_CONTROL_KEYWORDS = {
+    "if", "else", "for", "while", "switch", "catch", "do", "sizeof", "alignof", "decltype", "return",
+}
+_LINE_OR_BLOCK_COMMENT_RE = re.compile(r"//[^\n]*|/\*[\s\S]*?\*/")
+FUNCTION_RE = re.compile(
+    r"(?:[A-Za-z_][\w:<>&*\s]*?)\s+([A-Za-z_]\w*)\s*\([^;{}]*\)"
+    r"(?:\s*(?:const|noexcept(?:\s*\([^)]*\))?|override|final))*"
+    r"(?:\s*->\s*[A-Za-z_][\w:<>&*\s]*)?\s*\{"
+)
 INCLUDE_RE = re.compile(r"^\s*#\s*include\s*[<\"]([^>\"]+)[>\"]", re.MULTILINE)
+
+
+def _extract_functions_lexical(text: str) -> list[str]:
+    """Extract likely C++ function names lexically while filtering comments and control-flow keywords."""
+    cleaned = _LINE_OR_BLOCK_COMMENT_RE.sub(" ", text)
+    names = {
+        match.group(1)
+        for match in FUNCTION_RE.finditer(cleaned)
+        if match.group(1) not in _CPP_CONTROL_KEYWORDS
+    }
+    return sorted(names)
 
 
 def _find_native_indexer(project_root: Path) -> Path | None:
@@ -41,10 +60,19 @@ def _find_native_indexer(project_root: Path) -> Path | None:
 
 
 def _is_test_file(relative_path: str) -> bool:
-    lower = relative_path.casefold()
-    parts = lower.split("/")
+    normalized = relative_path.replace("\\", "/").casefold()
+    parts = [part for part in normalized.split("/") if part]
+    if not parts:
+        return False
     name = parts[-1]
-    return "test" in parts or "tests" in parts or name.startswith("test_") or name.endswith(("_test.cpp", "_tests.cpp", ".test.cpp"))
+    stem, ext = os.path.splitext(name)
+    if any(part in {"test", "tests", "__tests__"} for part in parts[:-1]):
+        return True
+    if name.startswith("test_"):
+        return True
+    if ext in CPP_EXTENSIONS and stem.endswith(("_test", "_tests", ".test", ".tests", "_unittest", "_unittests")):
+        return True
+    return False
 
 
 def _load_compile_database(compile_db_path: Path | None) -> dict[Path, list[str]]:
@@ -72,7 +100,11 @@ def _load_compile_database(compile_db_path: Path | None) -> dict[Path, list[str]
                 raw_args = shlex.split(entry["command"])
             except ValueError:
                 raw_args = entry["command"].split()
-        mapping[resolved] = sanitize_compile_flags(raw_args, base_dir=base_dir)
+        mapping[resolved] = sanitize_compile_flags(
+            raw_args,
+            base_dir=base_dir,
+            allowed_roots=[base_dir, compile_db_path.parent.resolve()],
+        )
     return mapping
 
 
@@ -239,12 +271,17 @@ def index_repository(
                 semantic_files += 1
             continue
 
-        functions = sorted(set(FUNCTION_RE.findall(text)))
+        functions = _extract_functions_lexical(text)
         ast_result = None
         if clang_available and ast_attempts < max_ast_files and time.monotonic() < ast_deadline:
             ast_attempts += 1
             try:
-                candidate_ast = index_translation_unit(path, timeout_seconds=5, compile_flags=tu_flags)
+                candidate_ast = index_translation_unit(
+                    path,
+                    timeout_seconds=5,
+                    compile_flags=tu_flags,
+                    allowed_roots=[root.resolve()],
+                )
                 if candidate_ast.get("status") == "PASS":
                     ast_result = candidate_ast
                     semantic_files += 1

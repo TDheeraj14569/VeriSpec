@@ -74,7 +74,7 @@ VeriSpec distinguishes three strictly separated levels of evidence (never confla
   - **`oracletrust_complete`**: **`45/50` (`90.0%` exact)**, **`16/16` (`100.0%` precision)**, **`16/16` (`100.0%` recall)**, false-accept **`11.9%`**
 - **StrataRoute Real-Execution Defect Detection (`120s` per-case budget, 6 real buggy C++17 programs):**
   - `fixed`: `1/6` (`16.7%`, `12.01s` real wall) · `all_available`: `5/6` (`83.3%`, `20.58s` real wall) · `randomized`: `4/6` (`66.7%`, `15.08s` real wall) · **`strataroute_adaptive`**: **`6/6` (`100.0%`, `16.58s` real wall)**
-- **Experimental Speculative Decoding ([`speculative_benchmark.json`](artifacts/veribench/speculative_benchmark.json)):** `Qwen2.5-Coder-7B` + `0.5B` draft achieved only `1.0475x` (`12.50 vs 11.94 tok/s`), below threshold—therefore **disabled by default**.
+- **Experimental Speculative Decoding ([`speculative_benchmark.json`](artifacts/veribench/speculative_benchmark.json)):** `Qwen2.5-Coder-7B` + `0.5B` draft measured on AMD Radeon 780M Vulkan offload (`gpu_layers=99`) achieved only `1.0475x` (`12.5035 vs 11.9369 tok/s`, +224 MiB peak RSS), below threshold—therefore **disabled by default** while CPU `llama.cpp` inference remains the baseline.
 
 Raw CSV/JSON reports and charts live under [benchmarks/results/](benchmarks/results/) and [artifacts/veribench/](artifacts/veribench/).
 

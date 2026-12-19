@@ -23,9 +23,13 @@ def _check_status_label(raw: str | None) -> str:
         "PASSED": "PASSED",
         "STATIC_PASS": "PASSED",
         "VERIFIED_FOR_SPECIFIED_PROPERTY": "PASSED",
-        "COMPLETED": "PASSED",
-        "REDUCED": "PASSED",
+        "COMPLETED": "COMPLETED",
+        "PARTIAL": "PARTIAL",
+        "REDUCED": "REDUCED",
+        "NO_REDUCTION": "NO_REDUCTION",
+        "NOT_NEEDED": "NOT_RUN",
         "REPAIRED": "PASSED",
+        "BASELINE_NOT_PASSING": "FAILED",
         "FAIL": "FAILED",
         "FAILED": "FAILED",
         "FAILED_RUNTIME": "FAILED",
@@ -151,7 +155,7 @@ def _validate_revision_bindings(
         if not isinstance(payload, dict) or not payload:
             return
         st = str(payload.get("status") or "").upper()
-        if not st or st in {"NOT_RUN", "UNAVAILABLE", "SKIPPED"}:
+        if not st or st in {"NOT_RUN", "UNAVAILABLE", "SKIPPED", "NOT_NEEDED"}:
             return
         src_sha = payload.get("source_sha256")
         spec_sha = payload.get("specification_sha256")
@@ -173,6 +177,12 @@ def _validate_revision_bindings(
                 "check": label,
                 "reason": "specification_sha256_mismatch",
                 "recorded_specification_sha256": spec_sha,
+                "expected_specification_sha256": specification_hash,
+            })
+        elif require_source_hash and check_records is not None and specification_hash and not spec_sha and label != "proofcraft":
+            mismatches.append({
+                "check": label,
+                "reason": "missing_specification_sha256",
                 "expected_specification_sha256": specification_hash,
             })
 
@@ -323,6 +333,18 @@ def build_proof_receipt(
         limitations.append(
             "Verification checks referenced mismatched or missing source/specification digests relative to final_code_hash; downgraded to INCONCLUSIVE."
         )
+    mut_killed = int(mut_info.get("mutants_killed", mut_info.get("killed", 0)) or 0)
+    mut_survived = int(mut_info.get("mutants_survived", mut_info.get("survived", 0)) or 0)
+    mut_invalid = int(mut_info.get("invalid_mutants", mut_info.get("invalid", 0)) or 0)
+    mut_generated = int(mut_info.get("mutants_generated", mut_info.get("total_mutants", mut_killed + mut_survived + mut_invalid)) or 0)
+    mut_valid = int(mut_info.get("valid_mutants", mut_killed + mut_survived) or 0)
+    mut_raw_score = mut_info.get("mutation_score")
+    mut_effective_score = None if mut_valid <= 0 else mut_raw_score
+
+    if mut_info and str(mut_info.get("status") or "").upper() not in {"NOT_RUN", "UNSUPPORTED", "BASELINE_NOT_PASSING"} and mut_valid <= 0:
+        limitations.append("Mutation analysis evaluated zero valid mutants; mutation score is undefined and does not demonstrate strong oracle coverage.")
+    if str(ast_lock.get("status") or "").upper() == "UNAVAILABLE":
+        limitations.append("Semantic Clang LibTooling AST-Lock validation was unavailable; semantic signature equivalence was not checked.")
     limitations.append("Zero observed defects demonstrates only that executed bounded checks passed; it does not prove universal program correctness.")
 
     receipt: dict[str, Any] = {
@@ -382,11 +404,19 @@ def build_proof_receipt(
         "fuzzing_seed_corpus_sha256": fuzz_info.get("seed_corpus_sha256"),
         "mutation_statistics": (
             {
-                "mutants_generated": mut_info.get("mutants_generated", 0),
-                "mutants_killed": mut_info.get("mutants_killed", 0),
-                "mutants_survived": mut_info.get("mutants_survived", 0),
-                "invalid_mutants": mut_info.get("invalid_mutants", 0),
-                "mutation_score": mut_info.get("mutation_score"),
+                "status": str(mut_info.get("status") or "UNKNOWN"),
+                "mutants_generated": mut_generated,
+                "valid_mutants": mut_valid,
+                "mutants_killed": mut_killed,
+                "mutants_survived": mut_survived,
+                "invalid_mutants": mut_invalid,
+                "mutation_score": mut_effective_score,
+                "coverage_strength": "INSUFFICIENT_NO_VALID_MUTANTS" if mut_valid <= 0 else "EVALUATED",
+                "coverage_warning": (
+                    "Zero valid/compilable mutants evaluated; mutation analysis does not establish oracle strength."
+                    if mut_valid <= 0
+                    else None
+                ),
             }
             if mut_info
             else None
@@ -398,7 +428,9 @@ def build_proof_receipt(
         },
         "ast_lock_summary": {
             "status": _check_status_label(ast_lock.get("status")) if ast_lock else "NOT_RUN",
-            "semantic_ast": ast_lock.get("semantic_ast"),
+            "raw_status": str(ast_lock.get("status") or "NOT_RUN") if ast_lock else "NOT_RUN",
+            "semantic_ast": bool(ast_lock.get("semantic_ast")),
+            "omitted_semantic_validation": str(ast_lock.get("status") or "NOT_RUN").upper() in {"UNAVAILABLE", "NOT_RUN"} or not bool(ast_lock.get("semantic_ast")),
             "signature_mismatches": ast_lock.get("signature_mismatches") or [],
         },
         "formal_properties_checked": [

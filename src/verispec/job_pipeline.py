@@ -112,8 +112,8 @@ def detect_contract_drift(approved_spec: dict[str, Any], generated_spec: Any) ->
 
     app_ret = _normalize_token(approved_spec.get("return_type"))
     gen_ret = _normalize_token(gen_dict.get("return_type"))
-    if app_ret and gen_ret and gen_ret != app_ret:
-        drifts.append(f"return_type changed from '{app_ret}' to '{gen_ret}'")
+    if app_ret and gen_ret != app_ret:
+        drifts.append(f"return_type changed from '{app_ret}' to '{gen_ret or '<none>'}'")
 
     app_params = [_normalize_expr(p) for p in (approved_spec.get("parameter_types") or []) if _normalize_expr(p)]
     gen_params = [_normalize_expr(p) for p in (gen_dict.get("parameter_types") or []) if _normalize_expr(p)]
@@ -122,19 +122,37 @@ def detect_contract_drift(approved_spec: dict[str, Any], generated_spec: Any) ->
 
     app_iface = _normalize_token(approved_spec.get("interface"))
     gen_iface = _normalize_token(gen_dict.get("interface"))
-    if app_iface and gen_iface:
-        m_app = re.search(r"\((.*)\)", app_iface)
-        m_gen = re.search(r"\((.*)\)", gen_iface)
-        if m_app and m_gen:
-            a_list = [_normalize_expr(p) for p in split_cpp_parameters(m_app.group(1))]
-            g_list = [_normalize_expr(p) for p in split_cpp_parameters(m_gen.group(1))]
-            if a_list != g_list:
-                drifts.append(f"interface parameters altered from '{app_iface}' to '{gen_iface}'")
+    if app_iface:
+        if not gen_iface:
+            drifts.append(f"interface omitted relative to approved '{app_iface}'")
+        else:
+            m_app = re.search(r"\((.*)\)", app_iface)
+            m_gen = re.search(r"\((.*)\)", gen_iface)
+            if m_app and not m_gen:
+                drifts.append(f"interface malformed relative to approved '{app_iface}': '{gen_iface}'")
+            elif m_app and m_gen:
+                a_list = [_normalize_expr(p) for p in split_cpp_parameters(m_app.group(1))]
+                g_list = [_normalize_expr(p) for p in split_cpp_parameters(m_gen.group(1))]
+                if a_list != g_list:
+                    drifts.append(f"interface parameters altered from '{app_iface}' to '{gen_iface}'")
 
     app_contract = _normalize_token(approved_spec.get("output_contract")).casefold()
     gen_contract = _normalize_token(gen_dict.get("output_contract")).casefold()
-    if app_contract and gen_contract and gen_contract != app_contract:
-        drifts.append("output_contract differs from the approved specification contract")
+    if app_contract and gen_contract != app_contract:
+        if not gen_contract:
+            drifts.append("output_contract omitted relative to approved specification contract")
+        else:
+            drifts.append("output_contract differs from the approved specification contract")
+
+    app_dom = _normalize_token(approved_spec.get("input_domain"))
+    gen_dom = _normalize_token(gen_dict.get("input_domain"))
+    if app_dom and not gen_dom:
+        drifts.append("input_domain omitted relative to approved specification")
+
+    app_pre = [_normalize_token(p) for p in (approved_spec.get("preconditions") or []) if _normalize_token(p)]
+    gen_pre = [_normalize_token(p) for p in (gen_dict.get("preconditions") or []) if _normalize_token(p)]
+    if app_pre and not gen_pre:
+        drifts.append("preconditions omitted relative to approved specification")
 
     return drifts
 
@@ -477,7 +495,7 @@ def evaluate_job_acceptance(
             key = "asan" if san_mode == "address" else "ubsan" if san_mode == "undefined" else san_mode
             outcomes[key] = str(res.get("status") or "UNKNOWN")
 
-    for suite_key in ("unit", "boundary", "property", "differential", "mutation"):
+    for suite_key in ("unit", "boundary", "property", "differential", "fuzz", "mutation"):
         res = test_results.get(suite_key)
         if isinstance(res, dict):
             outcomes[suite_key] = str(res.get("status") or "UNKNOWN")
@@ -496,17 +514,20 @@ def evaluate_job_acceptance(
         if not isinstance(payload, dict) or not payload:
             return False
         st = str(payload.get("status") or "").upper()
-        if not st or st in {"NOT_RUN", "UNAVAILABLE", "SKIPPED"}:
+        if not st or st in {"NOT_RUN", "UNAVAILABLE", "SKIPPED", "NOT_NEEDED"}:
             return False
         src_sha = payload.get("source_sha256")
         if expected_source_sha256:
             if src_sha and src_sha != expected_source_sha256:
                 return True
-            if require_present and not src_sha:
+            if require_present and not src_sha and str(payload.get("check") or "") != "proofcraft":
                 return True
         spec_sha = payload.get("specification_sha256")
-        if expected_specification_sha256 and spec_sha and spec_sha != expected_specification_sha256:
-            return True
+        if expected_specification_sha256:
+            if spec_sha and spec_sha != expected_specification_sha256:
+                return True
+            if require_present and not spec_sha and str(payload.get("check") or "") != "proofcraft":
+                return True
         return False
 
     require_stamped = check_records is not None
@@ -522,7 +543,8 @@ def evaluate_job_acceptance(
     if any(status in BLOCKING_TOOL_STATUSES for status in outcomes.values()):
         return ReceiptStatus.BLOCKED.value, outcomes
 
-    # 3. Any explicit failure across compilation, AST-Lock, static, sanitizers, tests, or ProofCraft fails closed.
+    # 3. Any explicit failure across compilation, AST-Lock, static, sanitizers, behavioral tests, or ProofCraft fails closed.
+    # Mutation/minimizer are test-quality/shrinking tools and do NOT represent behavioral PASS/FAIL failures.
     san_failed = any(
         isinstance(res, dict) and str(res.get("status") or "") not in {"PASS", "UNSUPPORTED", "STATIC_PASS"}
         for res in sanitizer_results.values()
@@ -533,9 +555,13 @@ def evaluate_job_acceptance(
         "PASS",
         "UNSUPPORTED",
     }
-    test_failed = any(
-        isinstance(res, dict) and str(res.get("status") or "") not in {"PASS", "UNSUPPORTED"}
-        for res in test_results.values()
+    fuzz_res = test_results.get("fuzz") if isinstance(test_results.get("fuzz"), dict) else None
+    fuzz_failed = bool(fuzz_res and str(fuzz_res.get("status") or "") not in {"PASS", "COMPLETED", "UNSUPPORTED"})
+    behavioral_failed = fuzz_failed or any(
+        k not in {"mutation", "minimizer", "fuzz"}
+        and isinstance(res, dict)
+        and str(res.get("status") or "") not in {"PASS", "UNSUPPORTED"}
+        for k, res in test_results.items()
     )
     formal_failed = any(
         isinstance(res, dict) and str(res.get("status") or "") in {"COUNTEREXAMPLE_FOUND", "INVALID_SPECIFICATION"}
@@ -547,10 +573,21 @@ def evaluate_job_acceptance(
         or san_failed
         or ast_failed
         or static_failed
-        or test_failed
+        or behavioral_failed
         or formal_failed
     ):
         return ReceiptStatus.FAILED.value, outcomes
+
+    mut_res = test_results.get("mutation") if isinstance(test_results.get("mutation"), dict) else None
+    mut_status = str((mut_res or {}).get("status") or "").upper()
+    if mut_res is not None:
+        if mut_status == "BASELINE_NOT_PASSING":
+            # Behavioral failure would already return FAILED above; without a recorded behavioral fail, fail safely as INCONCLUSIVE.
+            return ReceiptStatus.INCONCLUSIVE.value, outcomes
+        if mut_status == "PARTIAL":
+            return ReceiptStatus.PARTIALLY_VERIFIED.value, outcomes
+        if mut_status not in {"COMPLETED", "UNSUPPORTED"}:
+            return ReceiptStatus.PARTIALLY_VERIFIED.value, outcomes
 
     # 4. Require ALL required/requested checks to have explicitly succeeded (never UNSUPPORTED/NOT_RUN/SKIPPED).
     independent_passed = any(
@@ -565,6 +602,9 @@ def evaluate_job_acceptance(
             st = outcomes.get(req, "NOT_RUN")
             if req == "compile":
                 if st not in {"PASS", "COMPILE_ONLY"}:
+                    return ReceiptStatus.PARTIALLY_VERIFIED.value, outcomes
+            elif req == "mutation":
+                if st != "COMPLETED":
                     return ReceiptStatus.PARTIALLY_VERIFIED.value, outcomes
             elif st not in ACCEPTED_PASS_STATUSES:
                 return ReceiptStatus.PARTIALLY_VERIFIED.value, outcomes
@@ -674,10 +714,13 @@ def _collect_all_requested_checks(
     boundary_fn = runners.get("run_boundary_suite")
     mutation_fn = runners.get("run_mutation_suite")
     proofcraft_fn = runners.get("check_integer_property")
+    ast_lock_fn = runners.get("validate_generated_against_index") or (
+        lambda s, specification=None: validate_generated_against_index(s, specification=specification)
+    )
 
     ast_lock_result = stamp_check_result(
         "ast_lock",
-        initial_ast_lock if initial_ast_lock is not None else validate_generated_against_index(source, specification=specification_json),
+        initial_ast_lock if initial_ast_lock is not None else ast_lock_fn(source, specification=specification_json),
         source_sha256=source_sha,
         specification_sha256=spec_sha,
     )
@@ -912,6 +955,56 @@ def _execute_planned_extras(
         stage["formal_results"].append(stamped_pc)
         check_records["z3"] = stamped_pc
         executed_checks.append("proofcraft")
+
+    # Execute standalone counterexample minimization only when planned/escalated AND an actual unit failure exists.
+    unit_status_now = str((test_results.get("unit") or {}).get("status") or "")
+    minimize_fn = runners.get("minimize_test_case") or minimize_test_case
+    if (
+        "minimizer" in planned_names
+        and payload.execute_plan
+        and isolated
+        and stage["can_run_tests"]
+        and supplied_cases
+        and unit_status_now in {"FAILED", "FAILED_RUNTIME"}
+    ):
+        unit_fn = runners["run_unit_suite"]
+        failing_idx = next(
+            (i for i, row in enumerate(test_results["unit"].get("case_results") or [])
+             if isinstance(row, dict) and row.get("status") == "FAIL"),
+            None,
+        )
+        if failing_idx is not None and failing_idx < len(supplied_cases) and (job_deadline - time.monotonic()) > 6:
+            t_min = time.perf_counter()
+            original_case = supplied_cases[failing_idx]
+
+            def _standalone_probe(cand_case: dict[str, Any]) -> str | None:
+                rem_m = max(1, min(10, int(job_deadline - time.monotonic())))
+                r = unit_fn(specification_json, source, [cand_case], timeout_seconds=rem_m)
+                if r.get("status") == "FAILED":
+                    return "assertion_failure"
+                if r.get("status") == "FAILED_RUNTIME":
+                    return "runtime_failure"
+                return None
+
+            min_out = minimize_fn(original_case, _standalone_probe, attempt_budget=30)
+            min_elapsed = round(time.perf_counter() - t_min, 6)
+            reduced_case = min_out.get("reduced_case") if isinstance(min_out, dict) else None
+            initial_case = min_out.get("initial_case") if isinstance(min_out, dict) else original_case
+            reduced_flag = bool(
+                isinstance(min_out, dict)
+                and (min_out.get("reduced") or (reduced_case is not None and reduced_case != initial_case))
+            )
+            raw_min_res = {
+                **(min_out if isinstance(min_out, dict) else {}),
+                "status": "REDUCED" if reduced_flag else "NO_REDUCTION",
+                "elapsed_seconds": min_elapsed,
+                "original_case": original_case,
+                "minimized_case": reduced_case,
+            }
+            stamped_min = stamp_check_result("minimizer", raw_min_res, source_sha256=source_sha, specification_sha256=spec_sha)
+            check_records["minimizer"] = stamped_min
+            stage["minimizer_result"] = stamped_min
+            executed_checks.append("counterexample_minimizer")
 
     return escalated_actions
 
@@ -1204,6 +1297,11 @@ def execute_verification_pipeline(
             return minimize_test_case(supplied_cases[failing_idx], _probe, attempt_budget=30)
 
         need_extra_verify = bool(had_static or (isolated and (had_asan or had_ubsan)))
+        req_ast_repair = (
+            ast_lock_result.get("status") == "PASS"
+            or bool(ast_lock_result.get("semantic_ast"))
+            or ast_lock_result.get("status") in {"SIGNATURE_MISMATCH", "PARSE_FAILED"}
+        )
         repair_history = bounded_repair(
             specification=specification_json,
             source=source,
@@ -1212,6 +1310,7 @@ def execute_verification_pipeline(
             generate_candidate=_job_gen,
             minimize_failure=_minimize_for_job if supplied_cases else None,
             ast_validator=lambda c: ast_lock_fn(c, specification=specification_json),
+            require_ast_pass=req_ast_repair,
             additional_verify=_job_extra_verify if need_extra_verify else None,
             time_budget_seconds=max(1.0, job_deadline - time.monotonic()),
         )
@@ -1271,7 +1370,15 @@ def execute_verification_pipeline(
         return None
 
     final_sha = _sha256_text(source)
+    has_callable_fn = bool(specification_json.get("function_name") and specification_json.get("parameter_types") is not None)
+    ast_lock_required = (
+        bool(payload.require_ast_lock)
+        if getattr(payload, "require_ast_lock", None) is not None
+        else has_callable_fn
+    )
     required_checks: set[str] = {"compile"}
+    if ast_lock_required:
+        required_checks.add("ast_lock")
     if supplied_cases:
         required_checks.add("unit")
     if payload.property_expression and payload.parameter_ranges:
@@ -1309,7 +1416,7 @@ def execute_verification_pipeline(
         canon = ACTION_TO_CANONICAL_CHECK.get(name, name)
         outcome = action_outcomes.get(name)
         if outcome is None:
-            outcome = "NOT_RUN"
+            outcome = "NOT_NEEDED" if name == "minimizer" else "NOT_RUN"
         elif outcome == "STATIC_PASS":
             outcome = "PASS"
         elif outcome in {"FAILED", "COMPILE_FAILED", "RUN_FAILED", "FAILED_RUNTIME", "SANITIZER_FINDING", "COUNTEREXAMPLE_FOUND"}:
@@ -1324,6 +1431,7 @@ def execute_verification_pipeline(
             skipped_list.append(name)
 
     for label, flag in (
+        ("AST-Lock semantic analysis", ast_lock_result.get("status") not in {"UNAVAILABLE", "NOT_RUN"}),
         ("independent unit tests", "unit" in test_results),
         ("boundary tests", "boundary" in test_results and test_results["boundary"].get("status") != "UNSUPPORTED"),
         ("property tests", "property" in test_results),
@@ -1336,6 +1444,30 @@ def execute_verification_pipeline(
             skipped_list.append(label)
     if checks["status"] == "COMPILE_ONLY" and "unit" not in test_results:
         skipped_list.insert(0, "runtime execution")
+
+    ast_omitted = ast_lock_result.get("status") == "UNAVAILABLE"
+    verification_tier = (
+        "FULL_VERIFIED_WITHIN_SCOPE"
+        if final_status == ReceiptStatus.VERIFIED_WITHIN_DECLARED_SCOPE.value and not ast_omitted
+        else "LOWER_TIER_WITHOUT_SEMANTIC_AST"
+        if ast_omitted
+        else "PARTIAL_OR_FAILED"
+    )
+    job_limitations = (
+        ["Function-only source was compiled but not executed because it lacked a main entry point.",
+         "Compilation does not establish semantic correctness."]
+        if checks["status"] == "COMPILE_ONLY" and not any(
+            isinstance(test_results.get(k), dict) and test_results[k].get("status") == "PASS"
+            for k in ("unit", "property", "differential")
+        )
+        else ["Verified strictly for the supplied bounded checks against exact source_sha256; zero observed defects is not proof of universal correctness."]
+    )
+    if ast_omitted:
+        job_limitations.append(
+            "AST-Lock semantic validation was unavailable; full semantic verification tier was not satisfied."
+            if ast_lock_required
+            else "Lower-level verification mode explicitly omitted mandatory semantic AST-Lock validation."
+        )
 
     independent_passed = any(
         isinstance(test_results.get(k), dict) and test_results[k].get("status") == "PASS"
@@ -1369,20 +1501,19 @@ def execute_verification_pipeline(
         skipped_checks=skipped_list,
         generation_attempts=schema_attempts,
         check_records=check_records,
-        known_limitations=(
-            ["Function-only source was compiled but not executed because it lacked a main entry point.",
-             "Compilation does not establish semantic correctness."]
-            if checks["status"] == "COMPILE_ONLY" and not independent_passed
-            else ["Verified strictly for the supplied bounded checks against exact source_sha256; zero observed defects is not proof of universal correctness."]
-        ),
+        known_limitations=job_limitations,
     )
     receipt["specification_provenance"] = spec_provenance
     receipt["action_outcomes"] = action_outcomes
     receipt["planned_action_outcomes"] = planned_action_outcomes
     receipt["required_checks"] = sorted(required_checks)
+    receipt["verification_tier"] = verification_tier
+    receipt["ast_lock_required"] = ast_lock_required
+    if "minimizer" in check_records:
+        receipt["counterexample_minimization"] = check_records["minimizer"]
     receipt["planned_but_not_executed_actions"] = [
         action["name"] for action in plan["actions"]
-        if planned_action_outcomes.get(action["name"]) == "NOT_RUN"
+        if planned_action_outcomes.get(action["name"]) in {"NOT_RUN", "NOT_NEEDED"}
     ]
 
     result = {

@@ -1,3 +1,4 @@
+import { useEffect, useId, useRef } from 'react';
 import { X } from 'lucide-react';
 import type { ModelStatus, SystemInfo } from '../types';
 
@@ -18,6 +19,26 @@ export function HardwareModal({
   modelStatus,
   systemInfo,
 }: HardwareModalProps) {
+  const titleId = useId();
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeButtonRef.current?.focus();
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      prevFocus?.focus();
+    };
+  }, [open, onClose]);
+
   if (!open) return null;
   const cpu = systemInfo?.cpu || systemInfo?.hardware?.cpu;
   const mem = systemInfo?.memory || systemInfo?.hardware?.memory;
@@ -30,6 +51,7 @@ export function HardwareModal({
     <div
       role="dialog"
       aria-modal="true"
+      aria-labelledby={titleId}
       style={{
         position: 'fixed',
         inset: 0,
@@ -49,12 +71,12 @@ export function HardwareModal({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="pane-head">
-          <span className="pane-title">Hardware &amp; Offline Capability Probe</span>
+          <span id={titleId} className="pane-title">Hardware &amp; Offline Capability Probe</span>
           <div style={{ display: 'flex', gap: 6 }}>
             <button type="button" className="btn btn-sm" onClick={onToggleRaw}>
               {showRaw ? 'Formatted View' : 'Raw JSON'}
             </button>
-            <button type="button" className="btn btn-sm" onClick={onClose}>
+            <button ref={closeButtonRef} type="button" className="btn btn-sm" aria-label="Close Hardware Modal" onClick={onClose}>
               <X size={13} />
             </button>
           </div>

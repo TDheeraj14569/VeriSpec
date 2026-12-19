@@ -33,13 +33,21 @@ int clamp_value(int value, int low, int high) {
 
 export function useVeriSpecWorkflow() {
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
-    const saved = localStorage.getItem('verispec-theme');
-    return saved === 'light' ? 'light' : 'dark';
+    try {
+      const saved = window.localStorage.getItem('verispec-theme');
+      return saved === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
   });
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
-    localStorage.setItem('verispec-theme', theme);
+    try {
+      window.localStorage.setItem('verispec-theme', theme);
+    } catch {
+      // Retain in-memory theme state when storage access is blocked (e.g. strict sandboxed browsers).
+    }
   }, [theme]);
 
   // Runtime Operator Auth State (never baked into Vite bundle)

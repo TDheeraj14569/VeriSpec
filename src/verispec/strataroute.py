@@ -41,6 +41,7 @@ ACTIONS: tuple[ActionSpec, ...] = (
     ActionSpec("fuzz", 35.0, False, ("parsing", "memory", "array", "failure"), 0.78, "Bounded libFuzzer coverage-guided fuzzing."),
     ActionSpec("tsan", 28.0, False, ("concurrency",), 0.95, "ThreadSanitizer data-race detection."),
     ActionSpec("mutation", 40.0, False, ("algorithmic", "oracle_conflict"), 0.65, "Controlled mutation testing of test suite adequacy."),
+    ActionSpec("minimizer", 8.0, False, ("failure",), 0.72, "Shrink failing unit counterexamples via delta debugging."),
 )
 
 # Canonical risk-blind ordering for the baseline all-available strategy.
