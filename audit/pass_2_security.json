@@ -3,10 +3,10 @@
     "audit_name":  "security_static_and_isolation",
     "status":  "PASSED",
     "metadata":  {
-                     "audit_timestamp":  "2026-12-20T01:05:06.0632221+05:30",
-                     "git_commit":  "e7b361d98ddff4f5420fa86c124ff9118df0f6b9",
+                     "audit_timestamp":  "2026-12-20T01:19:20.9347356+05:30",
+                     "git_commit":  "40437e60d27707f30caa86d169da5ef24867ea98",
                      "git_dirty":  false,
-                     "source_hash":  "b496b849d96cc7ae0f1765fafd4c89494998fea5590c43e425baacad4c70feab",
+                     "source_hash":  "9df478d3aa0fbfab00d73b4a8fc974aee1e86e3f9f69166f8962ea2dea9efb5f",
                      "source_hash_scope":  "SHA-256 over sorted POSIX relative paths and raw bytes across src, native, tests, scripts, frontend source/config, config, benchmarks, .github, CMakeLists.txt, CMakePresets.json, pyproject.toml, requirements.lock, requirements-dev.txt, and .env.example.",
                      "file_count_hashed":  279,
                      "wsl_checks_executed":  true
@@ -16,22 +16,22 @@
                        "check":  "static_security_leak_and_palette_audit",
                        "exit_code":  0,
                        "status":  "PASSED",
-                       "duration_seconds":  0.194,
+                       "duration_seconds":  0.196,
                        "output_tail":  "Verified 31 Python modules, 0 leaks, 0 forbidden UI tokens."
                    },
                    {
                        "check":  "frontend_offline_bundle_check",
                        "exit_code":  0,
                        "status":  "PASSED",
-                       "duration_seconds":  0.427,
+                       "duration_seconds":  0.46,
                        "output_tail":  "Verified 0 external CDN URLs in frontend/dist."
                    },
                    {
                        "check":  "wsl_pytest_full_suite",
                        "exit_code":  0,
                        "status":  "PASSED",
-                       "duration_seconds":  343.841,
-                       "output_tail":  "........................................................................ [ 38%]\n..............................s......................................... [ 77%]\n..........................................                               [100%]\n185 passed, 1 skipped in 333.97s (0:05:33)"
+                       "duration_seconds":  349.272,
+                       "output_tail":  "........................................................................ [ 38%]\n..............................s......................................... [ 77%]\n..........................................                               [100%]\n185 passed, 1 skipped in 342.45s (0:05:42)"
                    }
                ]
 }
