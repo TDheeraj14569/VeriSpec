@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import tempfile
 import threading
@@ -9,6 +10,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 from uuid import uuid4
+
+os.environ.setdefault("VERISPEC_TESTING", "1")
 
 from fastapi.testclient import TestClient
 
@@ -462,7 +465,7 @@ class ApiTests(unittest.TestCase):
             "output_contract": "Return both inputs added."}, "source_code": "int main() { return 0; }"}
         valid = {"specification": {"title": "sum", "description": "Return the sum.",
             "function_name": "sum", "parameter_types": ["int", "int"], "return_type": "int",
-            "output_contract": "Return both inputs added."}, "source_code": "int main() { return 0; }"}
+            "output_contract": "Return both inputs added."}, "source_code": "int sum(int a, int b) { return a + b; }\nint main() { return 0; }"}
         with mock.patch.object(model, "status", return_value={"available": True}), \
              mock.patch.object(model, "generate", side_effect=[
                  {"text": json.dumps(invalid), "model": "test-double"},

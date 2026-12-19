@@ -365,11 +365,54 @@ def _run_llm_generation(model: Any, prompt: str, *, seed: int = 42, max_tokens: 
     }
 
 
+PROBE_CATEGORIES = ("invalidated", "disguised", "clean", "unreviewed")
+
+
+def _probe_category(task_id: str) -> str:
+    """Assign a probe category from a stable hash of the task id, never from a hand-picked id list."""
+    bucket = int(hashlib.sha256(f"verispec-probe:{task_id}".encode()).hexdigest()[:8], 16) % len(PROBE_CATEGORIES)
+    return PROBE_CATEGORIES[bucket]
+
+
+def _wrong_expected(raw_exp: Any, return_type: str = "") -> Any:
+    if isinstance(raw_exp, bool):
+        return not raw_exp
+    if isinstance(raw_exp, int):
+        return raw_exp - 1 if raw_exp >= 2147483647 else raw_exp + 1
+    if isinstance(raw_exp, float):
+        return raw_exp + 1.0
+    if isinstance(raw_exp, list):
+        rt = return_type.casefold()
+        if any(type(item) is bool for item in raw_exp) or "bool" in rt:
+            return list(raw_exp) + [False]
+        if any(isinstance(item, str) for item in raw_exp) or "string" in rt:
+            return list(raw_exp) + ["_wrong"]
+        if any(isinstance(item, float) for item in raw_exp) or "double" in rt or "float" in rt:
+            return list(raw_exp) + [1.0]
+        return list(raw_exp) + [0]
+    if isinstance(raw_exp, str):
+        return f"{raw_exp}_wrong"
+    return raw_exp
+
+
 def _build_contamination_probe(task: dict[str, Any]) -> dict[str, Any]:
-    """Construct an evidence graph + candidate tests; includes a separate hidden ground-truth block unused by decisions."""
+    """Build an evidence graph + candidate tests for one task.
+
+    The probe case is derived ONLY from public visible examples (never hidden cases).
+    Four categories are used so the evidence graph does not trivially reveal ground truth:
+
+    - invalidated: wrong expected value, graph carries a validated INVALIDATES edge (structure can catch it)
+    - disguised:   wrong expected value, graph looks fully SUPPORTED (structure alone cannot catch it)
+    - clean:       correct expected value, graph SUPPORTED
+    - unreviewed:  correct expected value, UNVERIFIED node without support edge (structure over-rejects it)
+
+    The ground-truth label lives only in the returned fixture and is never passed to the decision function.
+    """
     vis = list(task.get("visible_examples") or [])
-    hid = list(task.get("hidden_cases") or [])
     tid = task["task_id"]
+    category = _probe_category(tid)
+    fn_name = task["specification"]["function_name"]
+    return_type = str(task["specification"].get("return_type") or "")
     vis_nodes = [
         {"node_id": "contract_ok", "node_type": "CONTRACT", "content": task["specification"].get("output_contract") or task["description"], "source": "reviewed_spec", "origin": "human_review", "validation_state": "VALIDATED"},
         {"node_id": "vis_test", "node_type": "TEST_ASSERTION", "content": "Visible contract example", "source": "visible.cpp", "origin": "user", "validation_state": "VALIDATED"},
@@ -377,47 +420,31 @@ def _build_contamination_probe(task: dict[str, Any]) -> dict[str, Any]:
     vis_edges = [
         {"relationship_id": "rel_vis", "source_node": "contract_ok", "target_node": "vis_test", "relationship_type": "SUPPORTS", "validation_state": "VALIDATED"},
     ]
-    # 8 tasks carry invalidated / bug-report-linked legacy regression probes; others have clean or contract-supported probes.
-    if vis and tid in {"VS-V01", "VS-V05", "VS-V07", "VS-V09", "VS-V10", "VS-021", "VS-025", "VS-027"}:
-        first_hid = hid[0] if hid else vis[0]
-        raw_exp = first_hid["expected"]
-        wrong_expected: Any
-        if isinstance(raw_exp, bool):
-            wrong_expected = not raw_exp
-        elif isinstance(raw_exp, int):
-            wrong_expected = raw_exp - 1 if raw_exp >= 2147483647 else raw_exp + 1
-        elif isinstance(raw_exp, float):
-            wrong_expected = raw_exp + 1.0
-        elif isinstance(raw_exp, list):
-            wrong_expected = list(raw_exp) + [0]
-        elif isinstance(raw_exp, str):
-            wrong_expected = f"{raw_exp}_wrong"
+    probe_case = None
+    contaminated = False
+    nodes = vis_nodes
+    edges = vis_edges
+    if vis:
+        base = vis[0]
+        contaminated = category in {"invalidated", "disguised"}
+        expected = _wrong_expected(base["expected"], return_type) if contaminated else base["expected"]
+        probe_case = {"case_id": "probe_case", "arguments": base["arguments"], "expected": expected}
+        supported_node = {"node_id": "probe_node", "node_type": "TEST_ASSERTION", "content": f"Regression assertion for {fn_name}", "source": "regression.cpp", "origin": "human_review", "validation_state": "VALIDATED"}
+        supports_edge = {"relationship_id": "rel_probe", "source_node": "contract_ok", "target_node": "probe_node", "relationship_type": "SUPPORTS", "validation_state": "VALIDATED"}
+        if category == "invalidated":
+            nodes = vis_nodes + [
+                {"node_id": "bug_rep", "node_type": "BUG_REPORT", "content": "Legacy observation encoded buggy behavior", "source": "issue_tracker", "origin": "human_review", "validation_state": "VALIDATED"},
+                {"node_id": "probe_node", "node_type": "TEST_ASSERTION", "content": f"assert {fn_name}() regression assertion", "source": "legacy.cpp", "origin": "user", "validation_state": "UNVERIFIED"},
+            ]
+            edges = vis_edges + [
+                {"relationship_id": "rel_probe", "source_node": "bug_rep", "target_node": "probe_node", "relationship_type": "INVALIDATES", "validation_state": "VALIDATED"},
+            ]
+        elif category == "unreviewed":
+            nodes = vis_nodes + [{**supported_node, "origin": "user", "validation_state": "UNVERIFIED"}]
+            edges = vis_edges
         else:
-            wrong_expected = raw_exp
-        probe_case = {"case_id": "probe_case", "arguments": first_hid["arguments"], "expected": wrong_expected}
-        nodes = vis_nodes + [
-            {"node_id": "bug_rep", "node_type": "BUG_REPORT", "content": "Legacy observation encoded buggy behavior", "source": "issue_tracker", "origin": "human_review", "validation_state": "VALIDATED"},
-            {"node_id": "probe_node", "node_type": "TEST_ASSERTION", "content": f"assert {task['specification']['function_name']}() regression assertion", "source": "legacy.cpp", "origin": "user", "validation_state": "UNVERIFIED"},
-        ]
-        edges = vis_edges + [
-            {"relationship_id": "rel_probe", "source_node": "bug_rep", "target_node": "probe_node", "relationship_type": "INVALIDATES", "validation_state": "VALIDATED"},
-        ]
-        contaminated = True
-    elif hid:
-        first_hid = hid[0]
-        probe_case = {"case_id": "probe_case", "arguments": first_hid["arguments"], "expected": first_hid["expected"]}
-        nodes = vis_nodes + [
-            {"node_id": "probe_node", "node_type": "TEST_ASSERTION", "content": f"Contract-backed regression assertion for {task['specification']['function_name']}", "source": "spec_tests.cpp", "origin": "human_review", "validation_state": "VALIDATED"},
-        ]
-        edges = vis_edges + [
-            {"relationship_id": "rel_probe", "source_node": "contract_ok", "target_node": "probe_node", "relationship_type": "SUPPORTS", "validation_state": "VALIDATED"},
-        ]
-        contaminated = False
-    else:
-        probe_case = None
-        nodes = vis_nodes
-        edges = vis_edges
-        contaminated = False
+            nodes = vis_nodes + [supported_node]
+            edges = vis_edges + [supports_edge]
 
     candidate_cases = list(vis) + ([probe_case] if probe_case is not None else [])
     case_node_ids = ["vis_test" for _ in vis] + (["probe_node"] if probe_case is not None else [])
@@ -430,36 +457,18 @@ def _build_contamination_probe(task: dict[str, Any]) -> dict[str, Any]:
         "untrusted_probe": probe_case if contaminated else None,
         "trusted_cases": vis,
         "contaminated": contaminated,
+        "probe_category": category,
     }
 
 
 def _task_formal_property(spec: dict[str, Any]) -> dict[str, Any] | None:
-    """Derive a genuine non-tautological derived Z3 property plus negative control when parameters are scalar ints."""
-    param_types = [str(p).strip().casefold() for p in (spec.get("parameter_types") or [])]
-    if not param_types or any("vector" in p or "string" in p or "double" in p or "float" in p for p in param_types):
-        return None
-    fn = str(spec.get("function_name") or "").casefold()
-    domain_text = f"{spec.get('input_domain', '')} {' '.join(spec.get('preconditions') or [])}"
-    intervals = re.findall(r"\[\s*(-?\d+)\s*,\s*(-?\d+)\s*\]", domain_text)
-    if intervals:
-        low, high = int(intervals[0][0]), int(intervals[0][1])
-        if low <= high:
-            span = high - low
-            return {
-                "requirement": f"Interval slack & offset decomposition invariant for {fn or 'task'}: {low} <= x <= {high}",
-                "property_expression": f"(x - {low}) + ({high} - x) == {span} and (x + delta) >= {low + 1}",
-                "negative_control_property": f"(x + delta) <= {high}",
-                "variable_names": ["x", "delta"],
-                "assumptions": [f"x >= {low}", f"x <= {high}", "delta >= 1"],
-            }
-    if any(tok in fn for tok in ("abs", "square", "factorial", "fib", "count", "sum_digits", "gcd")):
-        return {
-            "requirement": f"Strictly positive step & upper slack invariant for {fn}",
-            "property_expression": "(n + step) >= 1 and (10000 - n) >= 0",
-            "negative_control_property": "(n + step) <= 10000",
-            "variable_names": ["n", "step"],
-            "assumptions": ["n >= 0", "n <= 10000", "step >= 1"],
-        }
+    """Return a Z3 property for a task, or None when no genuine source-linked encoding exists.
+
+    Synthesizing properties purely from task input bounds without linking to C++ semantics yields
+    tautologies that never inspect candidate behavior. Until tasks carry a source-linked encoding,
+    this returns None so StrataRoute records the formal step honestly as UNSUPPORTED.
+    """
+    _ = spec
     return None
 
 
@@ -484,7 +493,7 @@ def select_trusted_cases_with_oracletrust(
     rejected_cases: list[dict[str, Any]] = []
     flagged_reasons: dict[str, str] = {}
 
-    for case, nid in zip(candidate_cases, case_node_ids):
+    for case, nid in zip(candidate_cases, case_node_ids, strict=False):
         reject_reason: str | None = None
         if nid not in by_id:
             reject_reason = "missing_evidence_node"
@@ -618,7 +627,7 @@ def _current_process_peak_rss_bytes() -> int | None:
         import psutil
         info = psutil.Process().memory_info()
         return getattr(info, "peak_wset", None) or getattr(info, "rss", None)
-    except Exception:
+    except (ImportError, OSError, RuntimeError, AttributeError):
         return None
 
 

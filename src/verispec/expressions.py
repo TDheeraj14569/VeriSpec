@@ -13,6 +13,21 @@ _BINOPS = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*"}
 _CMPOPS = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}
 
 
+def _min_int64_constant_ids(parsed: ast.Expression) -> set[int]:
+    """Identify ast.Constant(2**63) nodes directly negated by unary minus (-9223372036854775808)."""
+    allowed: set[int] = set()
+    for node in ast.walk(parsed):
+        if (
+            isinstance(node, ast.UnaryOp)
+            and isinstance(node.op, ast.USub)
+            and isinstance(node.operand, ast.Constant)
+            and type(node.operand.value) is int
+            and node.operand.value == 2**63
+        ):
+            allowed.add(id(node.operand))
+    return allowed
+
+
 def parse_restricted_expression(expression: str, allowed_names: set[str]) -> ast.Expression:
     if not expression or len(expression) > 1024:
         raise ExpressionError("Expression must contain 1 to 1024 characters.")
@@ -23,11 +38,20 @@ def parse_restricted_expression(expression: str, allowed_names: set[str]) -> ast
     nodes = list(ast.walk(parsed))
     if len(nodes) > 128:
         raise ExpressionError("Expression exceeds the 128-node limit.")
+    min_int64_ids = _min_int64_constant_ids(parsed)
     for node in nodes:
         if isinstance(node, ast.Name) and node.id not in allowed_names:
             raise ExpressionError(f"Unknown symbol: {node.id}")
-        if isinstance(node, ast.Constant) and not (isinstance(node.value, bool) or
-                                                    (isinstance(node.value, int) and abs(node.value) <= 2**63 - 1)):
+        if isinstance(node, ast.Constant) and not (
+            isinstance(node.value, bool)
+            or (
+                isinstance(node.value, int)
+                and (
+                    -(2**63) <= node.value <= 2**63 - 1
+                    or (id(node) in min_int64_ids and node.value == 2**63)
+                )
+            )
+        ):
             raise ExpressionError("Only Boolean and signed 64-bit integer constants are supported.")
         if isinstance(node, ast.BinOp) and type(node.op) not in _BINOPS:
             raise ExpressionError("Only addition, subtraction, and multiplication are supported.")
@@ -54,16 +78,31 @@ def _cpp(node: ast.AST) -> str:
     if isinstance(node, ast.Name):
         return node.id
     if isinstance(node, ast.Constant):
-        return "true" if node.value is True else "false" if node.value is False else str(node.value)
+        if node.value is True:
+            return "true"
+        if node.value is False:
+            return "false"
+        if isinstance(node.value, int) and node.value == -(2**63):
+            return "(-9223372036854775807LL - 1LL)"
+        if isinstance(node.value, int) and (node.value > 2**31 - 1 or node.value < -(2**31)):
+            return f"{node.value}LL"
+        return str(node.value)
     if isinstance(node, ast.BinOp):
         return f"({_cpp(node.left)} {_BINOPS[type(node.op)]} {_cpp(node.right)})"
     if isinstance(node, ast.UnaryOp):
+        if (
+            isinstance(node.op, ast.USub)
+            and isinstance(node.operand, ast.Constant)
+            and type(node.operand.value) is int
+            and node.operand.value == 2**63
+        ):
+            return "(-9223372036854775807LL - 1LL)"
         op = "!" if isinstance(node.op, ast.Not) else "-" if isinstance(node.op, ast.USub) else "+"
         return f"({op}{_cpp(node.operand)})"
     if isinstance(node, ast.Compare):
         terms = []
         left = node.left
-        for op_node, right in zip(node.ops, node.comparators):
+        for op_node, right in zip(node.ops, node.comparators, strict=True):
             terms.append(f"({_cpp(left)} {_CMPOPS[type(op_node)]} {_cpp(right)})")
             left = right
         return "(" + " && ".join(terms) + ")"
@@ -97,7 +136,7 @@ def to_z3_expression(expression: str, variables: Mapping[str, Any]) -> Any:
         if isinstance(node, ast.Compare):
             pairs = []
             left = node.left
-            for op, right in zip(node.ops, node.comparators):
+            for op, right in zip(node.ops, node.comparators, strict=True):
                 lhs, rhs = build(left), build(right)
                 pair = (lhs == rhs if isinstance(op, ast.Eq) else lhs != rhs if isinstance(op, ast.NotEq) else
                         lhs < rhs if isinstance(op, ast.Lt) else lhs <= rhs if isinstance(op, ast.LtE) else

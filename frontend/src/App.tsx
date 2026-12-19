@@ -105,7 +105,7 @@ export default function App() {
             sub: wf.unitResult?.status
               ? `Unit: ${wf.unitResult.status}`
               : wf.mutationResult
-                ? `Mut: ${(wf.mutationResult.mutation_score * 100).toFixed(0)}%`
+                ? `Mut: ${typeof wf.mutationResult.mutation_score === 'number' ? `${(wf.mutationResult.mutation_score * 100).toFixed(0)}%` : 'N/A'}`
                 : 'Unit · RC · Mut',
             tone: wf.unitResult?.status === 'PASS' ? 'ok' : wf.unitResult?.status ? 'bad' : '',
             active: wf.drawerExpanded && wf.drawerTab === 'tests',
@@ -271,10 +271,27 @@ export default function App() {
             onRunUnit={() => wf.handleRunUnitOrRepair('unit')}
             onRunRepair={() => wf.handleRunUnitOrRepair('repair')}
             onRollback={wf.handleRollback}
-            onIndexRepo={async () => wf.setRepoResult(await api.indexRepository('.'))}
+            onIndexRepo={async () => {
+              wf.setBannerError(null);
+              wf.setBusyAction('repo_index');
+              try {
+                wf.setRepoResult(await api.indexRepository('.'));
+              } catch (err: any) {
+                wf.handleApiError(err, 'Repository indexing failed.');
+              } finally {
+                wf.setBusyAction(null);
+              }
+            }}
             onSearchRepoContext={async () => {
-              if (wf.repoResult?.repository_id) {
+              if (!wf.repoResult?.repository_id) return;
+              wf.setBannerError(null);
+              wf.setBusyAction('repo_ctx');
+              try {
                 wf.setRepoContext(await api.repoContext(wf.repoResult.repository_id, wf.repoQuery || wf.fnName));
+              } catch (err: any) {
+                wf.handleApiError(err, 'Repository context search failed.');
+              } finally {
+                wf.setBusyAction(null);
               }
             }}
           />
@@ -284,8 +301,16 @@ export default function App() {
             rightTab={wf.rightTab}
             onSelectRightTab={wf.setRightTab}
             onAnalyzeOracleTrust={async () => {
-              const res = await api.analyzeOracleTrust(wf.activeJob?.id || 'ui-session', wf.selectedEvidenceIds);
-              wf.setOracleResult(res);
+              wf.setBannerError(null);
+              wf.setBusyAction('ot_analyze');
+              try {
+                const res = await api.analyzeOracleTrust(wf.activeJob?.id || 'ui-session', wf.selectedEvidenceIds);
+                wf.setOracleResult(res);
+              } catch (err: any) {
+                wf.handleApiError(err, 'OracleTrust analysis failed.');
+              } finally {
+                wf.setBusyAction(null);
+              }
             }}
             evidenceNodes={wf.evidenceNodes}
             relationships={wf.relationships}
@@ -318,12 +343,30 @@ export default function App() {
             receipt={wf.receipt}
             recentReceipts={wf.recentReceipts}
             onSelectReceipt={async (id) => {
-              const loaded = await fetch(`/api/v1/receipts/${id}`).then((r) => r.json());
-              wf.setReceipt(loaded);
+              wf.setBannerError(null);
+              wf.setBusyAction('receipt');
+              try {
+                const loaded = await api.getReceipt(id);
+                wf.setReceipt(loaded);
+              } catch (err: any) {
+                wf.handleApiError(err, 'Failed to load ProofReceipt.');
+              } finally {
+                wf.setBusyAction(null);
+              }
             }}
             verificationPlan={wf.verificationPlan}
             strataCompare={wf.strataCompare}
-            onCompareStrategies={async () => wf.setStrataCompare(await api.stratarouteCompare(wf.timeBudget))}
+            onCompareStrategies={async () => {
+              wf.setBannerError(null);
+              wf.setBusyAction('strata');
+              try {
+                wf.setStrataCompare(await api.stratarouteCompare(wf.timeBudget));
+              } catch (err: any) {
+                wf.handleApiError(err, 'StrataRoute comparison failed.');
+              } finally {
+                wf.setBusyAction(null);
+              }
+            }}
           />
         </main>
 
@@ -343,14 +386,29 @@ export default function App() {
           veribenchReport={wf.veribenchReport}
           oracletrustEval={wf.oracletrustEval}
           busyAction={wf.busyAction}
+          rapidcheckProperty={wf.rapidcheckProperty}
+          onChangeRapidcheckProperty={wf.setRapidcheckProperty}
+          rapidcheckJustification={wf.rapidcheckJustification}
+          onChangeRapidcheckJustification={wf.setRapidcheckJustification}
           onRunRapidCheck={async () => {
             if (!wf.spec) {
               wf.setBannerError('Extract and approve a specification before running RapidCheck.');
               return;
             }
+            const expr = wf.rapidcheckProperty.trim();
+            const just = wf.rapidcheckJustification.trim();
+            if (!expr || just.length < 5) {
+              wf.setBannerError('Enter a non-empty reviewed property expression and justification (>= 5 chars) before running RapidCheck.');
+              return;
+            }
+            if (expr.replace(/\s+/g, '') === 'result>=0||result<0') {
+              wf.setBannerError('Refusing tautological property `result >= 0 || result < 0`. Supply a meaningful specification property.');
+              return;
+            }
+            wf.setBannerError(null);
             wf.setBusyAction('rc');
             try {
-              wf.setRapidcheckResult(await api.runRapidCheck(wf.spec.specification_id, wf.code, 'result >= 0 || result < 0'));
+              wf.setRapidcheckResult(await api.runRapidCheck(wf.spec.specification_id, wf.code, expr, just));
               wf.setDrawerTab('tests');
               wf.setDrawerExpanded(true);
             } catch (err: any) {

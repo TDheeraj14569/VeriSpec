@@ -8,14 +8,88 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any
 
 COMPILER_FILE_SIZE_LIMIT = 64 * 1024 * 1024
 RUNTIME_FILE_SIZE_LIMIT = 2_000_000
 SANDBOX_MEMORY_LIMIT = 2_000_000_000
 SANITIZER_ADDRESS_SPACE_LIMIT = 64 * 1024**4
+
+_JOB_EXEC_CTX: ContextVar[dict[str, Any] | None] = ContextVar("verispec_sandbox_job_ctx", default=None)
+
+
+def _sandbox_limits() -> tuple[int, int, int]:
+    """Return (memory_limit_bytes, tasks_max, nofile_limit) from the validated sandbox config."""
+    try:
+        from .config import load_config
+        cfg = load_config().sandbox
+        return cfg.memory_limit_bytes, cfg.tasks_max, cfg.nofile_limit
+    except (ImportError, OSError, ValueError):
+        return SANDBOX_MEMORY_LIMIT, 64, 64
+
+
+@contextmanager
+def bind_job_execution_controls(
+    cancel_event: threading.Event,
+    procs_set: set[subprocess.Popen[bytes]],
+    procs_lock: threading.Lock,
+) -> Iterator[None]:
+    """Bind active-job cancellation event and subprocess tracker to the current worker context."""
+    token = _JOB_EXEC_CTX.set({"cancel_event": cancel_event, "procs": procs_set, "lock": procs_lock})
+    try:
+        yield
+    finally:
+        _JOB_EXEC_CTX.reset(token)
+
+
+def _terminate_proc_group(proc: subprocess.Popen[bytes]) -> None:
+    """Terminate an active child process group smoothly (SIGTERM then SIGKILL)."""
+    if proc.poll() is not None:
+        return
+    if sys.platform != "win32":
+        killpg = getattr(os, "killpg", None)
+        sigterm = getattr(signal, "SIGTERM", None)
+        sigkill = getattr(signal, "SIGKILL", None)
+        if killpg is not None and sigterm is not None:
+            try:
+                killpg(proc.pid, sigterm)
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=0.35)
+                return
+            except subprocess.TimeoutExpired:
+                pass
+        if killpg is not None and sigkill is not None:
+            try:
+                killpg(proc.pid, sigkill)
+                return
+            except OSError:
+                pass
+    try:
+        proc.terminate()
+        proc.wait(timeout=0.35)
+    except (OSError, subprocess.TimeoutExpired):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def terminate_job_processes(procs_set: set[subprocess.Popen[bytes]], procs_lock: threading.Lock) -> int:
+    """Immediately stop all active sandbox subprocesses associated with a cancelled job."""
+    with procs_lock:
+        snapshot = list(procs_set)
+    for proc in snapshot:
+        _terminate_proc_group(proc)
+    return len(snapshot)
 
 
 @dataclass
@@ -128,6 +202,11 @@ def _preflight_sandbox(
             "BLOCKED",
             f"{context_label} is fail-closed without a systemd user scope for per-run limits.",
         ))
+    if not shutil.which("prlimit"):
+        return None, None, asdict(RunResult(
+            "BLOCKED",
+            f"{context_label} is fail-closed: prlimit (util-linux) is required to enforce CPU, address-space, file-size, and open-file limits.",
+        ))
     geteuid = getattr(os, "geteuid", None)
     if geteuid is not None and geteuid() == 0:
         return None, None, asdict(RunResult(
@@ -184,6 +263,7 @@ def _sandbox_prefix(
     ]
     if not memory_scope:
         return sandbox
+    mem_limit, tasks_max, _ = _sandbox_limits()
     systemd_run = shutil.which("systemd-run")
     if not systemd_run:
         raise FileNotFoundError("systemd-run is required to cap sanitizer/fuzzer memory")
@@ -192,9 +272,9 @@ def _sandbox_prefix(
         "--user",
         "--scope",
         "--quiet",
-        f"--property=MemoryMax={SANDBOX_MEMORY_LIMIT}",
+        f"--property=MemoryMax={mem_limit}",
         "--property=MemorySwapMax=0",
-        "--property=TasksMax=64",
+        f"--property=TasksMax={tasks_max}",
         "--",
         *sandbox,
     ]
@@ -208,15 +288,16 @@ def _with_prlimit(
     address_space_bytes: int,
 ) -> list[str]:
     """Apply per-process OS resource limits inside the sandbox without unsafe preexec_fn."""
+    _, _, nofile_limit = _sandbox_limits()
     prlimit = shutil.which("prlimit")
     if not prlimit:
-        return command
+        raise FileNotFoundError("prlimit (util-linux) is required to enforce per-process CPU, memory, and file limits")
     return [
         prlimit,
         f"--cpu={max(1, cpu_seconds)}:{max(2, cpu_seconds + 1)}",
         f"--as={address_space_bytes}:{address_space_bytes}",
         f"--fsize={file_size_bytes}:{file_size_bytes}",
-        "--nofile=64:64",
+        f"--nofile={nofile_limit}:{nofile_limit}",
         "--core=0:0",
         "--",
         *command,
@@ -233,23 +314,34 @@ def _run_sandboxed(
     timeout_seconds: int,
     cpu_seconds: int,
     file_size_bytes: int = RUNTIME_FILE_SIZE_LIMIT,
-    address_space_bytes: int = SANDBOX_MEMORY_LIMIT,
+    address_space_bytes: int | None = None,
     memory_scope: bool = True,
     rapidcheck_root: Path | None = None,
     read_only_work: bool = False,
 ) -> tuple[int | None, bool, str | None]:
     """Execute command inside bwrap + systemd-run with unspoofable --info-fd verification.
 
-    Returns (returncode, sandbox_entered, error_kind) where error_kind is None | 'TIMEOUT' | 'OSERROR'.
+    Returns (returncode, sandbox_entered, error_kind) where error_kind is None | 'TIMEOUT' | 'CANCELLED' | 'OSERROR:...'.
     """
+    mem_limit, _, _ = _sandbox_limits()
+    resolved_as = address_space_bytes if address_space_bytes is not None else mem_limit
+    ctx = _JOB_EXEC_CTX.get()
+    cancel_event = ctx.get("cancel_event") if ctx else None
+    if cancel_event is not None and cancel_event.is_set():
+        return None, False, "CANCELLED"
     r_fd, w_fd = os.pipe()
     os.set_inheritable(w_fd, True)
-    limited_cmd = _with_prlimit(
-        command,
-        cpu_seconds=cpu_seconds,
-        file_size_bytes=file_size_bytes,
-        address_space_bytes=address_space_bytes,
-    )
+    try:
+        limited_cmd = _with_prlimit(
+            command,
+            cpu_seconds=cpu_seconds,
+            file_size_bytes=file_size_bytes,
+            address_space_bytes=resolved_as,
+        )
+    except FileNotFoundError:
+        os.close(w_fd)
+        os.close(r_fd)
+        return None, False, "OSERROR:FileNotFoundError"
     full_cmd = _sandbox_prefix(
         bwrap,
         work,
@@ -259,7 +351,7 @@ def _run_sandboxed(
         read_only_work=read_only_work,
     ) + limited_cmd
 
-    proc: subprocess.Popen | None = None
+    proc: subprocess.Popen[bytes] | None = None
     try:
         with stdout_path.open("wb") as out, stderr_path.open("wb") as err:
             proc = subprocess.Popen(
@@ -271,28 +363,38 @@ def _run_sandboxed(
                 pass_fds=(w_fd,),
                 start_new_session=True,
             )
+            if ctx is not None:
+                with ctx["lock"]:
+                    ctx["procs"].add(proc)
             os.close(w_fd)
             w_fd = -1
-            try:
-                rc = proc.wait(timeout=timeout_seconds)
-            except subprocess.TimeoutExpired:
-                if sys.platform != "win32":
-                    try:
-                        killpg = getattr(os, "killpg", None)
-                        sigkill = getattr(signal, "SIGKILL", None)
-                        if killpg is not None and sigkill is not None:
-                            killpg(proc.pid, sigkill)
-                        else:
-                            proc.kill()
-                    except OSError:
-                        proc.kill()
-                else:
-                    proc.kill()
+            if cancel_event is not None and cancel_event.is_set():
+                _terminate_proc_group(proc)
                 proc.wait(timeout=5)
-                return None, False, "TIMEOUT"
+                return None, False, "CANCELLED"
+            deadline = time.monotonic() + float(timeout_seconds)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    _terminate_proc_group(proc)
+                    proc.wait(timeout=5)
+                    return None, False, "TIMEOUT"
+                step = min(remaining, 0.2) if cancel_event is not None else remaining
+                try:
+                    rc = proc.wait(timeout=step)
+                    break
+                except subprocess.TimeoutExpired:
+                    if cancel_event is not None and cancel_event.is_set():
+                        _terminate_proc_group(proc)
+                        proc.wait(timeout=5)
+                        return None, False, "CANCELLED"
+                    continue
     except OSError as exc:
         return None, False, f"OSERROR:{type(exc).__name__}"
     finally:
+        if proc is not None and ctx is not None:
+            with ctx["lock"]:
+                ctx["procs"].discard(proc)
         if w_fd >= 0:
             try:
                 os.close(w_fd)
@@ -331,6 +433,12 @@ def _classify_infra_failure(
 ) -> dict | None:
     """Detect timeouts, startup failures, or pre-exec bwrap/systemd blocks (cannot be spoofed)."""
     elapsed = time.perf_counter() - started
+    if err_kind == "CANCELLED":
+        return asdict(RunResult(
+            "CANCELLED", f"{stage_label} was terminated after cancellation was requested.",
+            elapsed_seconds=elapsed, compiler=compiler,
+            compile_flags=compile_flags, sanitizer=sanitizer,
+        ))
     if err_kind == "TIMEOUT":
         return asdict(RunResult(
             "TIMEOUT", f"{stage_label} exceeded its time limit.",
@@ -365,7 +473,8 @@ def verify_cpp(source: str, *, timeout_seconds: int = 15, run_seconds: int = 3) 
     compiler, bwrap, blocked = _preflight_sandbox(context_label="Execution")
     if blocked:
         return blocked
-    assert compiler and bwrap
+    if not compiler or not bwrap:
+        return asdict(RunResult("BLOCKED", "Execution preflight failed: missing compiler or bubblewrap."))
     started = time.perf_counter()
     compile_flags = ["-std=c++17", "-Wall", "-Wextra", "-Wpedantic", "-O0"]
     with tempfile.TemporaryDirectory(prefix="verispec-") as temp:
@@ -398,7 +507,8 @@ def verify_cpp(source: str, *, timeout_seconds: int = 15, run_seconds: int = 3) 
                 compiler, compile_flags,
             ))
         shutil.copy2(build_dir / "program", run_dir / "program")
-        os.chmod(run_dir / "program", 0o755)
+        # Grant execute bit (0o755) solely inside private run_dir/program before bwrap --bind into /work.
+        os.chmod(run_dir / "program", 0o755)  # noqa: S103
         out_path, err_path = root / "run.stdout", root / "run.stderr"
         rc, entered, err_kind = _run_sandboxed(
             bwrap,
@@ -433,7 +543,8 @@ def verify_cpp_translation_units(
     compiler, bwrap, blocked = _preflight_sandbox(context_label="Execution")
     if blocked:
         return blocked
-    assert compiler and bwrap
+    if not compiler or not bwrap:
+        return asdict(RunResult("BLOCKED", "Execution preflight failed: missing compiler or bubblewrap."))
     if not 1 <= timeout_seconds <= 120 or not 1 <= run_seconds <= 30:
         raise ValueError("Translation-unit verification timeout is outside the allowed range.")
 
@@ -478,7 +589,8 @@ def verify_cpp_translation_units(
 
         # Copy ONLY the linked binary into a fresh read-only run dir so harness.cpp is completely invisible at runtime.
         shutil.copy2(build_dir / "program", run_dir / "program")
-        os.chmod(run_dir / "program", 0o755)
+        # Execute permission (0o755) is required inside read-only /work so the kernel can exec the linked binary.
+        os.chmod(run_dir / "program", 0o755)  # noqa: S103
         stdout_path, stderr_path = root / "run.stdout", root / "run.stderr"
         rc, entered, err_kind = _run_sandboxed(
             bwrap,
@@ -511,7 +623,8 @@ def verify_cpp_sanitized(source: str, sanitizer: str, *, timeout_seconds: int = 
     compiler, bwrap, blocked = _preflight_sandbox(context_label="Sanitizer execution")
     if blocked:
         return blocked
-    assert compiler and bwrap
+    if not compiler or not bwrap:
+        return asdict(RunResult("BLOCKED", "Sanitizer preflight failed: missing compiler or bubblewrap."))
     flags = ["-fsanitize=" + sanitizer, "-fno-omit-frame-pointer", "-O1"]
     return _verify_cpp_with_flags(source, flags, compiler, bwrap, timeout_seconds, run_seconds, sanitizer)
 
@@ -520,7 +633,8 @@ def run_cpp_static_analysis(source: str, *, timeout_seconds: int = 30) -> dict:
     compiler, bwrap, blocked = _preflight_sandbox(context_label="Static compiler diagnostics")
     if blocked:
         return blocked
-    assert compiler and bwrap
+    if not compiler or not bwrap:
+        return asdict(RunResult("BLOCKED", "Static diagnostics preflight failed: missing compiler or bubblewrap."))
     flags = ["-fsyntax-only", "-Wconversion", "-Wshadow"]
     return _verify_cpp_with_flags(source, flags, compiler, bwrap, timeout_seconds, 1, compile_only=True)
 
@@ -530,7 +644,8 @@ def verify_cpp_rapidcheck(source: str, *, timeout_seconds: int = 30, run_seconds
     compiler, bwrap, blocked = _preflight_sandbox(context_label="RapidCheck execution")
     if blocked:
         return blocked
-    assert compiler and bwrap
+    if not compiler or not bwrap:
+        return asdict(RunResult("BLOCKED", "RapidCheck preflight failed: missing compiler or bubblewrap."))
     rapidcheck_root = Path(__file__).resolve().parents[2] / "third_party" / "rapidcheck"
     has_bundled = (rapidcheck_root / "include" / "rapidcheck.h").is_file() and (
         rapidcheck_root / "lib" / "librapidcheck.a"
@@ -581,7 +696,8 @@ def verify_cpp_rapidcheck(source: str, *, timeout_seconds: int = 30, run_seconds
                 compiler, compile_flags,
             ))
         shutil.copy2(build_dir / "program", run_dir / "program")
-        os.chmod(run_dir / "program", 0o755)
+        # Execute permission (0o755) is required inside private RapidCheck run_dir before bwrap --bind into /work.
+        os.chmod(run_dir / "program", 0o755)  # noqa: S103
         out_path, err_path = root / "run.stdout", root / "run.stderr"
         rc, entered, err_kind = _run_sandboxed(
             bwrap,
@@ -659,9 +775,11 @@ def _verify_cpp_with_flags(
                 compiler, compile_flags, sanitizer,
             ))
         shutil.copy2(build_dir / "program", run_dir / "program")
-        os.chmod(run_dir / "program", 0o755)
+        # Execute permission (0o755) is required inside private sanitized run_dir before bwrap --bind into /work.
+        os.chmod(run_dir / "program", 0o755)  # noqa: S103
         out_path, err_path = root / "run.stdout", root / "run.stderr"
         memory_scope = sanitizer is not None
+        mem_limit, _, _ = _sandbox_limits()
         rc, entered, err_kind = _run_sandboxed(
             bwrap,
             run_dir,
@@ -670,7 +788,7 @@ def _verify_cpp_with_flags(
             stderr_path=err_path,
             timeout_seconds=run_seconds,
             cpu_seconds=run_seconds,
-            address_space_bytes=SANITIZER_ADDRESS_SPACE_LIMIT if memory_scope else SANDBOX_MEMORY_LIMIT,
+            address_space_bytes=SANITIZER_ADDRESS_SPACE_LIMIT if memory_scope else mem_limit,
             memory_scope=memory_scope,
         )
         infra = _classify_infra_failure(
@@ -718,7 +836,8 @@ def run_libfuzzer(
     compiler, bwrap, blocked = _preflight_sandbox(require_clangxx=True, context_label="Fuzzing")
     if blocked:
         return blocked
-    assert compiler and bwrap
+    if not compiler or not bwrap:
+        return asdict(RunResult("BLOCKED", "Fuzzing preflight failed: missing Clang++ or bubblewrap."))
     if not 1 <= duration_seconds <= 300 or not 1 <= max_input_length <= 4096:
         raise ValueError("Fuzzing duration or maximum input length exceeds its configured bound.")
 

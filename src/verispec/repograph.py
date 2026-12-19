@@ -53,23 +53,41 @@ def _is_raw_string_start(text: str, idx: int) -> int:
 
 
 def _scan_cpp_lexical(text: str) -> tuple[str, list[str]]:
-    """Single-pass stateful C++17 lexical scanner stripping comments, strings, raw strings, and preprocessor macros."""
+    """Single-pass stateful C++17 lexical scanner stripping comments, line-spliced comments, #if 0 blocks, strings, raw strings, and macros."""
     n = len(text)
     out: list[str] = []
     includes: list[str] = []
     i = 0
     at_line_start = True
+    # Each entry: [currently_active, branch_already_taken, parent_was_active]
+    cond_stack: list[list[bool]] = []
+
+    def _in_inactive_branch() -> bool:
+        return bool(cond_stack and not cond_stack[-1][0])
 
     def _emit_ws(ch: str) -> None:
         out.append("\n" if ch == "\n" else " ")
 
+    def _scan_line_comment(pos: int) -> int:
+        while pos < n:
+            ch_c = text[pos]
+            if ch_c == "\n":
+                trimmed = text[:pos].rstrip("\r")
+                spliced = trimmed.endswith("\\")
+                out.append("\n")
+                pos += 1
+                if spliced:
+                    continue
+                return pos
+            out.append(" ")
+            pos += 1
+        return pos
+
     while i < n:
         ch = text[i]
-        # Line comment // ...
+        # Line comment // ... (including C++ backslash-newline continuations)
         if ch == "/" and i + 1 < n and text[i + 1] == "/":
-            while i < n and text[i] != "\n":
-                out.append(" ")
-                i += 1
+            i = _scan_line_comment(i)
             at_line_start = True
             continue
         # Block comment /* ... */
@@ -90,10 +108,8 @@ def _scan_cpp_lexical(text: str) -> tuple[str, list[str]]:
             while i < n:
                 c = text[i]
                 if c == "/" and i + 1 < n and text[i + 1] == "/":
-                    while i < n and text[i] != "\n":
-                        _emit_ws(text[i])
-                        i += 1
-                    continue
+                    i = _scan_line_comment(i)
+                    break
                 if c == "/" and i + 1 < n and text[i + 1] == "*":
                     out.extend((" ", " "))
                     i += 2
@@ -107,7 +123,6 @@ def _scan_cpp_lexical(text: str) -> tuple[str, list[str]]:
                     continue
                 _emit_ws(c)
                 if c == "\n":
-                    # Check whether previous non-\r char was backslash line continuation
                     trimmed = "".join(dir_buf).rstrip("\r")
                     if trimmed.endswith("\\"):
                         dir_buf.append("\n")
@@ -118,9 +133,39 @@ def _scan_cpp_lexical(text: str) -> tuple[str, list[str]]:
                 dir_buf.append(c)
                 i += 1
             directive_text = "".join(dir_buf)
-            m_inc = re.match(r"^\s*#\s*include\s*[<\"]([^>\"]+)[>\"]", directive_text)
-            if m_inc:
-                includes.append(m_inc.group(1).strip())
+            m_dir = re.match(r"^\s*#\s*([A-Za-z_]\w*)(.*)$", directive_text, re.DOTALL)
+            if m_dir:
+                kw = m_dir.group(1)
+                rest = re.sub(r"\\\r?\n", " ", m_dir.group(2)).strip()
+                if kw == "if":
+                    parent_active = not _in_inactive_branch()
+                    is_zero = bool(re.fullmatch(r"[\(\s]*0+[\)\s]*", rest))
+                    active_now = parent_active and (not is_zero)
+                    cond_stack.append([active_now, active_now, parent_active])
+                elif kw in {"ifdef", "ifndef"}:
+                    parent_active = not _in_inactive_branch()
+                    cond_stack.append([parent_active, parent_active, parent_active])
+                elif kw == "elif" and cond_stack:
+                    top = cond_stack[-1]
+                    is_zero = bool(re.fullmatch(r"[\(\s]*0+[\)\s]*", rest))
+                    if top[2] and not top[1] and not is_zero:
+                        top[0] = True
+                        top[1] = True
+                    else:
+                        top[0] = False
+                elif kw == "else" and cond_stack:
+                    top = cond_stack[-1]
+                    if top[2] and not top[1]:
+                        top[0] = True
+                        top[1] = True
+                    else:
+                        top[0] = False
+                elif kw == "endif" and cond_stack:
+                    cond_stack.pop()
+                elif kw == "include" and not _in_inactive_branch():
+                    m_inc = re.match(r"^[<\"]([^>\"]+)[>\"]", rest)
+                    if m_inc:
+                        includes.append(m_inc.group(1).strip())
             at_line_start = True
             continue
         # Raw string literal R"delim(...)delim"
@@ -155,7 +200,7 @@ def _scan_cpp_lexical(text: str) -> tuple[str, list[str]]:
             at_line_start = False
             continue
 
-        out.append(ch)
+        out.append("\n" if ch == "\n" else (" " if _in_inactive_branch() else ch))
         if ch == "\n":
             at_line_start = True
         elif ch not in {" ", "\t", "\r"}:
@@ -530,6 +575,9 @@ def index_repository(
     semantic_files = 0
     cache_hits = 0
     files: list[dict[str, Any]] = []
+    skipped_files: list[dict[str, Any]] = []
+    skipped_bytes = 0
+    skip_reasons: dict[str, int] = {}
     total = 0
 
     entry_cap = max_visited_entries if max_visited_entries is not None else max(max_files * 25, 20_000)
@@ -542,15 +590,27 @@ def index_repository(
     for path in candidate_paths:
         if not _is_safe_repo_member(root, path):
             skipped_symlinks += 1
+            skip_reasons["unsafe_or_symlink_member"] = skip_reasons.get("unsafe_or_symlink_member", 0) + 1
             continue
         rel_path = path.relative_to(root)
+        relative = rel_path.as_posix()
         try:
             size = path.stat().st_size
-            if size > 2_000_000 or total + size > max_bytes:
+            if size > 2_000_000:
+                skipped_files.append({"path": relative, "reason": "file_exceeds_2mb_limit", "bytes": size})
+                skipped_bytes += size
+                skip_reasons["file_exceeds_2mb_limit"] = skip_reasons.get("file_exceeds_2mb_limit", 0) + 1
+                continue
+            if total + size > max_bytes:
+                skipped_files.append({"path": relative, "reason": "repository_max_bytes_exceeded", "bytes": size})
+                skipped_bytes += size
+                skip_reasons["repository_max_bytes_exceeded"] = skip_reasons.get("repository_max_bytes_exceeded", 0) + 1
                 continue
             raw_bytes = path.read_bytes()
             text = raw_bytes.decode("utf-8", errors="replace")
         except OSError:
+            skipped_files.append({"path": relative, "reason": "unreadable_file", "bytes": 0})
+            skip_reasons["unreadable_file"] = skip_reasons.get("unreadable_file", 0) + 1
             continue
         total += size
         relative = rel_path.as_posix()
@@ -675,19 +735,29 @@ def index_repository(
     mode = "clang_ast_json" if semantic_files == len(files) and semantic_files else (
         "mixed_clang_ast_and_lexical" if semantic_files else "reduced_lexical_native" if used_native else "reduced_lexical"
     )
+    index_complete = not (traversal_truncated or skipped_files or skipped_symlinks)
     limitations = []
     if not compile_db_path:
         limitations.append("No compile_commands.json compilation database was detected; Clang AST uses -std=c++17 defaults.")
     if mode != "clang_ast_json":
         limitations.append("Some or all files used lexical fallback rather than full semantic AST resolution.")
+    if not index_complete:
+        limitations.append(
+            f"Repository index is incomplete (skipped_files={len(skipped_files)}, skipped_symlinks={skipped_symlinks}, traversal_truncated={traversal_truncated})."
+        )
 
     return {
         "root": str(root),
         "mode": mode,
+        "index_complete": index_complete,
         "compile_database": str(compile_db_path) if compile_db_path else None,
         "compile_database_entries": len(compile_db),
         "compile_database_rejected_entries": compile_db_rejected,
         "skipped_symlinks": skipped_symlinks,
+        "skipped_file_count": len(skipped_files),
+        "skipped_files": skipped_files[:50],
+        "skipped_bytes": skipped_bytes,
+        "skip_reasons": skip_reasons,
         "visited_entries": visited_entries,
         "traversal_truncated": traversal_truncated,
         "native_indexer_used": used_native,

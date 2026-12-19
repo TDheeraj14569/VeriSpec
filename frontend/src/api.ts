@@ -142,10 +142,24 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ specification_id: specificationId, source, cases }),
     }),
-  runRapidCheck: (specificationId: string, source: string, propertyExpression: string, maxSuccess = 100, seed = 42) =>
+  runRapidCheck: (
+    specificationId: string,
+    source: string,
+    propertyExpression: string,
+    justification: string,
+    maxSuccess = 100,
+    seed = 42,
+  ) =>
     requestJson<any>('/api/v1/testoracle/rapidcheck', {
       method: 'POST',
-      body: JSON.stringify({ specification_id: specificationId, source, property_expression: propertyExpression, max_success: maxSuccess, seed }),
+      body: JSON.stringify({
+        specification_id: specificationId,
+        source,
+        property_expression: propertyExpression,
+        justification,
+        max_success: maxSuccess,
+        seed,
+      }),
     }),
   runMutation: (specificationId: string, source: string, cases: any[], limit = 20) =>
     requestJson<any>('/api/v1/testoracle/mutation', {
@@ -168,6 +182,7 @@ export const api = {
   stratarouteCompare: (budgetSeconds = 120) =>
     requestJson<any>(`/api/v1/strataroute/compare?budget_seconds=${budgetSeconds}`, { method: 'POST' }),
   listReceipts: () => requestJson<any>('/api/v1/receipts'),
+  getReceipt: (receiptId: string) => requestJson<any>(`/api/v1/receipts/${receiptId}`),
   listDevTasks: () => requestJson<any>('/api/v1/benchmarks/tasks'),
   getDevTask: (taskId: string) => requestJson<any>(`/api/v1/benchmarks/tasks/${taskId}`),
   benchmarkReport: () => requestJson<any>('/api/v1/benchmarks/report'),

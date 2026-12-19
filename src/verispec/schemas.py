@@ -168,8 +168,8 @@ class UnitTestCase(StrictModel):
     case_id: str = Field(min_length=1, max_length=120)
     arguments: list[Any] = Field(default_factory=list, max_length=32)
     expected: Any
-    atol: float | None = Field(default=None, ge=0.0)
-    rtol: float | None = Field(default=None, ge=0.0)
+    atol: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
+    rtol: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
 
 
 class UnitSuiteRequest(StrictModel):

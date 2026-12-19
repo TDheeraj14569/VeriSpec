@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import inspect
 import json
 import os
@@ -16,10 +17,10 @@ from fastapi import HTTPException, Request
 from .ast_lock import validate_generated_against_index
 from .minimizer import minimize_test_case
 from .oracletrust_engine import analyze_provenance_graph
-from .receipt import build_proof_receipt
+from .receipt import build_proof_receipt, finalize_receipt_digest
 from .repair import bounded_repair
 from .resources import ResourceUnavailable
-from .schemas import ProofCraftRequest, ReceiptStatus
+from .schemas import ProofCraftRequest, ReceiptStatus, RepairCandidate
 from .specification import split_cpp_parameters
 from .strataroute import escalate_on_failure, plan_verification
 from .testoracle import TestOracleError
@@ -72,6 +73,17 @@ def _normalize_expr(value: Any) -> str:
     return re.sub(r"\s+", "", str(value or "")).strip()
 
 
+def _safe_env_int(name: str, default: int, *, low: int, high: int) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        val = int(raw)
+    except ValueError:
+        return default
+    return max(low, min(high, val))
+
+
 def enforce_local_review_boundary(request: Request) -> str:
     """Enforce loopback isolation and operator-token authentication when configured or required."""
     configured_token = os.getenv("VERISPEC_OPERATOR_TOKEN", "").strip()
@@ -85,7 +97,9 @@ def enforce_local_review_boundary(request: Request) -> str:
             detail="VERISPEC_OPERATOR_TOKEN must be configured when strict operator authentication is enabled.",
         )
     client_host = (request.client.host if request.client else "") or ""
-    allowed_hosts = {"127.0.0.1", "::1", "localhost", "testclient"}
+    allowed_hosts = {"127.0.0.1", "::1", "localhost"}
+    if os.getenv("VERISPEC_TESTING") == "1":
+        allowed_hosts.add("testclient")
     if client_host not in allowed_hosts:
         raise HTTPException(
             status_code=403,
@@ -93,7 +107,7 @@ def enforce_local_review_boundary(request: Request) -> str:
         )
     if configured_token:
         supplied = request.headers.get("X-VeriSpec-Operator-Token", "").strip()
-        if supplied != configured_token:
+        if not hmac.compare_digest(supplied.encode("utf-8"), configured_token.encode("utf-8")):
             raise HTTPException(
                 status_code=403,
                 detail="Human review endpoints require a valid X-VeriSpec-Operator-Token header.",
@@ -145,6 +159,7 @@ def detect_contract_drift(approved_spec: dict[str, Any], generated_spec: Any) ->
     scalar_constraints = (
         "output_contract",
         "input_domain",
+        "performance_requirements",
         "memory_constraints",
         "time_constraints",
         "complexity_constraints",
@@ -165,6 +180,7 @@ def detect_contract_drift(approved_spec: dict[str, Any], generated_spec: Any) ->
         "invariants",
         "edge_cases",
         "error_conditions",
+        "existing_api_constraints",
         "user_assumptions",
     )
     for field in list_constraints:
@@ -198,7 +214,12 @@ def validate_proofcraft_contract_binding(
     if not row:
         raise HTTPException(status_code=422, detail="Reviewed contract evidence node was not found.")
 
-    metadata = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
+    try:
+        metadata = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
+    except (json.JSONDecodeError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail="Reviewed contract metadata JSON is malformed.") from exc
+    if not isinstance(metadata, dict):
+        raise HTTPException(status_code=422, detail="Reviewed contract metadata must be a JSON object.")
     review = metadata.get("human_review")
     base_trusted = (
         row["node_type"] == "CONTRACT"
@@ -230,7 +251,7 @@ def validate_proofcraft_contract_binding(
         contract_binding_error = (
             "Reviewed contract and target specification must both explicitly bind function_name."
         )
-    elif meta_fn.casefold() != spec_fn.casefold():
+    elif meta_fn != spec_fn:
         binding_ok = False
         contract_binding_error = "Reviewed contract targets a different function_name."
 
@@ -264,30 +285,35 @@ def validate_proofcraft_contract_binding(
 
     if binding_ok and payload.assumptions:
         approved_assumps = metadata.get("approved_assumptions")
-        norm_content = _normalize_token(row["content"]).casefold()
         if isinstance(approved_assumps, list):
-            allowed = {_normalize_token(a) for a in approved_assumps}
-            submitted = {_normalize_token(a) for a in payload.assumptions}
-            if not submitted.issubset(allowed):
+            allowed = {_normalize_token(a) for a in approved_assumps if _normalize_token(a)}
+            submitted = {_normalize_token(a) for a in payload.assumptions if _normalize_token(a)}
+            if not submitted or not submitted.issubset(allowed):
                 binding_ok = False
                 contract_binding_error = "Reviewed contract does not authorize all submitted assumptions."
         else:
-            if any(_normalize_token(a).casefold() not in norm_content for a in payload.assumptions):
-                binding_ok = False
-                contract_binding_error = "Reviewed contract content does not cover all submitted assumptions."
+            binding_ok = False
+            contract_binding_error = (
+                "Reviewed contract must explicitly define an approved_assumptions list to authorize assumptions."
+            )
 
     if not base_trusted and contract_binding_error is None:
         contract_binding_error = "Contract evidence node lacks validated human review."
 
     assumptions_validated = base_trusted and binding_ok
+    norm_assumptions = sorted({_normalize_token(a) for a in payload.assumptions if _normalize_token(a)})
+    norm_bounds = {
+        k: {"index": _normalize_expr(v.get("index")), "length": _normalize_expr(v.get("length"))}
+        for k, v in sorted(payload.array_bounds.items())
+    }
     approved_sha = (
         hashlib.sha256(
             json.dumps(
                 {
                     "specification_id": specification_id,
                     "function_name": spec_fn,
-                    "assumptions": payload.assumptions,
-                    "array_bounds": payload.array_bounds,
+                    "assumptions": norm_assumptions,
+                    "array_bounds": norm_bounds,
                 },
                 sort_keys=True,
             ).encode("utf-8")
@@ -314,7 +340,12 @@ def load_scoped_counterfactual_context(
     spec_fn = str(spec.get("function_name") or "").strip()
 
     def _row_to_node(row: Any) -> dict[str, Any]:
-        meta = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
+        try:
+            meta = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
+        except (json.JSONDecodeError, TypeError):
+            meta = {}
+        if not isinstance(meta, dict):
+            meta = {}
         return {
             "node_id": row["id"],
             "node_type": row["node_type"],
@@ -337,7 +368,7 @@ def load_scoped_counterfactual_context(
             return False
         if spec_fn:
             ev_fn = str(node.get("function_name") or "").strip()
-            if not ev_fn or ev_fn.casefold() != spec_fn.casefold():
+            if not ev_fn or ev_fn != spec_fn:
                 return False
         return True
 
@@ -349,18 +380,19 @@ def load_scoped_counterfactual_context(
     }
 
     if selected_ids:
-        placeholders = ",".join("?" for _ in selected_ids)
+        unique_selected = list(dict.fromkeys(selected_ids))
+        placeholders = ",".join("?" for _ in unique_selected)
         rows = connection.execute(
-            f"SELECT * FROM evidence_nodes WHERE id IN ({placeholders})",
-            selected_ids,
+            f"SELECT * FROM evidence_nodes WHERE id IN ({placeholders})",  # noqa: S608
+            unique_selected,
         ).fetchall()
-        if len(rows) != len(selected_ids):
+        if len(rows) != len(unique_selected):
             raise HTTPException(
                 status_code=422,
                 detail="One or more selected OracleTrust evidence identifiers no longer exist.",
             )
         row_map = {r["id"]: _row_to_node(r) for r in rows}
-        scoped_nodes = [row_map[eid] for eid in selected_ids if eid in row_map]
+        scoped_nodes = [row_map[eid] for eid in unique_selected if eid in row_map]
         for node in scoped_nodes:
             if not _matches_spec_scope(node):
                 raise HTTPException(
@@ -520,9 +552,24 @@ def evaluate_job_acceptance(
         if isinstance(res, dict):
             outcomes[suite_key] = str(res.get("status") or "UNKNOWN")
 
+    z3_priority = {
+        "COUNTEREXAMPLE_FOUND": 4,
+        "INVALID_SPECIFICATION": 4,
+        "FAILED": 4,
+        "BLOCKED": 3,
+        "TIMEOUT": 3,
+        "INCONCLUSIVE": 2,
+        "UNSUPPORTED": 1,
+        "VERIFIED_FOR_SPECIFIED_PROPERTY": 0,
+    }
+    worst_z3_rank = -1
     for f_res in formal_results or []:
         if isinstance(f_res, dict):
-            outcomes["z3"] = str(f_res.get("status") or "UNKNOWN")
+            z_st = str(f_res.get("status") or "UNKNOWN")
+            rank = z3_priority.get(z_st, 2)
+            if rank >= worst_z3_rank:
+                worst_z3_rank = rank
+                outcomes["z3"] = z_st
 
     if isinstance(check_records, dict):
         for k, rec in check_records.items():
@@ -559,14 +606,9 @@ def evaluate_job_acceptance(
     if any(_has_hash_mismatch(item, require_present=require_stamped) for item in candidates_to_hash_check):
         return ReceiptStatus.INCONCLUSIVE.value, outcomes
 
-    # 2. Blocking execution / budget states
-    if any(status in BLOCKING_TOOL_STATUSES for status in outcomes.values()):
-        return ReceiptStatus.BLOCKED.value, outcomes
-
-    # 3. Any explicit failure across compilation, AST-Lock, static, sanitizers, behavioral tests, or ProofCraft fails closed.
-    # Mutation/minimizer are test-quality/shrinking tools and do NOT represent behavioral PASS/FAIL failures.
+    # 2. Explicit failure checks MUST outrank blocking/timeout statuses on unrelated channels so a real defect is never masked as BLOCKED.
     san_failed = any(
-        isinstance(res, dict) and str(res.get("status") or "") not in {"PASS", "UNSUPPORTED", "STATIC_PASS"}
+        isinstance(res, dict) and str(res.get("status") or "") not in {"PASS", "UNSUPPORTED", "STATIC_PASS", "NOT_RUN", "SKIPPED", *BLOCKING_TOOL_STATUSES}
         for res in sanitizer_results.values()
     )
     ast_failed = ast_status in {"SIGNATURE_MISMATCH", "PARSE_FAILED"}
@@ -574,13 +616,16 @@ def evaluate_job_acceptance(
         "STATIC_PASS",
         "PASS",
         "UNSUPPORTED",
+        "NOT_RUN",
+        "SKIPPED",
+        *BLOCKING_TOOL_STATUSES,
     }
     fuzz_res = test_results.get("fuzz") if isinstance(test_results.get("fuzz"), dict) else None
-    fuzz_failed = bool(fuzz_res and str(fuzz_res.get("status") or "") not in {"PASS", "COMPLETED", "UNSUPPORTED"})
+    fuzz_failed = bool(fuzz_res and str(fuzz_res.get("status") or "") not in {"PASS", "COMPLETED", "UNSUPPORTED", "NOT_RUN", "SKIPPED", *BLOCKING_TOOL_STATUSES})
     behavioral_failed = fuzz_failed or any(
         k not in {"mutation", "minimizer", "fuzz"}
         and isinstance(res, dict)
-        and str(res.get("status") or "") not in {"PASS", "UNSUPPORTED"}
+        and str(res.get("status") or "") not in {"PASS", "UNSUPPORTED", "NOT_RUN", "SKIPPED", *BLOCKING_TOOL_STATUSES}
         for k, res in test_results.items()
     )
     formal_failed = any(
@@ -589,7 +634,7 @@ def evaluate_job_acceptance(
     )
 
     if (
-        checks.get("status") not in {"PASS", "COMPILE_ONLY"}
+        checks.get("status") not in {"PASS", "COMPILE_ONLY", *BLOCKING_TOOL_STATUSES}
         or san_failed
         or ast_failed
         or static_failed
@@ -597,6 +642,10 @@ def evaluate_job_acceptance(
         or formal_failed
     ):
         return ReceiptStatus.FAILED.value, outcomes
+
+    # 3. Blocking execution / budget states when no definite failure occurred
+    if any(status in BLOCKING_TOOL_STATUSES for status in outcomes.values()):
+        return ReceiptStatus.BLOCKED.value, outcomes
 
     mut_res = test_results.get("mutation") if isinstance(test_results.get("mutation"), dict) else None
     mut_status = str((mut_res or {}).get("status") or "").upper()
@@ -817,7 +866,8 @@ def _collect_all_requested_checks(
         unit_res = stamp_check_result("unit", unit_res, source_sha256=source_sha, specification_sha256=spec_sha)
         test_results["unit"] = unit_res
         check_records["unit"] = unit_res
-        executed_checks.append("unit_tests")
+        if unit_res.get("status") not in {"TIMEOUT", "BLOCKED", "UNSUPPORTED", "NOT_RUN", "SKIPPED"}:
+            executed_checks.append("unit_tests")
 
     if "boundary" in planned_names and isolated and boundary_fn is not None and can_run_tests and (job_deadline - time.monotonic()) > 10:
         try:
@@ -831,7 +881,7 @@ def _collect_all_requested_checks(
         bnd_res = stamp_check_result("boundary", bnd_res, source_sha256=source_sha, specification_sha256=spec_sha)
         test_results["boundary"] = bnd_res
         check_records["boundary"] = bnd_res
-        if bnd_res.get("status") != "UNSUPPORTED":
+        if bnd_res.get("status") not in {"TIMEOUT", "BLOCKED", "UNSUPPORTED", "NOT_RUN", "SKIPPED"}:
             executed_checks.append("boundary_tests")
 
     if (
@@ -859,7 +909,8 @@ def _collect_all_requested_checks(
         prop_res = stamp_check_result(prop_key, prop_res, source_sha256=source_sha, specification_sha256=spec_sha)
         test_results[prop_key] = prop_res
         check_records[prop_key] = prop_res
-        executed_checks.append("differential_tests" if prop_key == "differential" else "property_tests")
+        if prop_res.get("status") not in {"TIMEOUT", "BLOCKED", "UNSUPPORTED", "NOT_RUN", "SKIPPED"}:
+            executed_checks.append("differential_tests" if prop_key == "differential" else "property_tests")
 
     return {
         "ast_lock_result": ast_lock_result,
@@ -951,7 +1002,8 @@ def _execute_planned_extras(
                 stamped_san = stamp_check_result(san_tool, san_res, source_sha256=source_sha, specification_sha256=spec_sha)
                 sanitizer_results[san_mode] = stamped_san
                 check_records[san_tool] = stamped_san
-                executed_checks.append(f"sanitizer_{san_mode}")
+                if stamped_san.get("status") not in {"TIMEOUT", "BLOCKED", "NOT_RUN", "SKIPPED"}:
+                    executed_checks.append(f"sanitizer_{san_mode}")
 
         if "mutation" in planned_names and supplied_cases and mutation_fn is not None:
             rem_mut = int(job_deadline - time.monotonic())
@@ -972,23 +1024,34 @@ def _execute_planned_extras(
             stamped_mut = stamp_check_result("mutation", mut_res, source_sha256=source_sha, specification_sha256=spec_sha)
             test_results["mutation"] = stamped_mut
             check_records["mutation"] = stamped_mut
-            executed_checks.append("mutation_tests")
+            if stamped_mut.get("status") not in {"TIMEOUT", "BLOCKED", "UNSUPPORTED", "NOT_RUN", "SKIPPED"}:
+                executed_checks.append("mutation_tests")
 
     if "z3" in planned_names and payload.formal_property is not None and proofcraft_fn is not None:
         fp = payload.formal_property
-        pc_res = proofcraft_fn(
-            requirement=fp.requirement,
-            property_expression=fp.property_expression,
-            variable_names=fp.variable_names,
-            assumptions=fp.assumptions,
-            assumptions_validated=(False if fp.independent_contract_node_id else not (fp.assumptions or fp.array_bounds)),
-            array_bounds=fp.array_bounds,
-            timeout_ms=fp.timeout_ms,
-        )
+        outer_spec_id = specification_json.get("specification_id")
+        if fp.specification_id is not None and fp.specification_id != outer_spec_id:
+            pc_res = {
+                "requirement": fp.requirement,
+                "formal_property": fp.property_expression,
+                "status": "INCONCLUSIVE",
+                "reason": "Formal property specification_id does not match the job specification_id.",
+            }
+        else:
+            pc_res = proofcraft_fn(
+                requirement=fp.requirement,
+                property_expression=fp.property_expression,
+                variable_names=fp.variable_names,
+                assumptions=fp.assumptions,
+                assumptions_validated=(False if fp.independent_contract_node_id else not (fp.assumptions or fp.array_bounds)),
+                array_bounds=fp.array_bounds,
+                timeout_ms=fp.timeout_ms,
+            )
         stamped_pc = stamp_check_result("z3", pc_res, source_sha256=source_sha, specification_sha256=spec_sha)
         stage["formal_results"].append(stamped_pc)
         check_records["z3"] = stamped_pc
-        executed_checks.append("proofcraft")
+        if stamped_pc.get("status") not in {"TIMEOUT", "BLOCKED", "NOT_RUN", "SKIPPED"}:
+            executed_checks.append("proofcraft")
 
     # Execute standalone counterexample minimization only when planned/escalated AND an actual unit failure/crash exists.
     unit_res_now = test_results.get("unit") if isinstance(test_results.get("unit"), dict) else {}
@@ -1010,9 +1073,9 @@ def _execute_planned_extras(
 
             def _standalone_probe(cand_case: dict[str, Any]) -> str | None:
                 remaining_s = job_deadline - time.monotonic()
-                if remaining_s <= 0.2:
+                if remaining_s < 1.0:
                     return None
-                rem_m = max(1, min(10, int(remaining_s)))
+                rem_m = min(10, int(remaining_s))
                 r = unit_fn(specification_json, source, [cand_case], timeout_seconds=rem_m)
                 if r.get("status") == "FAILED":
                     return "assertion_failure"
@@ -1251,16 +1314,25 @@ def execute_verification_pipeline(
         "check_records": check_records,
     }
 
-    if payload.run_repair and needs_repair and spec.output_contract and not cancelled_fn():
-        from .schemas import RepairCandidate
+    if payload.run_repair and needs_repair and not spec.output_contract and not cancelled_fn():
+        repair_history = {
+            "status": "SKIPPED",
+            "reason": "Repair skipped because the approved specification has no output_contract.",
+            "revisions": [],
+            "pre_repair_checks": pre_repair_snapshot,
+        }
+    elif payload.run_repair and needs_repair and spec.output_contract and not cancelled_fn():
         if on_repair_start_fn is not None:
             on_repair_start_fn()
 
         had_boundary = "boundary" in test_results or "boundary" in planned_names
         had_prop = bool(payload.property_expression and payload.parameter_ranges)
-        had_asan = "address" in sanitizer_results or san_failing
+        had_asan = "address" in sanitizer_results or (
+            isinstance(sanitizer_results.get("address"), dict)
+            and sanitizer_results["address"].get("status") in {"SANITIZER_FINDING", "RUN_FAILED", "COMPILE_FAILED", "FAILED"}
+        )
         had_ubsan = "undefined" in sanitizer_results
-        had_static = static_failing or (static_result is not None and checks.get("status") == "COMPILE_ONLY")
+        had_static = static_failing or ("static" in planned_names) or (static_result is not None)
 
         def _job_test(candidate_src: str) -> dict[str, Any]:
             if cancelled_fn():
@@ -1281,14 +1353,17 @@ def execute_verification_pipeline(
                         base_res = st_res
 
             cand_ast = ast_lock_fn(candidate_src, specification=specification_json)
-            cand_bnd = (
-                boundary_fn(specification_json, candidate_src, timeout_seconds=min(rem, 20))
-                if (had_boundary and isolated and boundary_fn is not None)
-                else None
-            )
+            cand_bnd = None
+            if had_boundary and isolated and boundary_fn is not None:
+                rem_b = max(1, min(20, int(job_deadline - time.monotonic())))
+                try:
+                    cand_bnd = boundary_fn(specification_json, candidate_src, timeout_seconds=rem_b)
+                except TestOracleError as exc:
+                    cand_bnd = {"mode": "boundary", "status": "UNSUPPORTED", "reason": str(exc)}
             cand_prop = None
             if had_prop:
                 bounds = [r.model_dump() for r in payload.parameter_ranges]
+                rem_p = max(1, min(30, int(job_deadline - time.monotonic())))
                 try:
                     cand_prop = prop_fn(
                         specification_json,
@@ -1297,7 +1372,7 @@ def execute_verification_pipeline(
                         payload.property_expression,
                         mode=prop_key,
                         reference_expression=payload.differential_reference,
-                        timeout_seconds=min(rem, 30),
+                        timeout_seconds=rem_p,
                     )
                 except TestOracleError as exc:
                     cand_prop = {"mode": prop_key, "status": "UNSUPPORTED", "reason": str(exc)}
@@ -1315,12 +1390,15 @@ def execute_verification_pipeline(
             if rem_extra <= 2:
                 return {"status": "TIMEOUT", "reason": "Deadline exceeded before extra repair verification."}
             extra_outcomes: dict[str, dict[str, Any]] = {}
-            if had_static:
-                extra_outcomes["static"] = static_fn(candidate_src, timeout_seconds=min(rem_extra, 20))
-            if isolated and had_asan:
-                extra_outcomes["address"] = sanitized_fn(candidate_src, "address", timeout_seconds=min(25, rem_extra), run_seconds=8)
-            if isolated and had_ubsan:
-                extra_outcomes["undefined"] = sanitized_fn(candidate_src, "undefined", timeout_seconds=min(25, rem_extra), run_seconds=8)
+            try:
+                if had_static:
+                    extra_outcomes["static"] = static_fn(candidate_src, timeout_seconds=min(rem_extra, 20))
+                if isolated and had_asan:
+                    extra_outcomes["address"] = sanitized_fn(candidate_src, "address", timeout_seconds=min(25, rem_extra), run_seconds=8)
+                if isolated and had_ubsan:
+                    extra_outcomes["undefined"] = sanitized_fn(candidate_src, "undefined", timeout_seconds=min(25, rem_extra), run_seconds=8)
+            except ResourceUnavailable as exc:
+                return {"status": "BLOCKED", "reason": str(exc)}
             if not extra_outcomes:
                 return {"status": "PASS"}
             statuses = [str(v.get("status") or "UNKNOWN") for v in extra_outcomes.values()]
@@ -1336,9 +1414,12 @@ def execute_verification_pipeline(
             if cancelled_fn():
                 return {"source_code": None, "patch_summary": "Cancelled."}
             latest_ast = (failure_info.get("channel_results") or {}).get("ast_lock") or ast_lock_result
+            precond_txt = "; ".join(spec.preconditions) if getattr(spec, "preconditions", None) else "none"
             repair_prompt = (
                 "Return exactly one JSON object with source_code, patch_summary, and assumptions. "
                 "Repair this C++17 source file while preserving the specification.\n"
+                f"Interface: {spec.interface or specification_json.get('interface')}\n"
+                f"Preconditions: {precond_txt}\n"
                 f"Contract: {spec.output_contract}\n"
                 f"AST-Lock diagnostics: {latest_ast.get('signature_mismatches', [])}\n"
                 f"Failure ({failure_info.get('status')}): {str(failure_info.get('stderr', ''))[:8000]}\n"
@@ -1371,9 +1452,9 @@ def execute_verification_pipeline(
 
             def _probe(cand_case: dict[str, Any]) -> str | None:
                 remaining_s = job_deadline - time.monotonic()
-                if remaining_s <= 0.2:
+                if remaining_s < 1.0:
                     return None
-                rem_m = max(1, min(10, int(remaining_s)))
+                rem_m = min(10, int(remaining_s))
                 res = unit_fn(specification_json, curr_src, [cand_case], timeout_seconds=rem_m)
                 if res.get("status") == "FAILED":
                     return "assertion_failure"
@@ -1394,17 +1475,20 @@ def execute_verification_pipeline(
             or bool(ast_lock_result.get("semantic_ast"))
             or ast_lock_result.get("status") in {"SIGNATURE_MISMATCH", "PARSE_FAILED"}
         )
+        rem_total = max(1.0, job_deadline - time.monotonic())
+        reverify_reserve = min(15.0, float(payload.time_budget_seconds) * 0.25) if rem_total >= 25.0 else 0.0
+        repair_budget = max(1.0, rem_total - reverify_reserve)
         repair_history = bounded_repair(
             specification=specification_json,
             source=source,
-            max_attempts=min(3, int(os.getenv("VERISPEC_MAX_REPAIR_ATTEMPTS", "3"))),
+            max_attempts=_safe_env_int("VERISPEC_MAX_REPAIR_ATTEMPTS", 3, low=1, high=3),
             test_candidate=_job_test,
             generate_candidate=_job_gen,
             minimize_failure=_minimize_for_job if supplied_cases else None,
             ast_validator=lambda c: ast_lock_fn(c, specification=specification_json),
             require_ast_pass=req_ast_repair,
             additional_verify=_job_extra_verify if need_extra_verify else None,
-            time_budget_seconds=max(1.0, job_deadline - time.monotonic()),
+            time_budget_seconds=repair_budget,
         )
         repair_history["pre_repair_checks"] = pre_repair_snapshot
 
@@ -1524,20 +1608,19 @@ def execute_verification_pipeline(
 
     for label, flag in (
         ("AST-Lock semantic analysis", ast_lock_result.get("status") not in {"UNAVAILABLE", "NOT_RUN"}),
-        ("independent unit tests", "unit" in test_results),
-        ("boundary tests", "boundary" in test_results and test_results["boundary"].get("status") != "UNSUPPORTED"),
-        ("property tests", "property" in test_results),
-        ("differential tests", "differential" in test_results),
-        ("mutation testing", "mutation" in test_results),
-        ("fuzzing", False),
-        ("ProofCraft", bool(formal_results)),
+        ("independent unit tests", "unit" in test_results and test_results["unit"].get("status") not in {"TIMEOUT", "BLOCKED", "NOT_RUN"}),
+        ("boundary tests", "boundary" in test_results and test_results["boundary"].get("status") not in {"UNSUPPORTED", "TIMEOUT", "BLOCKED", "NOT_RUN"}),
+        ("property tests", "property" in test_results and test_results["property"].get("status") not in {"TIMEOUT", "BLOCKED", "NOT_RUN"}),
+        ("differential tests", "differential" in test_results and test_results["differential"].get("status") not in {"TIMEOUT", "BLOCKED", "NOT_RUN"}),
+        ("mutation testing", "mutation" in test_results and test_results["mutation"].get("status") not in {"TIMEOUT", "BLOCKED", "NOT_RUN"}),
+        ("ProofCraft", bool(formal_results) and any(r.get("status") not in {"TIMEOUT", "BLOCKED", "NOT_RUN"} for r in formal_results)),
     ):
         if not flag and label not in skipped_list:
             skipped_list.append(label)
     if checks["status"] == "COMPILE_ONLY" and "unit" not in test_results:
         skipped_list.insert(0, "runtime execution")
 
-    ast_omitted = ast_lock_result.get("status") == "UNAVAILABLE"
+    ast_omitted = ast_lock_result.get("status") in {"UNAVAILABLE", "NOT_RUN"}
     verification_tier = (
         "FULL_VERIFIED_WITHIN_SCOPE"
         if final_status == ReceiptStatus.VERIFIED_WITHIN_DECLARED_SCOPE.value and not ast_omitted
@@ -1545,15 +1628,24 @@ def execute_verification_pipeline(
         if ast_omitted
         else "PARTIAL_OR_FAILED"
     )
-    job_limitations = (
-        ["Function-only source was compiled but not executed because it lacked a main entry point.",
-         "Compilation does not establish semantic correctness."]
-        if checks["status"] == "COMPILE_ONLY" and not any(
-            isinstance(test_results.get(k), dict) and test_results[k].get("status") == "PASS"
-            for k in ("unit", "property", "differential")
-        )
-        else ["Verified strictly for the supplied bounded checks against exact source_sha256; zero observed defects is not proof of universal correctness."]
-    )
+    if final_status == ReceiptStatus.FAILED.value:
+        job_limitations = ["One or more required verification checks failed on final_code_hash."]
+    elif final_status == ReceiptStatus.BLOCKED.value:
+        job_limitations = ["One or more verification checks were blocked or exceeded the configured time budget."]
+    elif final_status == ReceiptStatus.INCONCLUSIVE.value:
+        job_limitations = ["Verification evidence was inconclusive or detected inconsistent revision hashes."]
+    elif checks["status"] == "COMPILE_ONLY" and not any(
+        isinstance(test_results.get(k), dict) and test_results[k].get("status") == "PASS"
+        for k in ("unit", "property", "differential")
+    ):
+        job_limitations = [
+            "Function-only source was compiled but not executed because it lacked a main entry point.",
+            "Compilation does not establish semantic correctness.",
+        ]
+    else:
+        job_limitations = [
+            "Verified strictly for the supplied bounded checks against exact source_sha256; zero observed defects is not proof of universal correctness."
+        ]
     if ast_omitted:
         job_limitations.append(
             "AST-Lock semantic validation was unavailable; full semantic verification tier was not satisfied."
@@ -1573,6 +1665,8 @@ def execute_verification_pipeline(
             if final_status == ReceiptStatus.VERIFIED_WITHIN_DECLARED_SCOPE.value
             else "Function-only source compiled in sandbox; runtime and behavioral suite skipped."
             if checks["status"] == "COMPILE_ONLY" and not independent_passed
+            else "Verification failed on final_code_hash."
+            if final_status == ReceiptStatus.FAILED.value
             else "Verification checks executed on the final source digest, with unsupported or omitted required checks recorded."
         ),
         specification_hash=spec_sha,
@@ -1607,6 +1701,7 @@ def execute_verification_pipeline(
         action["name"] for action in plan["actions"]
         if planned_action_outcomes.get(action["name"]) in {"NOT_RUN", "NOT_NEEDED"}
     ]
+    finalize_receipt_digest(receipt)
 
     result = {
         "specification": specification_json,

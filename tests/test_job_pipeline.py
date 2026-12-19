@@ -12,6 +12,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+os.environ.setdefault("VERISPEC_TESTING", "1")
+
 from fastapi.testclient import TestClient
 
 from verispec.api import create_app
@@ -456,28 +458,26 @@ class JobPipelineUnitAndIntegrationTests(unittest.TestCase):
                     })
                     self.assertEqual(denied.status_code, 403)
 
-    def test_veribench_z3_properties_are_non_tautological_with_negative_controls(self):
+    def test_veribench_z3_properties_are_honestly_unsupported_without_source_encoding(self):
         formal = _task_formal_property({
             "function_name": "clamp_value",
             "parameter_types": ["int", "int", "int"],
             "input_domain": "low <= high, x in [0, 100]",
         })
-        self.assertIsNotNone(formal)
-        assert formal is not None
-        self.assertNotEqual(formal["property_expression"], " and ".join(formal["assumptions"]))
+        self.assertIsNone(formal)
         pos = check_integer_property(
-            requirement=formal["requirement"],
-            property_expression=formal["property_expression"],
-            variable_names=formal["variable_names"],
-            assumptions=formal["assumptions"],
+            requirement="Bounded clamp slack identity",
+            property_expression="(res - low) + (high - res) == (high - low) and (res + delta) >= (low + 1)",
+            variable_names=["res", "low", "high", "delta"],
+            assumptions=["low <= high", "res >= low", "res <= high", "delta >= 1"],
             assumptions_validated=True,
         )
         self.assertEqual(pos["status"], "VERIFIED_FOR_SPECIFIED_PROPERTY")
         neg = check_integer_property(
             requirement="Negative control check",
-            property_expression=formal["negative_control_property"],
-            variable_names=formal["variable_names"],
-            assumptions=formal["assumptions"],
+            property_expression="(res + delta) <= high",
+            variable_names=["res", "low", "high", "delta"],
+            assumptions=["low <= high", "res >= low", "res <= high", "delta >= 1"],
             assumptions_validated=True,
         )
         self.assertEqual(neg["status"], "COUNTEREXAMPLE_FOUND")

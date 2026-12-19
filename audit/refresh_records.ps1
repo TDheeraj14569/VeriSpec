@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $includedFiles = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
-$excludedSegments = @('__pycache__', 'verispec.egg-info', 'node_modules', 'dist', 'build', 'build-mingw', '.pytest_cache', '.hypothesis')
+$excludedSegments = @('__pycache__', 'verispec.egg-info', 'node_modules', 'dist', 'build', 'build-mingw', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.cache', '.hypothesis')
 
 foreach ($directory in @('src', 'native', 'tests', 'scripts', 'frontend', 'config', 'benchmarks', '.github')) {
   $dirPath = Join-Path $root $directory

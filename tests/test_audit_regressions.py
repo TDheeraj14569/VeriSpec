@@ -12,6 +12,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+os.environ.setdefault("VERISPEC_TESTING", "1")
+
 from fastapi.testclient import TestClient
 
 from verispec.api import create_app

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, getOperatorToken, setOperatorToken } from '../api';
 import type { DrawerTab } from '../components/DiagnosticsDrawer';
 import type {
@@ -106,12 +106,15 @@ export function useVeriSpecWorkflow() {
   // Job, Right Pane & Drawer Telemetry State
   const [rightTab, setRightTab] = useState<RightTab>('evidence');
   const [activeJob, setActiveJob] = useState<JobRecord | null>(null);
+  const activeJobIdRef = useRef<string | null>(null);
   const [receipt, setReceipt] = useState<ProofReceiptData | null>(null);
   const [recentReceipts, setRecentReceipts] = useState<Array<{ id: string; status: string; created_at: string }>>([]);
   const [verificationPlan, setVerificationPlan] = useState<ProofReceiptData['verification_plan']>(null);
   const [strataCompare, setStrataCompare] = useState<any>(null);
 
   const [drawerExpanded, setDrawerExpanded] = useState(true);
+  const [rapidcheckProperty, setRapidcheckProperty] = useState('');
+  const [rapidcheckJustification, setRapidcheckJustification] = useState('');
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('compiler');
   const [unitResult, setUnitResult] = useState<any>(null);
   const [sanitizerResult, setSanitizerResult] = useState<any>(null);
@@ -167,14 +170,31 @@ export function useVeriSpecWorkflow() {
     refreshAll();
   }, [refreshAll]);
 
+  const activeJobId = activeJob?.job_id || activeJob?.id || null;
+  const activeJobState = activeJob?.state || null;
+  activeJobIdRef.current = activeJobId;
+
   useEffect(() => {
-    const activeJobId = activeJob?.job_id || activeJob?.id;
-    if (!activeJob || !activeJobId || TERMINAL_JOB_STATES.has(activeJob.state)) {
+    if (!activeJobId || !activeJobState || TERMINAL_JOB_STATES.has(activeJobState)) {
       return;
     }
-    const timer = window.setInterval(async () => {
+    let cancelled = false;
+    let timerId: number | null = null;
+    let failures = 0;
+
+    const scheduleNext = (delayMs: number) => {
+      if (cancelled) return;
+      timerId = window.setTimeout(pollOnce, delayMs);
+    };
+
+    const pollOnce = async () => {
+      const targetJobId = activeJobId;
       try {
-        const latest: JobRecord = await api.getJob(activeJobId);
+        const latest: JobRecord = await api.getJob(targetJobId);
+        if (cancelled || activeJobIdRef.current !== targetJobId) {
+          return;
+        }
+        failures = 0;
         setActiveJob(latest);
         if (TERMINAL_JOB_STATES.has(latest.state)) {
           const r = latest.result;
@@ -196,13 +216,27 @@ export function useVeriSpecWorkflow() {
           }
           setDrawerExpanded(true);
           refreshAll();
+          return;
         }
+        scheduleNext(850);
       } catch (err: any) {
+        if (cancelled || activeJobIdRef.current !== targetJobId) {
+          return;
+        }
+        failures += 1;
         setBannerError(err?.message || 'Job polling failed.');
+        scheduleNext(Math.min(8000, 850 * 2 ** Math.min(failures, 3)));
       }
-    }, 850);
-    return () => window.clearInterval(timer);
-  }, [activeJob, refreshAll]);
+    };
+
+    scheduleNext(850);
+    return () => {
+      cancelled = true;
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
+    };
+  }, [activeJobId, activeJobState, refreshAll]);
 
   const codeLineCount = useMemo(() => Math.max(1, code.split(/\r?\n/).length), [code]);
 
@@ -268,6 +302,9 @@ export function useVeriSpecWorkflow() {
       setCounterfactuals(null);
       setProofcraftResult(null);
       setUnitResult(null);
+      setRapidcheckResult(null);
+      setRapidcheckProperty('');
+      setRapidcheckJustification('');
       setRepairResult(null);
       setSelectedEvidenceIds([]);
       if (Array.isArray(t.visible_examples) && t.visible_examples.length > 0) {
@@ -314,9 +351,9 @@ export function useVeriSpecWorkflow() {
   }
 
   function requireReviewerDetails(): boolean {
-    if (reviewerName.trim().length < 2 || reviewNote.trim().length < 5) {
+    if (reviewerName.trim().length < 2 || reviewNote.trim().length < 8) {
       setBannerError(
-        'Enter an explicit reviewer name (>= 2 chars) and meaningful decision rationale (>= 5 chars) before validating.',
+        'Enter an explicit reviewer name (>= 2 chars) and meaningful decision rationale (>= 8 chars) before validating.',
       );
       return false;
     }
@@ -587,6 +624,10 @@ export function useVeriSpecWorkflow() {
     setStrataCompare,
     drawerExpanded,
     setDrawerExpanded,
+    rapidcheckProperty,
+    setRapidcheckProperty,
+    rapidcheckJustification,
+    setRapidcheckJustification,
     drawerTab,
     setDrawerTab,
     unitResult,

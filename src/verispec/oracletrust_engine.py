@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -27,16 +28,19 @@ AUTHORITY_TIER: dict[str, int] = {
 }
 
 _RANGE_RE = re.compile(
-    r"((?:\b[A-Za-z_]\w*\b\s*){0,4})\[\s*(-?\d+)\s*,\s*(-?\d+)\s*\]"
+    r"((?:\b[A-Za-z_]\w*\b\s*){0,4})\[\s*(-?\d+)\s*,\s*(-?\d+)\s*(\]|\))"
 )
 _ASSERT_RE = re.compile(
-    r"([A-Za-z_]\w*)\s*\(([^()]*)\)\s*(?:==|->|returns?)\s*(-?\d+|true|false|\"[^\"]*\")"
+    r"([A-Za-z_]\w*)\s*\(([^()]*)\)\s*(?:==|->|returns?)\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?=[,\s;.)\]]|$)|true\b|false\b|\"[^\"]*\")"
 )
 _CALL_SUBJECT_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
 _GENERIC_SUBJECT_TOKENS = {
     "if", "for", "while", "switch", "return", "sizeof", "alignof", "static_cast",
     "std", "throw", "throws", "returns", "empty", "range", "domain", "valid",
 }
+_CLAUSE_NEGATION_RE = re.compile(
+    r"(?:^|[,;.])\s*[^,;.]{0,80}\b(?:not|never|no|none|without|cannot|can't|won't|does\s+not|do\s+not|did\s+not|must\s+not|should\s+not|is\s+not|are\s+not)\b(?:\s+\w+){0,4}\s*$"
+)
 
 
 @dataclass(frozen=True)
@@ -54,7 +58,7 @@ class ClaimSignature:
 
 
 def _extract_subject(node: dict[str, Any], assertions: list[tuple[str, str, str]]) -> tuple[str, str]:
-    """Identify the specification_id and function/symbol subject so unrelated functions do not collide."""
+    """Identify the specification_id and case-sensitive C++ function/symbol subject."""
     raw_meta = node.get("metadata")
     metadata: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
     spec_id = str(node.get("specification_id") or metadata.get("specification_id") or "").strip()
@@ -65,14 +69,16 @@ def _extract_subject(node: dict[str, Any], assertions: list[tuple[str, str, str]
         or ""
     ).strip()
     if explicit_subject:
-        return explicit_subject.casefold(), spec_id
+        return explicit_subject, spec_id
     if assertions:
-        return assertions[0][0].casefold(), spec_id
+        return assertions[0][0], spec_id
     content = str(node.get("content", ""))
     for match in _CALL_SUBJECT_RE.finditer(content):
+        if match.start() >= 2 and content[match.start() - 2:match.start()] == "::":
+            continue
         cand = match.group(1)
         if cand.casefold() not in _GENERIC_SUBJECT_TOKENS:
-            return cand.casefold(), spec_id
+            return cand, spec_id
     return "", spec_id
 
 
@@ -97,7 +103,8 @@ def extract_claim_signature(node: dict[str, Any]) -> ClaimSignature:
             if t_low not in _GENERIC_DOMAIN_LABELS:
                 param_label = t_low
                 break
-        intervals.append((param_label, int(m.group(2)), int(m.group(3))))
+        high_val = int(m.group(3)) - (1 if m.group(4) == ")" else 0)
+        intervals.append((param_label, int(m.group(2)), high_val))
 
     tags: set[str] = set()
     tag_patterns = {
@@ -110,17 +117,28 @@ def extract_claim_signature(node: dict[str, Any]) -> ClaimSignature:
         "strict_increasing": r"\bstrictly increasing\b",
         "nondecreasing": r"\bnon[- ]?decreasing\b",
         "duplicates_preserve": r"\b(?:preserve|keep|include)s?\s+duplicates?\b",
-        "duplicates_reject": r"\b(?:remove|deduplicate|reject|distinct|unique)\b",
+        "duplicates_reject": r"\b(?:remove|deduplicate|reject)s?\s+duplicates?\b|\bno\s+duplicates?\b|\bmust\s+be\s+(?:distinct|unique)\b",
         "negative_allowed": r"\bnegative\s+(?:values?|numbers?|inputs?)\s+(?:are\s+)?(?:valid|allowed|supported)\b",
         "nonnegative_only": r"\bnon[- ]?negative\s+only\b|\bmust\s+be\s*>=\s*0\b|\binputs?\s+in\s+\[0\s*,",
         "floor_div": r"\bfloor\s+division\b|\btoward\s+negative\s+infinity\b",
         "trunc_div": r"\btruncat(?:e|ing)\s+toward\s+zero\b",
         "no_throw": r"\bnever\s+throws?\b|\bno\s+exceptions?\b",
-        "throws": r"\bthrows?\s+(?:an?\s+)?(?:std::|exception|invalid_argument|out_of_range)\b",
+        "throws": r"\bthrows?\s+(?:an?\s+)?(?:std::|exceptions?|invalid_argument|out_of_range)\b",
     }
     for tag, pattern in tag_patterns.items():
-        if re.search(pattern, text):
+        for m_tag in re.finditer(pattern, text):
+            prefix = text[max(0, m_tag.start() - 60):m_tag.start()]
+            # Check negation inside the immediate clause (avoid "does not throw" matching "throws").
+            if _CLAUSE_NEGATION_RE.search(prefix) and tag not in {"no_throw", "empty_invalid"}:
+                if tag == "case_sensitive":
+                    tags.add("case_insensitive")
+                elif tag in {"throws", "empty_throw"}:
+                    tags.add("no_throw")
+                elif tag == "duplicates_preserve":
+                    tags.add("duplicates_reject")
+                continue
             tags.add(tag)
+            break
 
     assertions: list[tuple[str, str, str]] = []
     for match in _ASSERT_RE.finditer(raw_content):
@@ -521,8 +539,8 @@ def generate_counterfactual_challenges(
     description = " ".join([
         str(spec.get("description", "")),
         str(spec.get("output_contract") or ""),
-        " ".join(spec.get("ambiguity_items") or []),
-        " ".join(spec.get("preconditions") or []),
+        " ".join(str(x) for x in (spec.get("ambiguity_items") or [])),
+        " ".join(str(x) for x in (spec.get("preconditions") or [])),
     ]).casefold()
     param_types = [str(p).casefold() for p in (spec.get("parameter_types") or [])]
     target_spec_id = str(spec.get("specification_id") or "").strip()
@@ -545,7 +563,7 @@ def generate_counterfactual_challenges(
             continue
         if fn_name_raw:
             ev_fn = str(n.get("function_name") or meta.get("function_name") or "").strip()
-            if not ev_fn or ev_fn.casefold() != fn_name_raw.casefold():
+            if not ev_fn or ev_fn != fn_name_raw:
                 continue
         scoped_ids.add(nid)
 
@@ -657,8 +675,17 @@ def generate_counterfactual_challenges(
                 return resolved_map[candidate_key]
         return None
 
+    def _has_desc_word(words: tuple[str, ...]) -> bool:
+        return any(bool(re.search(rf"\b{re.escape(w)}\b", description)) for w in words)
+
+    def _is_scalar_int_param(p: str) -> bool:
+        return "vector" not in p and any(t in p for t in ("int", "long", "short", "size_t"))
+
+    def _is_int_container_or_scalar(p: str) -> bool:
+        return any(t in p for t in ("int", "long", "short", "size_t"))
+
     has_vector_or_str = any("vector" in p or "string" in p for p in param_types)
-    if has_vector_or_str or any(w in description for w in ("empty", "array", "vector", "string")):
+    if has_vector_or_str or _has_desc_word(("empty", "array", "vector", "string")):
         sample_args = ["[]" if "vector" in p else '""' if "string" in p else "0" for p in param_types] or ["[]"]
         res = _resolution_for("CF-EMPTY-INPUT", "empty_container_behavior", "empty")
         challenges.append({
@@ -677,10 +704,17 @@ def generate_counterfactual_challenges(
             "status": "RESOLVED_BY_REVIEW" if res else "UNRESOLVED_IF_UNSPECIFIED",
         })
 
-    if any(t in p for p in param_types for t in ("int", "long")) and any(
-        w in description for w in ("negative", "below zero", "signed", "div", "mod", "factorial")
+    if any(_is_int_container_or_scalar(p) for p in param_types) and _has_desc_word(
+        ("negative", "below zero", "signed", "div", "mod", "factorial", "remainder", "modulo")
     ):
-        sample_args = ["-7" if ("int" in p or "long" in p) else "0" for p in param_types] or ["-7"]
+        sample_args = [
+            "[-7, 1]" if ("vector" in p and _is_int_container_or_scalar(p))
+            else "-7" if _is_scalar_int_param(p)
+            else "[]" if "vector" in p
+            else '""' if "string" in p
+            else "0"
+            for p in param_types
+        ] or ["-7"]
         res = _resolution_for("CF-NEGATIVE-DOMAIN", "negative_input_semantics", "negative")
         challenges.append({
             "challenge_id": "CF-NEGATIVE-DOMAIN",
@@ -696,7 +730,7 @@ def generate_counterfactual_challenges(
             "status": "RESOLVED_BY_REVIEW" if res else "UNRESOLVED_IF_UNSPECIFIED",
         })
 
-    if any("vector" in p for p in param_types) or "duplicate" in description:
+    if any("vector" in p for p in param_types) or _has_desc_word(("duplicate", "duplicates")):
         sample_args = ["[2, 2, 1]" if "vector" in p else "2" for p in param_types] or ["[2, 2, 1]"]
         res = _resolution_for("CF-DUPLICATES", "duplicate_element_handling", "duplicate")
         challenges.append({
@@ -713,10 +747,18 @@ def generate_counterfactual_challenges(
             "status": "RESOLVED_BY_REVIEW" if res else "UNRESOLVED_IF_UNSPECIFIED",
         })
 
-    if any(t in p for p in param_types for t in ("int", "long")) and any(
-        w in description for w in ("sum", "overflow", "factorial", "fibonacci", "lcm", "square")
+    if any(_is_int_container_or_scalar(p) for p in param_types) and _has_desc_word(
+        ("sum", "overflow", "factorial", "fibonacci", "lcm", "square", "product")
     ):
-        sample_args = ["2147483647" if "int" in p else "1000000000" for p in param_types] or ["2147483647"]
+        sample_args = [
+            "[2147483647, 1]" if ("vector" in p and _is_int_container_or_scalar(p))
+            else "2147483647" if (_is_scalar_int_param(p) and "int" in p and "64" not in p)
+            else "1000000000" if _is_scalar_int_param(p)
+            else "[]" if "vector" in p
+            else '""' if "string" in p
+            else "0"
+            for p in param_types
+        ] or ["2147483647"]
         res = _resolution_for("CF-NUMERIC-OVERFLOW", "signed_overflow_boundary", "overflow")
         challenges.append({
             "challenge_id": "CF-NUMERIC-OVERFLOW",
@@ -736,7 +778,10 @@ def generate_counterfactual_challenges(
     unresolved_items = [
         item for item in ambiguity_items
         if item.casefold() not in resolved_map
-        and not any(item_key in item.casefold() for item_key in resolved_map)
+        and not any(
+            bool(re.search(rf"(?<![A-Za-z0-9_]){re.escape(item_key)}(?![A-Za-z0-9_])", item.casefold()))
+            for item_key in resolved_map
+        )
     ]
     unresolved_challenges = [c for c in challenges if c["authoritative_resolution"] is None]
     if spec.get("validation_state") == "VALIDATED" and not ambiguity_items and not unresolved_challenges:
@@ -775,11 +820,13 @@ def run_fault_contamination_experiment(
     corrected_hash = hashlib.sha256(corrected_source.encode("utf-8")).hexdigest()
     test_hash = hashlib.sha256(json.dumps(cases, sort_keys=True).encode("utf-8")).hexdigest()
 
-    buggy_run = run_unit_suite(specification, buggy_source, cases, timeout_seconds=timeout_seconds)
-    corrected_run = run_unit_suite(specification, corrected_source, cases, timeout_seconds=timeout_seconds)
+    deadline = time.monotonic() + float(timeout_seconds)
+    buggy_run = run_unit_suite(specification, buggy_source, cases, timeout_seconds=max(1, int(timeout_seconds)))
+    rem_corr = max(1, int(deadline - time.monotonic()))
+    corrected_run = run_unit_suite(specification, corrected_source, cases, timeout_seconds=rem_corr)
 
     def _compile_ok(res: dict[str, Any]) -> bool:
-        return res.get("status") not in {"COMPILE_FAILED", "BLOCKED", "TIMEOUT"}
+        return res.get("status") not in {"COMPILE_FAILED", "BLOCKED"}
 
     def _test_outcome(res: dict[str, Any]) -> str:
         if res.get("status") == "PASS":
@@ -806,11 +853,30 @@ def run_fault_contamination_experiment(
             "buggy_execution": buggy_run,
             "corrected_execution": corrected_run,
         }
+    if buggy_run.get("status") == "TIMEOUT" or corrected_run.get("status") == "TIMEOUT":
+        return {
+            "status": "TIMEOUT",
+            "classification": FaultClass.UNVERIFIED.value,
+            "rationale": "Fault-contamination sandbox evaluation exceeded its wall-clock budget.",
+            "original_implementation_hash": buggy_hash,
+            "corrected_implementation_hash": corrected_hash,
+            "test_hash": test_hash,
+            "specification_id": specification.get("specification_id"),
+            "independent_contract_node_id": contract_evidence_id,
+            "buggy_execution": buggy_run,
+            "corrected_execution": corrected_run,
+        }
 
     # Verify that the two versions actually diverge cleanly on the same individual test case assertions
     # rather than crashing or hitting an infrastructure mismatch on unrelated inputs.
-    buggy_cases = {str(r.get("case_id")): r.get("status") for r in (buggy_run.get("case_results") or [])}
-    corr_cases = {str(r.get("case_id")): r.get("status") for r in (corrected_run.get("case_results") or [])}
+    buggy_cases = {
+        str(r["case_id"] if r.get("case_id") is not None else f"case_{idx}"): r.get("status")
+        for idx, r in enumerate(buggy_run.get("case_results") or [])
+    }
+    corr_cases = {
+        str(r["case_id"] if r.get("case_id") is not None else f"case_{idx}"): r.get("status")
+        for idx, r in enumerate(corrected_run.get("case_results") or [])
+    }
     matching_behavioral_diff = any(
         cid in corr_cases
         and buggy_cases[cid] in {"PASS", "FAIL"}

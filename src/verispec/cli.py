@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,11 @@ def build_parser() -> argparse.ArgumentParser:
     serve_cmd = sub.add_parser("serve", help="Run the local loopback FastAPI workspace server")
     serve_cmd.add_argument("--host", default=None)
     serve_cmd.add_argument("--port", type=int, default=None)
+    serve_cmd.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="Permit binding a non-loopback host only when explicitly opted in by the operator.",
+    )
 
     sub.add_parser("hardware", help="Inspect CPU, RAM, GPU, acceleration backends, compilers, disk, and GGUF fit")
     sub.add_parser("config", help="Validate and print resolved YAML + environment configuration")
@@ -63,6 +69,19 @@ def main(argv: list[str] | None = None) -> int:
         cfg = load_config()
         host = getattr(args, "host", None) or cfg.app.host
         port = getattr(args, "port", None) or cfg.app.port
+        if host not in {"127.0.0.1", "localhost", "::1", "[::1]"}:
+            if not getattr(args, "allow_remote", False):
+                print(
+                    f"Refusing to bind non-loopback host {host}: VeriSpec exposes unauthenticated local execution endpoints. "
+                    "Use loopback (127.0.0.1/localhost/::1) or pass --allow-remote explicitly on a trusted isolated network.",
+                    file=sys.stderr,
+                )
+                return 2
+            if not os.getenv("VERISPEC_OPERATOR_TOKEN", "").strip():
+                print(
+                    "WARNING: binding non-loopback host without VERISPEC_OPERATOR_TOKEN leaves endpoints accessible to reachable clients.",
+                    file=sys.stderr,
+                )
         uvicorn.run("verispec.api:app", host=host, port=port, reload=False)
         return 0
     if args.command == "hardware":

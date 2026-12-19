@@ -7,6 +7,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
@@ -33,7 +36,7 @@ jobs:
       - name: Install C++17, LLVM/Clang LibTooling & Bubblewrap toolchains
         run: |
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::ForceIPv4=true update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::ForceIPv4=true bubblewrap cmake ninja-build clang llvm-dev libclang-dev libclang-cpp-dev libzstd-dev zlib1g-dev libxml2-dev libedit-dev libffi-dev libcurl4-openssl-dev
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::ForceIPv4=true bubblewrap cmake ninja-build clang libclang-rt-dev llvm-dev libclang-dev libclang-cpp-dev libzstd-dev zlib1g-dev libxml2-dev libedit-dev libffi-dev libcurl4-openssl-dev util-linux
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
       - name: Install pinned Python packages & static analyzers
@@ -46,7 +49,7 @@ jobs:
 
       - name: Run Ruff lint & Mypy static type checks
         run: |
-          ruff check src tests
+          ruff check src tests scripts
           mypy src/verispec --ignore-missing-imports
 
       - name: Build native C++17 indexer & LibTooling AST-Lock (CTest)
@@ -99,7 +102,11 @@ jobs:
         env:
           PYTHON_DOTENV_DISABLED: "1"
         run: |
-          pytest -q tests
+          if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope --quiet /bin/true >/dev/null 2>&1 \
+             && bwrap --unshare-user --ro-bind / / --proc /proc --dev /dev /bin/true >/dev/null 2>&1; then
+            export VERISPEC_REQUIRE_SANDBOX_TESTS=1
+          fi
+          pytest -q -rs tests
           python -m verispec.benchmark_validation
           python -m verispec bench-oracletrust
           python -m verispec config > /dev/null
@@ -130,6 +137,7 @@ jobs:
   windows-suite-and-native:
     name: Windows Suite & Native C++17 Indexer
     runs-on: windows-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -177,6 +185,7 @@ jobs:
   frontend-build-and-audit:
     name: Frontend TypeScript, Vite Build & Offline Purity
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

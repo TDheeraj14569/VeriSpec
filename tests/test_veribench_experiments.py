@@ -50,7 +50,7 @@ class VeriBenchExperimentHelpersTests(unittest.TestCase):
             self.assertTrue((root / "corrected_versions" / "VS-V01.cpp").is_file())
 
     def test_contamination_probe_and_report_formatters(self):
-        val_task = next(t for t in TASKS if t["task_id"] == "VS-V01")
+        val_task = next(t for t in TASKS if _build_contamination_probe(t)["probe_category"] == "invalidated")
         probe = _build_contamination_probe(val_task)
         self.assertTrue(probe["contaminated"])
         self.assertIsNotNone(probe["untrusted_probe"])
@@ -102,6 +102,29 @@ class VeriBenchExperimentHelpersTests(unittest.TestCase):
                 probe_case = probe["probe_case"]
                 self.assertIs(type(probe_case["expected"]), bool)
 
+    def test_probes_never_use_hidden_cases_and_cover_all_categories(self):
+        seen = set()
+        for task in TASKS:
+            probe = _build_contamination_probe(task)
+            seen.add(probe["probe_category"])
+            hidden = task.get("hidden_cases") or []
+            visible = task.get("visible_examples") or []
+            if probe["probe_case"] is not None:
+                self.assertEqual(probe["probe_case"]["arguments"], visible[0]["arguments"])
+                for case in hidden:
+                    if case["arguments"] != visible[0]["arguments"]:
+                        self.assertNotEqual(probe["probe_case"]["arguments"], case["arguments"])
+        self.assertEqual(seen, {"invalidated", "disguised", "clean", "unreviewed"})
+
+    def test_disguised_probe_is_not_flagged_by_structure_alone(self):
+        task = next(t for t in TASKS if _build_contamination_probe(t)["probe_category"] == "disguised")
+        probe = _build_contamination_probe(task)
+        self.assertTrue(probe["contaminated"])
+        decision = select_trusted_cases_with_oracletrust(
+            probe["nodes"], probe["edges"], probe["candidate_cases"], probe["case_node_ids"]
+        )
+        self.assertFalse(decision["probe_flagged_contaminated"])
+
     def test_select_trusted_cases_rejects_unverified_and_mismatch_fail_closed(self):
         with self.assertRaises(ValueError):
             select_trusted_cases_with_oracletrust([], [], [{"case_id": "c1", "arguments": [1], "expected": 1}], [])
@@ -138,9 +161,8 @@ class VeriBenchExperimentHelpersTests(unittest.TestCase):
                 return {"sanitizers": {"asan": {"status": "PASS"}}}
 
         spec_bounded = {"function_name": "clamp_val", "parameter_types": ["int"], "input_domain": "x in [0, 100]", "preconditions": ["x in [0, 100]"]}
-        formal = _task_formal_property(spec_bounded)
-        self.assertIsNotNone(formal)
-        self.assertNotEqual(formal["property_expression"], "x == x")
+        # Without a source-linked encoding, _task_formal_property returns None and reports UNSUPPORTED instead of a tautology.
+        self.assertIsNone(_task_formal_property(spec_bounded))
 
         res = _execute_adaptive_plan(
             FakeEval(),
@@ -151,7 +173,7 @@ class VeriBenchExperimentHelpersTests(unittest.TestCase):
         )
         # BLOCKED boundary probe MUST fail all_passed (strict allowlist)!
         self.assertFalse(res["all_passed"])
-        self.assertEqual(res["action_outcomes"]["z3"], "VERIFIED_FOR_SPECIFIED_PROPERTY")
+        self.assertEqual(res["action_outcomes"]["z3"], "UNSUPPORTED")
         self.assertEqual(res["action_outcomes"]["boundary"], "BLOCKED")
 
     def test_veribench_pipeline_has_zero_hidden_oracle_leakage(self):

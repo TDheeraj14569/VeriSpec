@@ -418,7 +418,7 @@ class LlamaCppAdapter(InferenceAdapter):
                 "cancel_latency_seconds": self._last_cancel_latency_seconds}
 
     def generate(self, prompt: str, *, max_tokens: int = 2048, temperature: float | None = None,
-                 timeout_seconds: int = 180, json_mode: bool = False,
+                 timeout_seconds: int | float = 180, json_mode: bool = False,
                  request_id: str | None = None,
                  on_chunk: Callable[[str], None] | None = None,
                  stream: bool = False, seed: int | None = None) -> dict[str, Any]:
@@ -427,6 +427,8 @@ class LlamaCppAdapter(InferenceAdapter):
             raise ModelUnavailable("The configured local model is not loaded.")
         if len(prompt.encode("utf-8")) > 2_000_000 or not 1 <= max_tokens <= 16_384:
             raise ModelUnavailable("Prompt or generation token limit exceeds configured bounds.")
+        if not isinstance(timeout_seconds, (int, float)) or not math.isfinite(timeout_seconds) or not 0.05 <= float(timeout_seconds) <= 3600:
+            raise ModelUnavailable("Generation timeout exceeds configured bounds.")
         context = self.estimate_context_usage(prompt)
         if not context["fits_configured_context"]:
             raise ModelUnavailable("Prompt exceeds the configured context window.")
@@ -453,24 +455,55 @@ class LlamaCppAdapter(InferenceAdapter):
             payload["response_format"] = {"type": "json_object"}
         return self._request_json(payload, timeout_seconds, identifier, context, effective_temp)
 
-    def _request_json(self, payload: dict[str, Any], timeout_seconds: int,
+    @staticmethod
+    def _remaining_wall_clock(deadline: float, connection: http.client.HTTPConnection | None = None) -> float:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            raise TimeoutError("Local llama.cpp generation exceeded wall-clock deadline.")
+        if connection is not None and getattr(connection, "sock", None) is not None:
+            try:
+                connection.sock.settimeout(remaining)
+            except OSError:
+                pass
+        return remaining
+
+    def _read_bounded_with_deadline(self, response: Any, connection: http.client.HTTPConnection,
+                                    deadline: float, max_bytes: int) -> bytes:
+        buf = bytearray()
+        reader = getattr(response, "read1", None) or response.read
+        while len(buf) <= max_bytes:
+            self._remaining_wall_clock(deadline, connection)
+            chunk = reader(min(8192, max_bytes + 1 - len(buf)))
+            if not chunk:
+                break
+            buf.extend(chunk)
+        if len(buf) > max_bytes:
+            raise ModelUnavailable("llama.cpp response exceeded the 8 MB limit.")
+        return bytes(buf)
+
+    def _request_json(self, payload: dict[str, Any], timeout_seconds: int | float,
                       request_id: str, context: dict[str, Any], temperature: float) -> dict[str, Any]:
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout_seconds)
+        if not isinstance(timeout_seconds, (int, float)) or not math.isfinite(timeout_seconds) or not 0.05 <= float(timeout_seconds) <= 3600:
+            raise ModelUnavailable("Generation timeout exceeds configured bounds.")
+        deadline = time.monotonic() + float(timeout_seconds)
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=float(timeout_seconds))
         body = json.dumps(payload).encode("utf-8")
         with self._active_lock:
             self._active[request_id] = connection
         started = time.perf_counter()
         try:
+            self._remaining_wall_clock(deadline, connection)
             connection.request("POST", "/v1/chat/completions", body=body,
                                headers={"Content-Type": "application/json"})
+            self._remaining_wall_clock(deadline, connection)
             response = connection.getresponse()
-            data = response.read(8_000_001)
-            if len(data) > 8_000_000:
-                raise ModelUnavailable("llama.cpp response exceeded the 8 MB limit.")
+            data = self._read_bounded_with_deadline(response, connection, deadline, 8_000_000)
             if response.status >= 400:
                 raise ModelUnavailable(f"llama.cpp returned HTTP {response.status}; inspect local runtime diagnostics.")
             result = json.loads(data)
-        except (OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
+        except ModelUnavailable:
+            raise
+        except (OSError, TimeoutError, http.client.HTTPException, json.JSONDecodeError) as exc:
             with self._active_lock:
                 was_cancelled = (
                     request_id in self._cancelled
@@ -479,6 +512,8 @@ class LlamaCppAdapter(InferenceAdapter):
                 )
             if isinstance(exc, OSError) and (was_cancelled or connection.sock is None):
                 raise GenerationCancelled("Local generation was interrupted.") from exc
+            if isinstance(exc, TimeoutError) or time.monotonic() >= deadline:
+                raise ModelUnavailable("Local llama.cpp request exceeded wall-clock deadline.") from exc
             raise ModelUnavailable(f"Local llama.cpp request failed ({type(exc).__name__}).") from exc
         finally:
             connection.close()
@@ -508,7 +543,7 @@ class LlamaCppAdapter(InferenceAdapter):
         return {"text": choices[0]["message"]["content"], **metrics}
 
     def generate_stream(self, prompt: str, *, max_tokens: int = 2048, temperature: float | None = None,
-                        timeout_seconds: int = 180, json_mode: bool = False,
+                        timeout_seconds: int | float = 180, json_mode: bool = False,
                         request_id: str | None = None,
                         on_chunk: Callable[[str], None] | None = None,
                         seed: int | None = None) -> dict[str, Any]:
@@ -517,7 +552,7 @@ class LlamaCppAdapter(InferenceAdapter):
             raise ModelUnavailable("The configured local model is not loaded.")
         if len(prompt.encode("utf-8")) > 2_000_000 or not 1 <= max_tokens <= 16_384:
             raise ModelUnavailable("Prompt or generation token limit exceeds configured bounds.")
-        if not 1 <= timeout_seconds <= 3600:
+        if not isinstance(timeout_seconds, (int, float)) or not math.isfinite(timeout_seconds) or not 0.05 <= float(timeout_seconds) <= 3600:
             raise ModelUnavailable("Generation timeout exceeds configured bounds.")
         identifier = request_id or str(uuid4())
         context = self.estimate_context_usage(prompt)
@@ -536,7 +571,8 @@ class LlamaCppAdapter(InferenceAdapter):
             payload["seed"] = int(seed)
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout_seconds)
+        deadline = time.monotonic() + float(timeout_seconds)
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=float(timeout_seconds))
         body = json.dumps(payload).encode("utf-8")
         with self._active_lock:
             if identifier in self._active:
@@ -549,45 +585,68 @@ class LlamaCppAdapter(InferenceAdapter):
         generated_characters = 0
         usage: dict[str, Any] = {}
         try:
+            self._remaining_wall_clock(deadline, connection)
             connection.request("POST", "/v1/chat/completions", body=body,
                                headers={"Content-Type": "application/json"})
+            self._remaining_wall_clock(deadline, connection)
             response = connection.getresponse()
             if response.status >= 400:
-                error_body = response.read(4000).decode("utf-8", errors="replace")
+                error_body = self._read_bounded_with_deadline(response, connection, deadline, 4000).decode("utf-8", errors="replace")
                 raise ModelUnavailable(f"llama.cpp returned HTTP {response.status}: {error_body[:1000]}")
-            while True:
-                line = response.readline()
-                if not line:
-                    break
-                if not line.startswith(b"data:"):
-                    continue
-                raw_data = line[5:].strip()
-                if raw_data == b"[DONE]":
-                    break
-                try:
-                    event = json.loads(raw_data)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(event.get("usage"), dict):
-                    usage = event["usage"]
-                choices = event.get("choices") or []
-                delta = choices[0].get("delta", {}) if choices else {}
-                fragment = delta.get("content") if isinstance(delta, dict) else None
-                if isinstance(fragment, str) and fragment:
-                    if first_token_at is None:
-                        first_token_at = time.perf_counter()
-                    generated_characters += len(fragment)
-                    if generated_characters > 1_000_000:
-                        raise ModelUnavailable("Streaming response exceeded the 1 MB generation limit.")
-                    chunks.append(fragment)
-                    if on_chunk:
-                        on_chunk(fragment)
-        except (OSError, http.client.HTTPException) as exc:
+            pending_buf = bytearray()
+            reader = getattr(response, "read1", None) or response.read
+            done_seen = False
+            while not done_seen:
+                self._remaining_wall_clock(deadline, connection)
+                piece = reader(4096)
+                if not piece:
+                    if not pending_buf:
+                        break
+                    lines = [bytes(pending_buf)]
+                    pending_buf.clear()
+                    done_seen = True
+                else:
+                    pending_buf.extend(piece)
+                    if len(pending_buf) > 2_000_000:
+                        raise ModelUnavailable("Streaming buffer exceeded the 2 MB line limit.")
+                    raw_lines = bytes(pending_buf).split(b"\n")
+                    pending_buf = bytearray(raw_lines[-1])
+                    lines = raw_lines[:-1]
+                for line in lines:
+                    if not line.startswith(b"data:"):
+                        continue
+                    raw_data = line[5:].strip()
+                    if raw_data == b"[DONE]":
+                        done_seen = True
+                        break
+                    try:
+                        event = json.loads(raw_data)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(event.get("usage"), dict):
+                        usage = event["usage"]
+                    choices = event.get("choices") or []
+                    delta = choices[0].get("delta", {}) if choices else {}
+                    fragment = delta.get("content") if isinstance(delta, dict) else None
+                    if isinstance(fragment, str) and fragment:
+                        if first_token_at is None:
+                            first_token_at = time.perf_counter()
+                        generated_characters += len(fragment)
+                        if generated_characters > 1_000_000:
+                            raise ModelUnavailable("Streaming response exceeded the 1 MB generation limit.")
+                        chunks.append(fragment)
+                        if on_chunk:
+                            on_chunk(fragment)
+        except ModelUnavailable:
+            raise
+        except (OSError, TimeoutError, http.client.HTTPException) as exc:
             with self._active_lock:
                 cancelled = (identifier in self._cancelled or identifier not in self._active
                              or not (self.process and self.process.poll() is None))
             if cancelled:
                 raise GenerationCancelled("Local generation was interrupted.") from exc
+            if isinstance(exc, TimeoutError) or time.monotonic() >= deadline:
+                raise ModelUnavailable("Streaming llama.cpp request exceeded wall-clock deadline.") from exc
             raise ModelUnavailable(f"Streaming llama.cpp request failed ({type(exc).__name__}).") from exc
         finally:
             connection.close()

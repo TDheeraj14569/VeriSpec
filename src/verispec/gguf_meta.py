@@ -33,23 +33,32 @@ def _read_exact(stream: BinaryIO, count: int) -> bytes:
     return data
 
 
-def _read_str(stream: BinaryIO, *, capture: bool = True) -> str | None:
+def _skip_exact(stream: BinaryIO, count: int, file_size: int) -> None:
+    if count < 0:
+        raise ValueError("Invalid negative GGUF skip offset.")
+    pos = stream.tell()
+    if pos + count > file_size:
+        raise ValueError("Truncated GGUF metadata payload.")
+    stream.seek(pos + count, 0)
+
+
+def _read_str(stream: BinaryIO, *, file_size: int, capture: bool = True) -> str | None:
     (length,) = struct.unpack("<Q", _read_exact(stream, 8))
     if length > _MAX_STRING_BYTES:
         raise ValueError("GGUF metadata string exceeds bounded header limit.")
     if not capture:
-        stream.seek(length, 1)
+        _skip_exact(stream, length, file_size)
         return None
     return _read_exact(stream, length).decode("utf-8", errors="replace")
 
 
-def _skip_or_read_value(stream: BinaryIO, value_type: int, *, capture: bool) -> Any:
+def _skip_or_read_value(stream: BinaryIO, value_type: int, *, file_size: int, capture: bool) -> Any:
     if value_type in _SCALAR_STRUCT:
         fmt = _SCALAR_STRUCT[value_type]
         raw = _read_exact(stream, struct.calcsize(fmt))
         return struct.unpack(fmt, raw)[0] if capture else None
     if value_type == 8:  # STRING
-        return _read_str(stream, capture=capture)
+        return _read_str(stream, file_size=file_size, capture=capture)
     if value_type == 9:  # ARRAY
         elem_type, count = struct.unpack("<IQ", _read_exact(stream, 12))
         if count > _MAX_ARRAY_SKIP:
@@ -58,15 +67,15 @@ def _skip_or_read_value(stream: BinaryIO, value_type: int, *, capture: bool) -> 
             byte_len = count * struct.calcsize(_SCALAR_STRUCT[elem_type])
             if byte_len > _MAX_STRING_BYTES * 64:
                 raise ValueError("GGUF metadata array byte span exceeds safe scan cap.")
-            stream.seek(byte_len, 1)
+            _skip_exact(stream, byte_len, file_size)
             return f"<array:{count}>"
         if elem_type == 8:
             # Skip large tokenizer vocab arrays without storing millions of tokens in memory.
             for _ in range(count):
-                _read_str(stream, capture=False)
+                _read_str(stream, file_size=file_size, capture=False)
             return f"<string_array:{count}>"
         for _ in range(count):
-            _skip_or_read_value(stream, elem_type, capture=False)
+            _skip_or_read_value(stream, elem_type, file_size=file_size, capture=False)
         return f"<array:{count}>"
     raise ValueError(f"Unsupported GGUF metadata type id: {value_type}")
 
@@ -90,12 +99,12 @@ def inspect_gguf_file(path: str | Path) -> dict[str, Any]:
             metadata: dict[str, Any] = {}
             wanted_prefixes = ("general.", "tokenizer.ggml.model", "tokenizer.ggml.pre")
             for _ in range(min(kv_count, _MAX_KV_SCAN)):
-                key = _read_str(stream, capture=True) or ""
+                key = _read_str(stream, file_size=file_size, capture=True) or ""
                 (value_type,) = struct.unpack("<I", _read_exact(stream, 4))
                 want = key.startswith(wanted_prefixes) or key.endswith(
                     (".context_length", ".embedding_length", ".block_count", ".head_count")
                 )
-                value = _skip_or_read_value(stream, value_type, capture=want)
+                value = _skip_or_read_value(stream, value_type, file_size=file_size, capture=want)
                 if want:
                     metadata[key] = value
         architecture = metadata.get("general.architecture")

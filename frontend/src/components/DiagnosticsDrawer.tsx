@@ -18,6 +18,10 @@ interface DiagnosticsDrawerProps {
   boundContractLabel?: string | null;
   veribenchReport: any;
   oracletrustEval: any;
+  rapidcheckProperty: string;
+  onChangeRapidcheckProperty: (value: string) => void;
+  rapidcheckJustification: string;
+  onChangeRapidcheckJustification: (value: string) => void;
   onRunRapidCheck: () => void;
   onRunSanitizer: (mode: 'address' | 'undefined' | 'thread') => void;
   onRunMutation: () => void;
@@ -41,6 +45,10 @@ export function DiagnosticsDrawer({
   boundContractLabel,
   veribenchReport,
   oracletrustEval,
+  rapidcheckProperty,
+  onChangeRapidcheckProperty,
+  rapidcheckJustification,
+  onChangeRapidcheckJustification,
   onRunRapidCheck,
   onRunSanitizer,
   onRunMutation,
@@ -124,7 +132,30 @@ export function DiagnosticsDrawer({
           {tab === 'tests' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                <button type="button" className="btn btn-sm btn-primary" disabled={busyAction !== null} onClick={onRunRapidCheck}>
+                <input
+                  type="text"
+                  className="input mono"
+                  aria-label="RapidCheck Property Expression"
+                  style={{ width: 220 }}
+                  value={rapidcheckProperty}
+                  onChange={(e) => onChangeRapidcheckProperty(e.target.value)}
+                  placeholder="Reviewed property (e.g. result >= low && result <= high)"
+                />
+                <input
+                  type="text"
+                  className="input"
+                  aria-label="RapidCheck Property Justification"
+                  style={{ width: 220 }}
+                  value={rapidcheckJustification}
+                  onChange={(e) => onChangeRapidcheckJustification(e.target.value)}
+                  placeholder="Spec linkage rationale (>= 5 chars)"
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={busyAction !== null || !rapidcheckProperty.trim() || rapidcheckJustification.trim().length < 5}
+                  onClick={onRunRapidCheck}
+                >
                   Run RapidCheck C++17
                 </button>
                 <button type="button" className="btn btn-sm" disabled={busyAction !== null} onClick={() => onRunSanitizer('address')}>
@@ -266,37 +297,52 @@ export function DiagnosticsDrawer({
                         {(completeCfg.post_repair_correctness * 100).toFixed(1)}%
                       </div>
                       <div className="stat-note">
-                        {completeCfg.post_repair_passed}/{completeCfg.task_count} passed · 0 regressions
+                        {completeCfg.post_repair_passed}/{completeCfg.task_count} passed ·{' '}
+                        {completeCfg.false_acceptances !== undefined
+                          ? `${completeCfg.false_acceptances} false accept`
+                          : `${Math.max(0, Number(completeCfg.task_count || 0) - Number(completeCfg.post_repair_passed || 0))} failed`}
                       </div>
                     </div>
                   )}
-                  {completeCfg && (
-                    <div className="stat-card">
-                      <div className="stat-label">Fault Probes (OracleTrust)</div>
-                      <div className="stat-value mono" style={{ color: 'var(--accent)' }}>
-                        100.0%
+                  {completeCfg && (() => {
+                    const tp = Number(completeCfg.fault_probe_tp ?? 0);
+                    const fn = Number(completeCfg.fault_probe_fn ?? 0);
+                    const total = tp + fn;
+                    const recallText = total > 0 ? `${((tp / total) * 100).toFixed(1)}%` : 'N/A';
+                    return (
+                      <div className="stat-card">
+                        <div className="stat-label">Fault Probes (OracleTrust)</div>
+                        <div className="stat-value mono" style={{ color: 'var(--accent)' }}>
+                          {recallText}
+                        </div>
+                        <div className="stat-note">
+                          {total > 0 ? `${tp}/${total} caught` : '0/0 probes'} · P95 {Number(completeCfg.p95_latency_seconds || 0).toFixed(0)}s
+                        </div>
                       </div>
-                      <div className="stat-note">
-                        {completeCfg.fault_probe_tp ?? 8}/{completeCfg.fault_probe_tp ?? 8} caught · P95 {Number(completeCfg.p95_latency_seconds || 0).toFixed(0)}s
+                    );
+                  })()}
+                  {otComplete && (() => {
+                    const totalScenarios = otComplete.total_scenarios ?? otComplete.scenario_count ?? 50;
+                    const prec = otComplete.fault_contamination_detection?.precision;
+                    const precText = otComplete.fault_contamination_detection?.precision_label
+                      ?? (typeof prec === 'number' ? `${(prec * 100).toFixed(1)}%` : 'N/A');
+                    return (
+                      <div className="stat-card">
+                        <div className="stat-label">OracleTrust {totalScenarios}-Scenario</div>
+                        <div className="stat-value mono" style={{ color: 'var(--accent-secondary)' }}>
+                          {(otComplete.exact_accuracy * 100).toFixed(1)}%
+                        </div>
+                        <div className="stat-note">
+                          {otComplete.exact_matches}/{totalScenarios} exact · {precText} prec
+                        </div>
                       </div>
-                    </div>
-                  )}
-                  {otComplete && (
-                    <div className="stat-card">
-                      <div className="stat-label">OracleTrust 50-Scenario</div>
-                      <div className="stat-value mono" style={{ color: 'var(--accent-secondary)' }}>
-                        {(otComplete.exact_accuracy * 100).toFixed(1)}%
-                      </div>
-                      <div className="stat-note">
-                        {otComplete.exact_matches}/50 exact · {otComplete.fault_contamination_detection?.precision_label || '100%'} prec
-                      </div>
-                    </div>
-                  )}
+                    );
+                  })()}
                   {srWinner && (
                     <div className="stat-card">
                       <div className="stat-label">StrataRoute Adaptive</div>
                       <div className="stat-value mono" style={{ color: 'var(--ok)' }}>
-                        {srWinner.defects_detected}/6
+                        {srWinner.defects_detected}/{srWinner.total_cases ?? srWinner.case_count ?? 6}
                       </div>
                       <div className="stat-note">
                         {Number(srWinner.actual_wall_seconds || 0).toFixed(1)}s real sandbox wall

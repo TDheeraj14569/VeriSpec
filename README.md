@@ -41,6 +41,9 @@ VeriSpec distinguishes three strictly separated levels of evidence (never confla
 2. **Controlled Component Evaluations:** `50`-scenario OracleTrust 5-baseline evaluation and `6`-class seeded-defect StrataRoute real-execution benchmark inside Linux `bubblewrap`.
 3. **Single-Seed Local LLM Benchmark (`VeriBench`, `N = 20`):** Evaluated locally on **20 Validation (`VS-V01..VS-V10`) and Held-Out (`VS-021..VS-030`)** C++17 tasks (separate from `VS-001..VS-020` Development tasks) using **`Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf`** (`temperature=0.0`, `seed=42`, CPU `llama.cpp` inference in WSL2, real `bubblewrap` compilation, ASan/UBSan, Z3, and mutation scoring; **no leaked `probe["contaminated"]` oracle labels**, **no cross-configuration repair cache**, zero hidden-test leakage into StrataRoute planning, and real execution of StrataRoute verification plans). Given sample size `N = 20`, Wilson `95%` confidence intervals remain wide (`~[0.64, 0.95]` at `17/20`).
 
+> [!WARNING]
+> **Benchmark Status (`pre-redesign` Table Below):** The table below was generated before the contamination probes and formal Z3 fallback helper in `veribench_experiments.py` were redesigned. In that archived run, the 8 contaminated probes came from a fixed task ID list with explicit `INVALIDATES` edges, probes reused hidden cases, and `_task_formal_property()` emitted synthetic domain invariants rather than source-linked C++ properties. Consequently, the `8/8` probe score and Z3 column below do **not** validate current behavior; `_build_contamination_probe()` now derives probes strictly from public visible examples across four hash-assigned categories (`invalidated`, `disguised`, `clean`, `unreviewed`), and `_task_formal_property()` returns `None` (`UNSUPPORTED` in StrataRoute) until source-linked formal encodings exist. Regenerate metrics via `scripts/run-veribench-experiments.py` before citing updated numbers.
+
 ### Pipeline Baselines (`A–G`) and Component Ablations (`N = 20`)
 
 | Configuration | Compile | 1st-Attempt | Post-Repair (Wilson 95% CI) | Repair (Ok/Need) | Fault Probes (Prec / Rec) | False-Accept | Med / P95 (s) | Verif (s) | Process High-Water RSS |
@@ -62,7 +65,7 @@ VeriSpec distinguishes three strictly separated levels of evidence (never confla
 - **Honest Takeaways:**
   1. **Specification extraction (single run, `N=20`, CIs overlap):** First-attempt compilation went from `15/20 (75.0%)` to `18/20 (90.0%)` (`B–G` share one Phase-1 generation per task, so `16/20 = 80.0%` first-attempt correctness is identical across `B–G` by construction; bounded repair recovered `1/2` failing compiles to `17/20 = 85.0%`). Because Wilson 95% intervals overlap (`A [0.4810, 0.8545]` vs `B [0.5840, 0.9193]` vs `G [0.6396, 0.9476]`), accuracy differences are **not statistically significant at `N=20`**.
   2. **Synthetic Injected Probe Findings (`E` & `G` vs `D` & `ablation_no_oracletrust`):** Across `8` synthetic injected bug-report-linked probes (`VS-V01, V05, V07, V09, V10, VS-021, 025, 027`), blinded graph analysis flagged `8/8` without seeing `probe["contaminated"]`, avoiding `8` repair triggers (`10 -> 2`), cutting P95 latency **`3.28x–3.30x`** (`195.0s / 196.3s -> 59.5s`), and reducing verification overhead **`1.98x–2.26x`** (`36.1s / 41.2s -> 18.2s`). Notably, post-repair correctness (`17/20 = 85.0%`) matched `D_ordinary_tests`, and false-acceptance rate on `N=20` was `2/20 (10.0%)` for `E`/`G` vs `1/20 (5.0%)` for `A`/`D`/`ablation_no_oracletrust` (one injected contaminated probe helped `D` detect an otherwise hidden mismatch during repair).
-  3. **Honest `N=20` Ablation Note:** On this `20`-task slice (`VS-V01..VS-V10` validation + `VS-021..VS-030` held-out; single seed `42`), `ablation_no_ast_lock`, `ablation_no_testoracle`, and `ablation_no_adaptive_verification` also ended at `17/20 (85.0%)`; their contribution here is deterministic verification coverage (`18.2s` vs `15.0s` adaptive execution) rather than a measurable pass-rate increase at `N=20`.
+  3. **Honest `N=20` Scope & Ablation Note:** `G_complete_system` achieves the same `17/20 (85.0%)` post-repair pass rate as `C_compiler_feedback` at higher latency (`59.5s` vs `54.6s` P95) and higher false-acceptance (`2/20` vs `1/20` for raw model); all Wilson 95% intervals overlap (`[0.48, 0.85]` vs `[0.64, 0.95]`). On this slice, `ablation_no_ast_lock`, `ablation_no_testoracle`, and `ablation_no_adaptive_verification` also ended at `17/20 (85.0%)`; their value in the workspace is deterministic AST/sanitizer/boundary check coverage rather than an empirical `N=20` pass-rate gap.
 
 ### Authored Synthetic OracleTrust (`50` Scenarios) & Real-Execution StrataRoute (`6` Defect Classes)
 
@@ -91,6 +94,12 @@ powershell -ExecutionPolicy Bypass -File .\scripts\download-model.ps1
 Expect first-time dependency installation and CMake/LLVM compilation to take several minutes depending on CPU cores and network speed.
 
 ### 2. Linux / WSL2 (Full Verification Sandbox + C++17 Toolchain)
+
+Install required Ubuntu/Debian packages first (`libclang-rt-dev` is required for AddressSanitizer and libFuzzer, `util-linux` provides `prlimit`, and `systemd-run --user` provides transient memory/task scopes):
+
+```bash
+sudo apt-get install -y bubblewrap cmake ninja-build clang libclang-rt-dev llvm-dev libclang-dev libclang-cpp-dev libzstd-dev zlib1g-dev util-linux
+```
 
 > [!NOTE]
 > **Ubuntu 24.04 & 26.04 AppArmor Note:** Modern Ubuntu/WSL2 kernels restrict unprivileged user namespaces for `bubblewrap` unless permitted via sysctl or an AppArmor profile (see [Sandbox Configuration](docs/SANDBOX_CONFIGURATION.md)).

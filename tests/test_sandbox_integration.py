@@ -15,6 +15,9 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import psutil
+
+os.environ.setdefault("VERISPEC_TESTING", "1")
+
 from fastapi.testclient import TestClient
 
 from verispec.api import create_app
@@ -34,6 +37,15 @@ def _linux_sandbox_ready() -> bool:
         return False
     if os.getenv("VERISPEC_REQUIRE_SANDBOX_TESTS") == "1":
         return True
+    try:
+        scope = subprocess.run(
+            ["systemd-run", "--user", "--scope", "--quiet", "/bin/true"],
+            capture_output=True, text=True, timeout=10, check=False, shell=False,
+        )
+        if scope.returncode != 0:
+            return False
+    except OSError:
+        return False
     try:
         probe = subprocess.run(
             ["bwrap", "--unshare-user", "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "/bin/true"],
@@ -387,6 +399,40 @@ extern "C" int LLVMFuzzerTestOneInput(const unsigned char *data, std::size_t siz
         self.assertEqual(res_fail["status"], "FAILED", res_fail)
         self.assertIn("Falsifiable", res_fail["execution"]["stderr"])
         self.assertIn("(-1)", res_fail.get("shrunk_counterexample") or "")
+
+    def test_embedded_nul_strings_and_typed_vector_boundaries_execute_cleanly(self):
+        from verispec.testoracle import run_boundary_suite
+
+        str_spec = {
+            "function_name": "byte_len",
+            "parameter_types": ["std::string"],
+            "return_type": "int",
+        }
+        str_src = '#include <string>\nint byte_len(const std::string& s) { return static_cast<int>(s.size()); }'
+        unit_res = run_unit_suite(
+            str_spec,
+            str_src,
+            [
+                {"case_id": "mid_nul", "arguments": ["a\x00b"], "expected": 3},
+                {"case_id": "lead_nul", "arguments": ["\x00abc"], "expected": 4},
+                {"case_id": "trail_nul", "arguments": ["abc\x00"], "expected": 4},
+                {"case_id": "utf8_nul", "arguments": ["é\x00π"], "expected": len("é\x00π".encode())},
+            ],
+        )
+        self.assertEqual(unit_res["status"], "PASS", unit_res)
+
+        vec_spec = {
+            "function_name": "count_true",
+            "parameter_types": ["std::vector<bool>", "std::vector<std::string>"],
+            "return_type": "int",
+        }
+        vec_src = (
+            "#include <string>\n#include <vector>\n"
+            "int count_true(const std::vector<bool>& b, const std::vector<std::string>& s) "
+            "{ return static_cast<int>(b.size() + s.size()); }"
+        )
+        bnd_res = run_boundary_suite(vec_spec, vec_src)
+        self.assertEqual(bnd_res["status"], "PASS", bnd_res)
 
 
 if __name__ == "__main__":

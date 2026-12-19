@@ -20,6 +20,9 @@ EXCLUDED_DIRS = {
     "build-win",
     "__pycache__",
     ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".cache",
     ".hypothesis",
     "data",
     "models",
@@ -29,6 +32,7 @@ EXCLUDED_DIRS = {
 }
 EXCLUDED_FILES = {
     ".env",
+    "FILE_MANIFEST.json",
     "VeriSpec-complete-verifiable.zip",
     "VeriSpec-complete-verifiable(2).zip",
     "tsconfig.tsbuildinfo",

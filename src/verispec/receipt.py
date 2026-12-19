@@ -484,8 +484,17 @@ def build_proof_receipt(
         "generation_attempts": generation_attempts,
         "known_limitations": limitations,
     }
+    return finalize_receipt_digest(receipt)
+
+
+def finalize_receipt_digest(receipt: dict[str, Any]) -> dict[str, Any]:
+    """Recompute deterministic SHA-256 digest over the complete canonical ProofReceipt dictionary."""
+    canonical = {k: v for k, v in receipt.items() if k not in {"receipt_sha256", "integrity_note"}}
     receipt["receipt_sha256"] = hashlib.sha256(
-        json.dumps(receipt, sort_keys=True, default=str).encode("utf-8")
+        json.dumps(canonical, sort_keys=True, default=str).encode("utf-8")
     ).hexdigest()
-    receipt["integrity_note"] = "SHA-256 tamper-evidence digest computed deterministically over canonical receipt JSON; not a cryptographic signature."
+    receipt["integrity_note"] = (
+        "SHA-256 tamper-evidence digest computed deterministically over canonical receipt JSON; "
+        "not a cryptographic signature."
+    )
     return receipt

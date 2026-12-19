@@ -3,6 +3,11 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+FILE_MANIFEST.json
+VeriSpec-complete-verifiable*.zip
 data/
 models/*.gguf
 artifacts/*
