@@ -1,7 +1,36 @@
+const OPERATOR_TOKEN_KEY = 'verispec-operator-token';
+
+export function getOperatorToken(): string {
+  try {
+    return window.sessionStorage.getItem(OPERATOR_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setOperatorToken(token: string): void {
+  try {
+    const trimmed = token.trim();
+    if (trimmed) {
+      window.sessionStorage.setItem(OPERATOR_TOKEN_KEY, trimmed);
+    } else {
+      window.sessionStorage.removeItem(OPERATOR_TOKEN_KEY);
+    }
+  } catch {
+    // Ignore storage unavailability in constrained browser contexts.
+  }
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const token = getOperatorToken();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(token ? { 'X-VeriSpec-Operator-Token': token } : {}),
+    ...((init?.headers as Record<string, string> | undefined) ?? {}),
+  };
   const response = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
     ...init,
+    headers,
   });
   const text = await response.text();
   let parsed: any = null;

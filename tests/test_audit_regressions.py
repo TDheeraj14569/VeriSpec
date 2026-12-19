@@ -397,11 +397,73 @@ class OracleTrustAndSpecRegressionTests(unittest.TestCase):
 
         prov = classify_requirement_provenance(
             spec,
-            available_evidence=[{"node_id": "ev-valid", "node_type": "CONTRACT", "validation_state": "VALIDATED"}],
+            available_evidence=[
+                {
+                    "node_id": "ev-src",
+                    "node_type": "DOCUMENTATION",
+                    "validation_state": "VALIDATED",
+                    "specification_id": spec.specification_id,
+                    "function_name": "proc_vec",
+                },
+                {
+                    "node_id": "ev-valid",
+                    "node_type": "CONTRACT",
+                    "validation_state": "VALIDATED",
+                    "specification_id": spec.specification_id,
+                    "function_name": "proc_vec",
+                },
+            ],
+            relationships=[
+                {
+                    "relationship_id": "sup-valid",
+                    "source_node": "ev-src",
+                    "target_node": "ev-valid",
+                    "relationship_type": "SUPPORTS",
+                    "validation_state": "VALIDATED",
+                }
+            ],
         )
         self.assertEqual(prov["evidence_supported_requirements"], ["ev-valid"])
         self.assertEqual(prov["rejected_source_references"], ["ev-fake-citation"])
         self.assertIn("Returns aggregate sum.", prov["model_inferred_assumptions"])
+
+        # Directed edge & strict scope negative tests:
+        # 1) Validated contract with missing specification_id -> rejected
+        # 2) Validated contract linked to different function_name -> rejected
+        # 3) Node appearing ONLY as source_node of SUPPORTS (not target) -> rejected
+        # 4) Authority node with no incoming support relationship -> rejected
+        strict_spec, _ = build_spec(SpecCreate(
+            title="StrictProv",
+            description="Check provenance isolation.",
+            function_name="proc_vec",
+            output_contract="Returns result.",
+            source_references=[
+                "ev-no-spec",
+                "ev-diff-fn",
+                "ev-source-only",
+                "ev-bare-auth",
+            ],
+        ))
+        strict_prov = classify_requirement_provenance(
+            strict_spec,
+            available_evidence=[
+                {"node_id": "ev-no-spec", "node_type": "CONTRACT", "validation_state": "VALIDATED", "function_name": "proc_vec"},
+                {"node_id": "ev-diff-fn", "node_type": "CONTRACT", "validation_state": "VALIDATED", "specification_id": strict_spec.specification_id, "function_name": "other_fn"},
+                {"node_id": "ev-source-only", "node_type": "CONTRACT", "validation_state": "VALIDATED", "specification_id": strict_spec.specification_id, "function_name": "proc_vec"},
+                {"node_id": "ev-downstream", "node_type": "REQUIREMENT", "validation_state": "VALIDATED", "specification_id": strict_spec.specification_id, "function_name": "proc_vec"},
+                {"node_id": "ev-bare-auth", "node_type": "CONTRACT", "validation_state": "VALIDATED", "specification_id": strict_spec.specification_id, "function_name": "proc_vec"},
+            ],
+            relationships=[
+                {"relationship_id": "dir-only", "source_node": "ev-source-only", "target_node": "ev-downstream", "relationship_type": "SUPPORTS", "validation_state": "VALIDATED"},
+                {"relationship_id": "no-spec-edge", "source_node": "ev-source-only", "target_node": "ev-no-spec", "relationship_type": "SUPPORTS", "validation_state": "VALIDATED"},
+                {"relationship_id": "diff-fn-edge", "source_node": "ev-source-only", "target_node": "ev-diff-fn", "relationship_type": "SUPPORTS", "validation_state": "VALIDATED"},
+            ],
+        )
+        self.assertEqual(strict_prov["evidence_supported_requirements"], [])
+        self.assertEqual(
+            set(strict_prov["rejected_source_references"]),
+            {"ev-no-spec", "ev-diff-fn", "ev-source-only", "ev-bare-auth"},
+        )
 
     def test_deep_cycle_safe_invalidation_chain_terminates_cleanly(self):
         nodes = [
@@ -721,7 +783,18 @@ class StrataRouteRepoGraphApiReceiptTests(unittest.TestCase):
                     else:
                         os.environ["VERISPEC_OPERATOR_TOKEN"] = old_tok
 
-                # Main job integrates TestOracle unit suite and rejects faulty implementation!
+                # Main job integrates TestOracle unit suite under a reviewed spec and rejects faulty implementation!
+                add_spec = client.post("/api/v1/specifications", json={
+                    "title": "add_ints",
+                    "description": "Add two integers.",
+                    "function_name": "add_ints",
+                    "parameter_types": ["int", "int"],
+                    "return_type": "int",
+                    "output_contract": "Return a + b.",
+                }).json()["specification"]
+                client.post(f"/api/v1/specifications/{add_spec['specification_id']}/validate", json={
+                    "reviewer": "Lead", "review_note": "Approved add_ints specification."
+                })
                 m = client.app.state.model
                 generated = {
                     "specification": {
@@ -741,6 +814,7 @@ class StrataRouteRepoGraphApiReceiptTests(unittest.TestCase):
                      mock.patch("verispec.api.run_unit_suite", return_value={"status": "FAILED", "case_results": [{"case_id": "t1", "status": "FAIL"}]}):
                     job_resp = client.post("/api/v1/jobs", json={
                         "request": "Implement add_ints(int a, int b).",
+                        "specification_id": add_spec["specification_id"],
                         "verification_cases": [{"case_id": "t1", "arguments": [2, 3], "expected": 5}],
                     })
                 job_data = client.get(f"/api/v1/jobs/{job_resp.json()['job_id']}").json()

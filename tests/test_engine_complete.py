@@ -95,7 +95,31 @@ class SpecMutationProofCraftTests(unittest.TestCase):
         ))
         prov = classify_requirement_provenance(
             spec,
-            available_evidence=[{"node_id": "ev-1", "node_type": "CONTRACT", "validation_state": "VALIDATED"}],
+            available_evidence=[
+                {
+                    "node_id": "ev-doc",
+                    "node_type": "DOCUMENTATION",
+                    "validation_state": "VALIDATED",
+                    "specification_id": spec.specification_id,
+                    "function_name": "sum_pos",
+                },
+                {
+                    "node_id": "ev-1",
+                    "node_type": "CONTRACT",
+                    "validation_state": "VALIDATED",
+                    "specification_id": spec.specification_id,
+                    "function_name": "sum_pos",
+                },
+            ],
+            relationships=[
+                {
+                    "relationship_id": "r-ev-1",
+                    "source_node": "ev-doc",
+                    "target_node": "ev-1",
+                    "relationship_type": "SUPPORTS",
+                    "validation_state": "VALIDATED",
+                }
+            ],
         )
         self.assertEqual(prov["explicit_user_requirements"], ['Confirm empty returns 0'])
         self.assertEqual(prov["evidence_supported_requirements"], ["ev-1"])

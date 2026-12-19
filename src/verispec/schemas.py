@@ -288,6 +288,7 @@ class JobCreate(StrictModel):
     property_expression: str | None = Field(default=None, max_length=1024)
     parameter_ranges: list[IntegerRange] = Field(default_factory=list, max_length=32)
     differential_reference: str | None = Field(default=None, max_length=1024)
+    formal_property: ProofCraftRequest | None = None
 
     @field_validator("evidence_ids")
     @classmethod

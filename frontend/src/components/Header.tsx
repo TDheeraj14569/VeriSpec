@@ -2,6 +2,7 @@ import {
   Activity,
   Cpu,
   HardDrive,
+  KeyRound,
   Moon,
   Power,
   ShieldCheck,
@@ -18,6 +19,8 @@ interface HeaderProps {
   modelBusy: boolean;
   onToggleModel: () => void;
   onOpenHardware: () => void;
+  operatorTokenActive: boolean;
+  onToggleTokenPopover: () => void;
 }
 
 export function Header({
@@ -29,6 +32,8 @@ export function Header({
   modelBusy,
   onToggleModel,
   onOpenHardware,
+  operatorTokenActive,
+  onToggleTokenPopover,
 }: HeaderProps) {
   const modelOnline = Boolean(model?.available);
   const sandboxReady = Boolean(system?.capabilities?.sandbox_execution_ready ?? system?.sandbox?.ready);
@@ -86,6 +91,16 @@ export function Header({
       </div>
 
       <div className="header-actions">
+        <button
+          type="button"
+          className={`btn btn-sm ${operatorTokenActive ? 'btn-secondary' : ''}`}
+          onClick={onToggleTokenPopover}
+          title="Configure runtime X-VeriSpec-Operator-Token in sessionStorage"
+        >
+          <KeyRound size={12} />
+          {operatorTokenActive ? 'Token Set' : 'Operator Token'}
+        </button>
+
         <button
           type="button"
           className="btn btn-sm"

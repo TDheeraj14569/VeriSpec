@@ -1,4 +1,4 @@
-"""OracleTrust 50-scenario labeled ground-truth dataset and 5-baseline empirical evaluation."""
+"""OracleTrust 50-scenario synthetic ground-truth benchmark suite and 5-baseline empirical evaluation."""
 from __future__ import annotations
 
 import statistics
@@ -14,7 +14,7 @@ from .oracletrust_engine import analyze_provenance_graph
 #   FAULT_CONTAMINATING : fault-enforcing or bug-agreeing test rejecting corrected code
 #   REJECT_CONFLICTING  : contradictory / stale / unsupported / ambiguous / unverified oracle
 def build_labeled_oracletrust_scenarios() -> list[dict[str, Any]]:
-    """Construct 50 independently reviewed ground-truth scenarios across all 8 Section 14.3 classes + 5 hard edge cases."""
+    """Construct an authored synthetic 50-scenario suite across 8 Section 14.3 classes + 5 hard edge cases."""
     scenarios: list[dict[str, Any]] = []
 
     def add(sid: str, category: str, ground_truth: str, *, nodes: list[dict[str, Any]],
@@ -275,12 +275,13 @@ def run_oracletrust_baseline_comparison() -> dict[str, Any]:
         })
 
     return {
-        "benchmark": "OracleTrust 50-scenario ground-truth evaluation (5 baselines)",
+        "benchmark": "OracleTrust 50-scenario synthetic ground-truth evaluation (5 baselines)",
+        "dataset_provenance": "authored_synthetic_scenario_suite",
         "scenario_count": len(scenarios),
         "category_counts": {
             cat: sum(1 for s in scenarios if s["category"] == cat)
             for cat in sorted({s["category"] for s in scenarios})
         },
         "baselines": summary,
-        "scope_note": "Evaluates deterministic oracle/evidence classification across 50 labeled scenarios (including 5 hard prose-paraphrase boundary cases outside deterministic rules); not an LLM code-generation score.",
+        "scope_note": "Evaluates deterministic oracle/evidence classification across an authored synthetic 50-scenario labeled suite (including 5 hard prose-paraphrase boundary cases outside deterministic rules); not an independent external repository sample or general coding accuracy metric.",
     }

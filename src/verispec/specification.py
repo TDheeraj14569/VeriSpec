@@ -178,27 +178,37 @@ def classify_requirement_provenance(
 
     supported_targets: set[str] = set()
     invalidated_targets: set[str] = set()
+    global_approved: set[str] = set()
     rel_list = list(relationships) if relationships is not None else []
     for rel in rel_list:
         if str(rel.get("validation_state", "")).upper() != "VALIDATED":
             continue
         rtype = str(rel.get("relationship_type", "")).upper()
+        src = str(rel.get("source_node", "")).strip()
+        dst = str(rel.get("target_node", "")).strip()
         if rtype in {"SUPPORTS", "REFINES"}:
-            src = str(rel.get("source_node", ""))
-            dst = str(rel.get("target_node", ""))
-            if src:
-                supported_targets.add(src)
-            if dst:
+            # Preserve directed edge semantics: only the target receives support,
+            # and only when its source is present/valid (or not invalidated).
+            src_node = valid_evidence_map.get(src)
+            src_invalid = bool(
+                src_node is not None
+                and (
+                    str(src_node.get("validation_state", "")).upper() != "VALIDATED"
+                    or bool(src_node.get("transitively_stale"))
+                    or str(src_node.get("classification", "")).upper() in {"STALE", "CONTRADICTED", "UNVERIFIED", "INCONCLUSIVE"}
+                    or str(src_node.get("node_type", "")).upper() == "MODEL_INFERENCE"
+                )
+            )
+            if dst and not src_invalid and src not in invalidated_targets:
                 supported_targets.add(dst)
         elif rtype in {"INVALIDATES", "CONTRADICTS"}:
-            dst = str(rel.get("target_node", ""))
             if dst:
                 invalidated_targets.add(dst)
 
-    authority_node_types = {"CONTRACT", "REQUIREMENT", "DOCUMENTATION", "REFERENCE_BEHAVIOUR"}
     evidence_supported: list[str] = []
     rejected_refs: list[str] = []
-    spec_id = getattr(spec, "specification_id", None)
+    spec_id = str(getattr(spec, "specification_id", None) or "").strip()
+    spec_fn = str(getattr(spec, "function_name", None) or "").strip()
     for ref in spec.source_references:
         ref_str = str(ref).strip()
         match = _EVIDENCE_ID_RE.search(ref_str)
@@ -208,21 +218,34 @@ def classify_requirement_provenance(
             rejected_refs.append(ref_str)
             continue
         node_meta = node.get("metadata") if isinstance(node.get("metadata"), dict) else {}
+        is_global_scope = bool(node_meta.get("global_scope")) and bool(node_meta.get("scope_approved"))
         node_spec = str(node.get("specification_id") or node_meta.get("specification_id") or "").strip()
-        if spec_id and node_spec and node_spec != spec_id:
-            rejected_refs.append(ref_str)
-            continue
+        node_fn = str(node.get("function_name") or node_meta.get("function_name") or "").strip()
+        if not is_global_scope:
+            # Require explicit matching specification_id whenever the spec is identified (missing != match).
+            if spec_id and node_spec != spec_id:
+                rejected_refs.append(ref_str)
+                continue
+            # Require matching function_name whenever the spec targets a function.
+            if spec_fn and node_fn.casefold() != spec_fn.casefold():
+                rejected_refs.append(ref_str)
+                continue
+        else:
+            global_approved.add(ref_id)
+
         node_type = str(node.get("node_type", "")).upper()
         val_state = str(node.get("validation_state", "")).upper()
         classification = str(node.get("classification", "")).upper()
         is_validated = val_state == "VALIDATED" and not bool(node.get("transitively_stale"))
-        not_rejected = node_type != "MODEL_INFERENCE" and classification not in {"STALE", "CONTRADICTED", "INFERRED", "UNVERIFIED", "INCONCLUSIVE"}
-        has_support = (
-            ref_id in supported_targets
-            or node_type in authority_node_types
-            or classification == "SUPPORTED"
-        )
-        if is_validated and not_rejected and has_support and ref_id not in invalidated_targets:
+        not_rejected = node_type != "MODEL_INFERENCE" and classification not in {
+            "STALE",
+            "CONTRADICTED",
+            "INFERRED",
+            "UNVERIFIED",
+            "INCONCLUSIVE",
+        }
+        has_directed_support = ref_id in supported_targets or ref_id in global_approved
+        if is_validated and not_rejected and has_directed_support and ref_id not in invalidated_targets:
             evidence_supported.append(ref_str)
         else:
             rejected_refs.append(ref_str)

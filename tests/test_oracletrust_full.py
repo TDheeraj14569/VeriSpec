@@ -152,19 +152,34 @@ class OracleTrustProvenanceTests(unittest.TestCase):
             "validation_state": "DRAFT",
         }
         evidence = [
+            {"node_id": "req_root", "node_type": "REQUIREMENT", "validation_state": "VALIDATED", "specification_id": "spec-cf-1", "function_name": "safe_average", "content": "Specification root for empty input."},
             {"node_id": "ev1", "node_type": "CONTRACT", "validation_state": "VALIDATED", "specification_id": "spec-cf-1", "function_name": "safe_average", "content": "Empty vector should return 0."},
             {"node_id": "ev2", "node_type": "CONTRACT", "validation_state": "VALIDATED", "specification_id": "spec-cf-1", "function_name": "safe_average", "content": "Throw std::invalid_argument on empty array."},
+            {"node_id": "ev_neg", "node_type": "CONTRACT", "validation_state": "VALIDATED", "specification_id": "spec-cf-1", "function_name": "safe_average", "content": "Empty vector throws std::invalid_argument, not 0."},
+            {"node_id": "ev_ambig", "node_type": "CONTRACT", "validation_state": "VALIDATED", "specification_id": "spec-cf-1", "function_name": "safe_average", "content": "Either return 0 or throw std::invalid_argument."},
             {"node_id": "ev_foreign", "node_type": "CONTRACT", "validation_state": "VALIDATED", "specification_id": "OTHER_SPEC", "function_name": "safe_average", "content": "Empty vector returns 0."},
         ]
-        result = generate_counterfactual_challenges(spec, evidence)
+        relationships = [
+            {"relationship_id": "r1", "source_node": "req_root", "target_node": "ev1", "relationship_type": "SUPPORTS", "validation_state": "VALIDATED", "justification": "Supports returning zero."},
+            {"relationship_id": "r2", "source_node": "req_root", "target_node": "ev2", "relationship_type": "SUPPORTS", "validation_state": "VALIDATED", "justification": "Supports throwing exception."},
+            {"relationship_id": "r3", "source_node": "req_root", "target_node": "ev_neg", "relationship_type": "SUPPORTS", "validation_state": "VALIDATED", "justification": "Explicitly requires throwing instead of returning 0."},
+            {"relationship_id": "r4", "source_node": "req_root", "target_node": "ev_ambig", "relationship_type": "SUPPORTS", "validation_state": "VALIDATED", "justification": "Mentions both interpretations without resolving."},
+        ]
+        result = generate_counterfactual_challenges(spec, evidence, relationships=relationships)
         self.assertEqual(result["specification_status"], "UNRESOLVED")
         challenge_ids = {c["challenge_id"] for c in result["challenges"]}
         self.assertIn("CF-EMPTY-INPUT", challenge_ids)
         self.assertIn("CF-NEGATIVE-DOMAIN", challenge_ids)
         self.assertIn("CF-DUPLICATES", challenge_ids)
         empty_ch = next(c for c in result["challenges"] if c["challenge_id"] == "CF-EMPTY-INPUT")
+        zero_ids = empty_ch["candidate_interpretations"][0]["supporting_evidence_ids"]
+        throw_ids = empty_ch["candidate_interpretations"][1]["supporting_evidence_ids"]
+        self.assertIn("ev1", zero_ids)
+        self.assertNotIn("ev_neg", zero_ids)
+        self.assertIn("ev_neg", throw_ids)
+        self.assertNotIn("ev_ambig", zero_ids)
+        self.assertNotIn("ev_ambig", throw_ids)
         cited = [eid for row in empty_ch["candidate_interpretations"] for eid in row["supporting_evidence_ids"]]
-        self.assertIn("ev1", cited)
         self.assertNotIn("ev_foreign", cited)
 
     def test_oracletrust_50_scenario_5_baseline_evaluation(self):

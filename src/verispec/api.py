@@ -30,6 +30,7 @@ from .hardware import detect_hardware_capabilities
 from .inference import GenerationCancelled, LlamaCppAdapter, ModelUnavailable
 from .job_pipeline import (
     compute_available_tools,
+    detect_contract_drift,
     enforce_local_review_boundary,
     execute_verification_pipeline,
     load_scoped_counterfactual_context,
@@ -52,11 +53,11 @@ from .schemas import (EvidenceCreate, FaultContaminationRequest, JobCreate, JobS
                       UnitSuiteRequest, PropertySuiteRequest, DifferentialSuiteRequest,
                       MetamorphicSuiteRequest, MutationSuiteRequest, FuzzSuiteRequest,
                       ProofCraftRequest, RepairRequest, RepairCandidate, RepairRollbackRequest,
-                      GeneratedResponse, BenchmarkTaskEvaluationRequest, UnitTestCase)
+                      GeneratedResponse, BenchmarkTaskEvaluationRequest, Specification, UnitTestCase)
 from .specification import build_spec, classify_requirement_provenance
 from .strataroute import compare_planner_strategies
-from .testoracle import (TestOracleError, generate_integer_examples, run_generated_property_suite,
-                         run_mutation_suite, run_rapidcheck_suite, run_unit_suite)
+from .testoracle import (TestOracleError, generate_integer_examples, run_boundary_suite,
+                         run_generated_property_suite, run_mutation_suite, run_rapidcheck_suite, run_unit_suite)
 from .veribench import run_oracletrust_microbench
 from .veribench_tasks import (development_catalog, evaluate_development_task,
                               get_development_task, public_task)
@@ -183,7 +184,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         excluded_pids_provider=lambda: {model.process.pid} if model.process and model.process.poll() is None else set())
     app.state.cancel_events = {}
     app.add_middleware(CORSMiddleware, allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
-                       allow_credentials=False, allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
+                       allow_credentials=False, allow_methods=["GET", "POST"],
+                       allow_headers=["Content-Type", "X-VeriSpec-Operator-Token"])
 
     @app.get("/api/v1/health")
     def health() -> dict:
@@ -279,7 +281,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.post("/api/v1/specifications/{specification_id}/validate")
     def validate_specification(specification_id: str, payload: EvidenceValidationRequest, request: Request) -> dict:
-        enforce_local_review_boundary(request)
+        trust_boundary = enforce_local_review_boundary(request)
         reviewed_at = now()
         with database.connect() as connection:
             row = connection.execute("SELECT id FROM specifications WHERE id=?", (specification_id,)).fetchone()
@@ -287,22 +289,29 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 raise HTTPException(status_code=404, detail="Specification not found.")
             connection.execute("UPDATE specifications SET validation_state='VALIDATED',reviewer=?,review_note=?,reviewed_at=? WHERE id=?",
                                (payload.reviewer, payload.review_note, reviewed_at, specification_id))
-        database.audit("specification_human_reviewed", {"id": specification_id, "reviewer": payload.reviewer})
+        database.audit("specification_human_reviewed", {"id": specification_id, "reviewer": payload.reviewer, "boundary": trust_boundary})
         return {"specification_id": specification_id, "validation_state": "VALIDATED",
                 "reviewer": payload.reviewer, "reviewed_at": reviewed_at,
-                "review_trust_boundary": "local_operator_loopback_session"}
+                "review_trust_boundary": trust_boundary,
+                "authenticated_identity": trust_boundary == "local_operator_token_verified"}
 
     @app.post("/api/v1/oracletrust/evidence", status_code=201)
     def add_evidence(payload: EvidenceCreate) -> dict:
         identifier = str(uuid4())
         content_hash = hashlib.sha256(payload.content.encode("utf-8")).hexdigest()
+        meta_warnings: list[str] = []
+        if not str((payload.metadata or {}).get("specification_id") or "").strip():
+            meta_warnings.append("Evidence metadata omits 'specification_id'; it will be excluded from strict specification-scoped counterfactual/provenance checks.")
+        if not str((payload.metadata or {}).get("function_name") or "").strip():
+            meta_warnings.append("Evidence metadata omits 'function_name'; function-scoped matching may exclude it.")
         with database.connect() as connection:
             connection.execute("""INSERT INTO evidence_nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (identifier, payload.node_type.value, payload.content, payload.source, payload.source_path,
                  payload.line_reference, content_hash, payload.version, now(), payload.origin,
                  payload.validation_state, json.dumps(payload.metadata, sort_keys=True)))
         database.audit("evidence_added", {"id": identifier, "type": payload.node_type.value, "hash": content_hash})
-        return {"node_id": identifier, "content_hash": content_hash, "validation_state": payload.validation_state}
+        return {"node_id": identifier, "content_hash": content_hash, "validation_state": payload.validation_state,
+                "metadata_warnings": meta_warnings}
 
     @app.get("/api/v1/oracletrust/evidence")
     def list_oracle_evidence(limit: int = 200) -> dict:
@@ -334,7 +343,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.post("/api/v1/oracletrust/evidence/{node_id}/validate")
     def validate_evidence(node_id: str, payload: EvidenceValidationRequest, request: Request) -> dict:
-        enforce_local_review_boundary(request)
+        trust_boundary = enforce_local_review_boundary(request)
         with database.connect() as connection:
             row = connection.execute("SELECT metadata_json FROM evidence_nodes WHERE id=?", (node_id,)).fetchone()
             if not row:
@@ -343,9 +352,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             metadata["human_review"] = {"reviewer": payload.reviewer, "review_note": payload.review_note, "reviewed_at": now()}
             connection.execute("UPDATE evidence_nodes SET validation_state='VALIDATED', origin='human_review', metadata_json=? WHERE id=?",
                                (json.dumps(metadata, sort_keys=True), node_id))
-        database.audit("evidence_human_reviewed", {"node_id": node_id, "reviewer": payload.reviewer})
+        database.audit("evidence_human_reviewed", {"node_id": node_id, "reviewer": payload.reviewer, "boundary": trust_boundary})
         return {"node_id": node_id, "validation_state": "VALIDATED", "reviewer": payload.reviewer,
-                "review_trust_boundary": "local_operator_loopback_session"}
+                "review_trust_boundary": trust_boundary,
+                "authenticated_identity": trust_boundary == "local_operator_token_verified"}
 
     @app.post("/api/v1/oracletrust/relationships", status_code=201)
     def add_relationship(payload: RelationshipCreate) -> dict:
@@ -364,16 +374,17 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.post("/api/v1/oracletrust/relationships/{relationship_id}/validate")
     def validate_relationship(relationship_id: str, payload: EvidenceValidationRequest, request: Request) -> dict:
-        enforce_local_review_boundary(request)
+        trust_boundary = enforce_local_review_boundary(request)
         with database.connect() as connection:
             row = connection.execute("SELECT id FROM evidence_relationships WHERE id=?", (relationship_id,)).fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail="Evidence relationship not found.")
             connection.execute("UPDATE evidence_relationships SET validation_state='VALIDATED', reviewer=?, review_note=?, reviewed_at=? WHERE id=?",
                                (payload.reviewer, payload.review_note, now(), relationship_id))
-        database.audit("relationship_human_reviewed", {"relationship_id": relationship_id, "reviewer": payload.reviewer})
+        database.audit("relationship_human_reviewed", {"relationship_id": relationship_id, "reviewer": payload.reviewer, "boundary": trust_boundary})
         return {"relationship_id": relationship_id, "validation_state": "VALIDATED", "reviewer": payload.reviewer,
-                "review_trust_boundary": "local_operator_loopback_session"}
+                "review_trust_boundary": trust_boundary,
+                "authenticated_identity": trust_boundary == "local_operator_token_verified"}
 
     def _run_oracletrust_context(evidence_ids: list[str] | None, *, strict_missing: bool = False) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
         """Shared provenance-graph loader and classifier used consistently across analyze, jobs, and counterfactuals."""
@@ -655,15 +666,19 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     receipt=receipt,
                     progress={"phase": "blocked", "message": "Load the local model before generating code.", "percent": 100})
             return
+        target_spec: dict[str, Any] | None = None
         target_spec_context = ""
         if payload.specification_id:
-            target_spec = load_specification(payload.specification_id, require_review=False)
+            target_spec = load_specification(payload.specification_id, require_review=True)
+            specification_hash = target_spec["content_hash"]
             target_spec_context = (
-                "\nTarget reviewed specification context JSON:\n"
+                "\nAuthoritative VALIDATED specification contract JSON (must NOT alter function_name, parameter_types, return_type, or output_contract):\n"
                 + json.dumps({
                     "specification_id": target_spec.get("specification_id"),
                     "function_name": target_spec.get("function_name"),
                     "interface": target_spec.get("interface"),
+                    "parameter_types": target_spec.get("parameter_types"),
+                    "return_type": target_spec.get("return_type"),
                     "output_contract": target_spec.get("output_contract"),
                     "content_hash": target_spec.get("content_hash"),
                 }, ensure_ascii=False, sort_keys=True)
@@ -778,19 +793,93 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 generated["schema_attempts"] = schema_attempts
             if "schema_attempts" not in generated:
                 generated["schema_attempts"] = schema_attempts
-            # The model cannot assign user provenance to its own inferred contract.
-            spec_payload = parsed.specification.model_copy(update={"origin": "model"})
-            spec, issues = build_spec(spec_payload)
-            with database.connect() as connection:
-                connection.execute("INSERT INTO specifications(id,title,content_json,content_hash,origin,version,created_at,validation_state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (spec.specification_id, spec.title, spec.model_dump_json(), spec.content_hash,
-                     spec.origin, spec.version, spec.creation_timestamp.isoformat(), "REQUIRES_REVIEW"))
-            specification_hash = spec.content_hash
-            specification_json = {**spec.model_dump(mode="json"), "validation_state": "REQUIRES_REVIEW"}
-            set_job(job_id, JobState.ANALYZING,
-                    progress={"phase": "specification", "message": "Validating specification and ambiguity.", "percent": 45},
-                    result={"specification": specification_json, "validation_issues": issues})
             _, job_edges, _ = _run_oracletrust_context(payload.evidence_ids, strict_missing=True) if payload.evidence_ids else ([], [], {})
+            if target_spec is not None:
+                drifts = detect_contract_drift(target_spec, parsed.specification)
+                if drifts:
+                    inconclusive_receipt = build_proof_receipt(
+                        job_id=job_id,
+                        status=ReceiptStatus.INCONCLUSIVE.value,
+                        scope="Model response altered the approved specification interface or contract; human review is required before verification.",
+                        specification_hash=target_spec["content_hash"],
+                        model_status=model.status(),
+                        generation_metrics=generated,
+                        prompt_version=payload.prompt_version,
+                        initial_source=parsed.source_code,
+                        final_source=parsed.source_code,
+                        generation_attempts=schema_attempts,
+                        skipped_checks=["sandbox execution", "static analysis", "sanitizers", "unit tests", "boundary tests", "bounded repair", "ProofCraft"],
+                        known_limitations=[
+                            "Contract drift detected against the approved VALIDATED specification; verification and repair were halted.",
+                            *drifts,
+                        ],
+                    )
+                    result = {
+                        "status": "INCONCLUSIVE",
+                        "contract_drift": drifts,
+                        "specification": target_spec,
+                        "proposed_specification": parsed.specification.model_dump(mode="json"),
+                        "source_code": parsed.source_code,
+                        "receipt": inconclusive_receipt,
+                        "oracletrust_analysis": evidence_analysis,
+                        "model_metrics": generated,
+                    }
+                    set_job(job_id, JobState.COMPLETED, result=result, receipt=inconclusive_receipt,
+                            progress={"phase": "complete", "message": "Model altered approved contract; halted for review.", "percent": 100})
+                    return
+                spec_fields = {k: v for k, v in target_spec.items() if k in Specification.model_fields}
+                spec = Specification(**spec_fields)
+                issues = []
+                specification_hash = spec.content_hash
+                specification_json = dict(target_spec)
+            else:
+                # The model cannot assign user provenance to its own inferred contract.
+                spec_payload = parsed.specification.model_copy(update={"origin": "model"})
+                spec, issues = build_spec(spec_payload)
+                with database.connect() as connection:
+                    connection.execute("INSERT INTO specifications(id,title,content_json,content_hash,origin,version,created_at,validation_state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (spec.specification_id, spec.title, spec.model_dump_json(), spec.content_hash,
+                         spec.origin, spec.version, spec.creation_timestamp.isoformat(), "REQUIRES_REVIEW"))
+                specification_hash = spec.content_hash
+                specification_json = {**spec.model_dump(mode="json"), "validation_state": "REQUIRES_REVIEW"}
+                set_job(job_id, JobState.ANALYZING,
+                        progress={"phase": "specification", "message": "Validating extracted specification.", "percent": 45},
+                        result={"specification": specification_json, "validation_issues": issues})
+                counterfactuals = generate_counterfactual_challenges(
+                    specification_json, evidence_analysis.get("classifications", []), relationships=job_edges
+                )
+                inconclusive_receipt = build_proof_receipt(
+                    job_id=job_id,
+                    status=ReceiptStatus.INCONCLUSIVE.value,
+                    scope="Extracted specification is marked REQUIRES_REVIEW and must be human-reviewed prior to verification or repair.",
+                    specification_hash=spec.content_hash,
+                    model_status=model.status(),
+                    generation_metrics=generated,
+                    prompt_version=payload.prompt_version,
+                    initial_source=parsed.source_code,
+                    final_source=parsed.source_code,
+                    generation_attempts=schema_attempts,
+                    skipped_checks=["sandbox execution", "static analysis", "sanitizers", "unit tests", "boundary tests", "bounded repair", "ProofCraft"],
+                    known_limitations=[
+                        "Unreviewed REQUIRES_REVIEW specifications never authorize sandbox verification, TestOracle checks, or bounded repair.",
+                    ],
+                )
+                result = {
+                    "status": "INCONCLUSIVE",
+                    "verification_authorized": False,
+                    "specification": specification_json,
+                    "source_code": parsed.source_code,
+                    "validation_issues": issues,
+                    "ambiguity_items": spec.ambiguity_items,
+                    "counterfactuals": counterfactuals,
+                    "receipt": inconclusive_receipt,
+                    "oracletrust_analysis": evidence_analysis,
+                    "model_metrics": generated,
+                }
+                set_job(job_id, JobState.COMPLETED, result=result, receipt=inconclusive_receipt,
+                        progress={"phase": "complete", "message": "Approve the extracted specification before verification.", "percent": 100})
+                return
+
             if issues or spec.ambiguity_items:
                 counterfactuals = generate_counterfactual_challenges(
                     specification_json, evidence_analysis.get("classifications", []), relationships=job_edges
@@ -798,7 +887,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 inconclusive_receipt = build_proof_receipt(
                     job_id=job_id,
                     status=ReceiptStatus.INCONCLUSIVE.value,
-                    scope="Specification contained ambiguities or validation issues requiring human decision prior to execution.",
+                    scope="Specification contained ambiguities or validation issues requiring resolution prior to execution.",
                     specification_hash=spec.content_hash,
                     model_status=model.status(),
                     generation_metrics=generated,
@@ -857,7 +946,23 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 has_property_spec=bool(payload.property_expression and payload.parameter_ranges),
                 has_differential_spec=bool(payload.property_expression and payload.parameter_ranges and payload.differential_reference),
                 has_z3=has_z3,
+                has_callable_spec=bool(specification_json.get("function_name") and specification_json.get("parameter_types")),
+                has_formal_property=bool(payload.formal_property is not None),
             )
+
+            def _job_check_integer_property(**kwargs: Any) -> dict[str, Any]:
+                if payload.formal_property is not None:
+                    with database.connect() as connection:
+                        ok, bind_err, _ = validate_proofcraft_contract_binding(connection, payload.formal_property, specification_json)
+                    if (payload.formal_property.assumptions or payload.formal_property.array_bounds) and not ok:
+                        return {
+                            "requirement": payload.formal_property.requirement,
+                            "formal_property": payload.formal_property.property_expression,
+                            "status": "INCONCLUSIVE",
+                            "reason": bind_err or "Reviewed contract authorization failed.",
+                        }
+                    kwargs["assumptions_validated"] = ok
+                return check_integer_property(**kwargs)
 
             spec_provenance = classify_requirement_provenance(
                 spec,
@@ -907,8 +1012,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     "run_cpp_static_analysis": run_cpp_static_analysis,
                     "verify_cpp_sanitized": verify_cpp_sanitized,
                     "run_unit_suite": run_unit_suite,
+                    "run_boundary_suite": run_boundary_suite,
                     "run_generated_property_suite": run_generated_property_suite,
                     "run_mutation_suite": run_mutation_suite,
+                    "check_integer_property": _job_check_integer_property,
                 },
                 prompt_version=payload.prompt_version,
             )
@@ -923,6 +1030,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 JobState.COMPLETED if final_status in {
                     ReceiptStatus.VERIFIED_WITHIN_DECLARED_SCOPE.value,
                     ReceiptStatus.PARTIALLY_VERIFIED.value,
+                    ReceiptStatus.INCONCLUSIVE.value,
                 } else JobState.FAILED
             )
             set_job(job_id, final_job_state, result=result,
@@ -979,7 +1087,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.post("/api/v1/jobs", status_code=202)
     def create_job(payload: JobCreate, background: BackgroundTasks) -> dict:
         if payload.specification_id:
-            load_specification(payload.specification_id, require_review=False)
+            load_specification(payload.specification_id, require_review=True)
         if payload.evidence_ids:
             placeholders = ",".join("?" for _ in payload.evidence_ids)
             with database.connect() as connection:
@@ -1542,11 +1650,12 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         spec = load_specification(specification_id)
         selected = payload.evidence_ids if (payload and payload.evidence_ids) else None
         with database.connect() as connection:
-            enriched_nodes, scoped_edges = load_scoped_counterfactual_context(
+            enriched_nodes, scoped_edges, context_meta = load_scoped_counterfactual_context(
                 connection, specification_id, spec, selected
             )
         result = generate_counterfactual_challenges(spec, enriched_nodes, relationships=scoped_edges)
         result["scoped_evidence_ids"] = [n["node_id"] for n in enriched_nodes]
+        result["evidence_context"] = context_meta
         return result
 
     @app.post("/api/v1/oracletrust/fault-experiment", status_code=201)

@@ -132,6 +132,72 @@ def _collect_timeouts(
     return timeouts
 
 
+def _validate_revision_bindings(
+    *,
+    final_code_hash: str | None,
+    specification_hash: str,
+    check_records: dict[str, dict[str, Any]] | None,
+    comp: dict[str, Any],
+    static: dict[str, Any],
+    ast_lock: dict[str, Any],
+    sanitizers: dict[str, dict[str, Any]],
+    tests: dict[str, Any],
+    formal: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Ensure every executed check on a candidate source agrees with final_code_hash and specification_hash."""
+    mismatches: list[dict[str, Any]] = []
+
+    def _inspect(label: str, payload: dict[str, Any] | None, *, require_source_hash: bool = True) -> None:
+        if not isinstance(payload, dict) or not payload:
+            return
+        st = str(payload.get("status") or "").upper()
+        if not st or st in {"NOT_RUN", "UNAVAILABLE", "SKIPPED"}:
+            return
+        src_sha = payload.get("source_sha256")
+        spec_sha = payload.get("specification_sha256")
+        if src_sha and final_code_hash and src_sha != final_code_hash:
+            mismatches.append({
+                "check": label,
+                "reason": "source_sha256_mismatch",
+                "recorded_source_sha256": src_sha,
+                "expected_source_sha256": final_code_hash,
+            })
+        elif require_source_hash and check_records is not None and not src_sha and label != "proofcraft":
+            mismatches.append({
+                "check": label,
+                "reason": "missing_source_sha256",
+                "expected_source_sha256": final_code_hash,
+            })
+        if spec_sha and specification_hash and spec_sha != specification_hash:
+            mismatches.append({
+                "check": label,
+                "reason": "specification_sha256_mismatch",
+                "recorded_specification_sha256": spec_sha,
+                "expected_specification_sha256": specification_hash,
+            })
+
+    if isinstance(check_records, dict):
+        for k, rec in check_records.items():
+            _inspect(k, rec)
+    else:
+        _inspect("compile_and_run", comp, require_source_hash=False)
+        _inspect("static_analysis", static, require_source_hash=False)
+        _inspect("ast_lock", ast_lock, require_source_hash=False)
+        for k, v in sanitizers.items():
+            _inspect(f"sanitizer:{k}", v, require_source_hash=False)
+        for k, v in tests.items():
+            _inspect(f"test:{k}", v, require_source_hash=False)
+        for idx, v in enumerate(formal):
+            _inspect(f"proofcraft:{idx}", v, require_source_hash=False)
+
+    return {
+        "consistent": len(mismatches) == 0,
+        "expected_source_sha256": final_code_hash,
+        "expected_specification_sha256": specification_hash,
+        "mismatched_checks": mismatches,
+    }
+
+
 def build_proof_receipt(
     *,
     job_id: str,
@@ -156,6 +222,7 @@ def build_proof_receipt(
     generation_attempts: int = 1,
     known_limitations: list[str] | None = None,
     request_id: str | None = None,
+    check_records: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Assemble a complete, honest, hash-verified ProofReceipt from actually executed verification stages."""
     comp = compile_and_run or {}
@@ -233,7 +300,29 @@ def build_proof_receipt(
     init_hash = _sha256_text(initial_source) if initial_source else None
     final_hash = _sha256_text(final_source) if final_source else init_hash
 
+    binding = _validate_revision_bindings(
+        final_code_hash=final_hash,
+        specification_hash=specification_hash,
+        check_records=check_records,
+        comp=comp,
+        static=static,
+        ast_lock=ast_lock,
+        sanitizers=sanitizers,
+        tests=tests,
+        formal=formal,
+    )
+    effective_status = status
     limitations = list(known_limitations or [])
+    if not binding["consistent"] and status in {
+        "VERIFIED_WITHIN_DECLARED_SCOPE",
+        "PARTIALLY_VERIFIED",
+        "PASS",
+        "PASSED",
+    }:
+        effective_status = "INCONCLUSIVE"
+        limitations.append(
+            "Verification checks referenced mismatched or missing source/specification digests relative to final_code_hash; downgraded to INCONCLUSIVE."
+        )
     limitations.append("Zero observed defects demonstrates only that executed bounded checks passed; it does not prove universal program correctness.")
 
     receipt: dict[str, Any] = {
@@ -243,7 +332,7 @@ def build_proof_receipt(
         "request_id": request_id or job_id,
         "job_id": job_id,
         "created_at": datetime.now(timezone.utc).isoformat(),
-        "status": status,
+        "status": effective_status,
         "scope": scope,
         "specification_hash": specification_hash,
         "model_identity": model.get("model_identity") or gen.get("model_identity"),
@@ -267,6 +356,8 @@ def build_proof_receipt(
             "final_source_sha256": final_hash,
             "fuzzing_seed_corpus_sha256": fuzz_info.get("seed_corpus_sha256"),
         },
+        "source_revision_binding": binding,
+        "check_records": check_records or {},
         "repair_history": {
             "status": _check_status_label(repair.get("status")) if repair else "NOT_RUN",
             "attempt_count": len(repair.get("attempts") or []),
@@ -313,9 +404,10 @@ def build_proof_receipt(
         "formal_properties_checked": [
             {
                 "requirement": item.get("requirement"),
-                "property_expression": item.get("property_expression"),
+                "property_expression": item.get("property_expression") or item.get("formal_property"),
                 "status": _check_status_label(item.get("status")),
                 "solver_version": item.get("solver_version"),
+                "source_sha256": item.get("source_sha256"),
             }
             for item in formal
         ],

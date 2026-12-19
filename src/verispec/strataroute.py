@@ -29,7 +29,7 @@ class ActionSpec:
 
 
 ACTIONS: tuple[ActionSpec, ...] = (
-    ActionSpec("compile", 10.0, True, ("all",), 1.0, "Sandboxed C++17 compilation with -Wall -Wextra -Werror."),
+    ActionSpec("compile", 10.0, True, ("all",), 1.0, "Sandboxed C++17 compilation with -std=c++17 -Wall -Wextra -Wpedantic -O0."),
     ActionSpec("static", 8.0, True, ("all",), 0.9, "Clang/compiler static diagnostics (-Wconversion -Wshadow)."),
     ActionSpec("unit", 15.0, True, ("all",), 1.0, "Independent deterministic unit assertions."),
     ActionSpec("boundary", 12.0, True, ("all",), 0.95, "Boundary and empty-input test execution."),
@@ -313,6 +313,7 @@ def plan_verification(
         "risks_detected": sorted(risks),
         "risk_signals": signal_info["signals"],
         "risk_signal_source": signal_info["risk_signal_source"],
+        "ast_summary_used": signal_info["ast_summary_used"],
         "actions": selected,
         "skipped": skipped,
         "time_budget_seconds": budget,

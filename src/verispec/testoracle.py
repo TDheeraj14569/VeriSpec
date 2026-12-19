@@ -7,6 +7,7 @@ import secrets
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Sequence
+from uuid import uuid4
 
 from hypothesis import given, seed as hypothesis_seed, settings, strategies as st
 
@@ -542,3 +543,71 @@ def generate_standard_boundary_inputs(spec: dict[str, Any]) -> list[list[Any]]:
     for idx in range(max_len):
         cases.append([c[idx % len(c)] for c in per_param_candidates])
     return cases
+
+
+def run_boundary_suite(
+    spec: dict[str, Any],
+    source: str,
+    *,
+    timeout_seconds: int = 20,
+    max_vectors: int = 8,
+) -> dict[str, Any]:
+    """Generate and run deterministic boundary inputs inside the sandbox to catch crashes, hangs, or compilation defects."""
+    if not spec.get("function_name") or not spec.get("parameter_types"):
+        return {
+            "mode": "boundary",
+            "status": "UNSUPPORTED",
+            "reason": "Boundary execution requires an explicit function_name and non-empty parameter_types.",
+            "vector_count": 0,
+            "elapsed_seconds": 0.0,
+        }
+    try:
+        fn_name, param_types, _ = _specification_fields(spec)
+        arg_sets = generate_standard_boundary_inputs(spec)[:max_vectors]
+    except TestOracleError as exc:
+        return {
+            "mode": "boundary",
+            "status": "UNSUPPORTED",
+            "reason": str(exc),
+            "vector_count": 0,
+            "elapsed_seconds": 0.0,
+        }
+    if not arg_sets:
+        return {
+            "mode": "boundary",
+            "status": "UNSUPPORTED",
+            "reason": "No boundary input vectors could be derived from the parameter types.",
+            "vector_count": 0,
+            "elapsed_seconds": 0.0,
+        }
+
+    nonce = uuid4().hex[:12]
+    lines = ["#include <iostream>", "#include <limits>", "#include <string>", "#include <vector>", "int main() {"]
+    for idx, args in enumerate(arg_sets):
+        call_parts = []
+        for pos, (val, ptype) in enumerate(zip(args, param_types)):
+            var = f"vs_bnd_{idx}_{pos}"
+            lines.append(f"  const auto {var} = {_literal(val, ptype)};")
+            call_parts.append(var)
+        lines.append(f"  try {{ (void){fn_name}({', '.join(call_parts)}); }} catch (...) {{}}")
+    lines.append(f'  std::cout << "BOUNDARY_COMPLETE_{nonce}\\n";')
+    lines.append("  return 0;\n}")
+    combined = _combine_candidate_and_harness(source, "\n".join(lines), f"bnd_{nonce}")
+    run = verify_cpp(combined, timeout_seconds=timeout_seconds, run_seconds=min(timeout_seconds, 8))
+    stdout = run.get("stdout", "") or ""
+    if run.get("status") == "PASS":
+        status = "PASS" if f"BOUNDARY_COMPLETE_{nonce}" in stdout else "INCONCLUSIVE"
+    elif run.get("status") == "RUN_FAILED":
+        status = "FAILED_RUNTIME"
+    else:
+        status = str(run.get("status") or "UNKNOWN")
+    return {
+        "mode": "boundary",
+        "status": status,
+        "vector_count": len(arg_sets),
+        "sample_vectors": arg_sets[:3],
+        "elapsed_seconds": run.get("elapsed_seconds", 0.0),
+        "execution": run,
+        "test_provenance": "VeriSpec deterministic type-derived boundary & empty/negative/duplicate inputs.",
+        "scope": "Executes deterministic boundary inputs in the sandbox to detect runtime crashes, aborts, or hangs; does not assert return values without an oracle.",
+    }

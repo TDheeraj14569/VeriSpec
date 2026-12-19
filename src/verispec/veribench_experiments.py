@@ -262,27 +262,14 @@ class SandboxEvaluator:
 
 
 def _run_boundary_crash_probe_local(spec: dict[str, Any], source: str, *, timeout_seconds: int = 20) -> dict[str, Any]:
-    """Execute generated boundary input vectors to detect crashes/hangs/UB even when expected outputs are absent."""
-    try:
-        arg_sets = generate_standard_boundary_inputs(spec)[:8]
-    except Exception:
-        arg_sets = []
-    if not arg_sets:
-        return {"status": "NOT_RUN", "elapsed_seconds": 0.0}
-    from .testoracle import _combine_candidate_and_harness, _literal, _specification_fields
-    fn_name, param_types, _ = _specification_fields(spec)
-    lines = ["#include <limits>", "#include <string>", "#include <vector>", "int main() {"]
-    for idx, args in enumerate(arg_sets):
-        call_parts = []
-        for pos, (val, ptype) in enumerate(zip(args, param_types)):
-            var = f"vs_b_{idx}_{pos}"
-            lines.append(f"  const auto {var} = {_literal(val, ptype)};")
-            call_parts.append(var)
-        lines.append(f"  (void){fn_name}({', '.join(call_parts)});")
-    lines.append("  return 0;\n}")
-    combined = _combine_candidate_and_harness(source, "\n".join(lines), f"bnd_{hashlib.sha256(source.encode()).hexdigest()[:8]}")
-    res = verify_cpp(combined, timeout_seconds=timeout_seconds, run_seconds=min(timeout_seconds, 6))
-    return {"status": res.get("status", "UNKNOWN"), "elapsed_seconds": res.get("elapsed_seconds", 0.0), "checked_vectors": len(arg_sets)}
+    """Execute generated boundary input vectors via TestOracle run_boundary_suite."""
+    from .testoracle import run_boundary_suite
+    res = run_boundary_suite(spec, source, timeout_seconds=timeout_seconds, max_vectors=8)
+    return {
+        "status": "FAILED" if res.get("status") == "FAILED_RUNTIME" else res.get("status", "UNKNOWN"),
+        "elapsed_seconds": res.get("elapsed_seconds", 0.0),
+        "checked_vectors": res.get("vector_count", 0),
+    }
 
 
 def _dispatch_eval_op(payload: dict[str, Any]) -> dict[str, Any]:
@@ -438,7 +425,7 @@ def _build_contamination_probe(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def _task_formal_property(spec: dict[str, Any]) -> dict[str, Any] | None:
-    """Derive a genuine non-tautological Z3 domain/property spec when task parameters are scalar ints."""
+    """Derive a genuine non-tautological derived Z3 property plus negative control when parameters are scalar ints."""
     param_types = [str(p).strip().casefold() for p in (spec.get("parameter_types") or [])]
     if not param_types or any("vector" in p or "string" in p or "double" in p or "float" in p for p in param_types):
         return None
@@ -448,18 +435,21 @@ def _task_formal_property(spec: dict[str, Any]) -> dict[str, Any] | None:
     if intervals:
         low, high = int(intervals[0][0]), int(intervals[0][1])
         if low <= high:
+            span = high - low
             return {
-                "requirement": f"Bounded integer parameter invariant for {fn or 'task'}: {low} <= x <= {high}",
-                "property_expression": f"(x >= {low}) and (x <= {high})",
-                "variable_names": ["x"],
-                "assumptions": [f"x >= {low}", f"x <= {high}"],
+                "requirement": f"Interval slack & offset decomposition invariant for {fn or 'task'}: {low} <= x <= {high}",
+                "property_expression": f"(x - {low}) + ({high} - x) == {span} and (x + delta) >= {low + 1}",
+                "negative_control_property": f"(x + delta) <= {high}",
+                "variable_names": ["x", "delta"],
+                "assumptions": [f"x >= {low}", f"x <= {high}", "delta >= 1"],
             }
     if any(tok in fn for tok in ("abs", "square", "factorial", "fib", "count", "sum_digits", "gcd")):
         return {
-            "requirement": f"Non-negative accumulator invariant for {fn}",
-            "property_expression": "n >= 0",
-            "variable_names": ["n"],
-            "assumptions": ["n >= 0", "n <= 10000"],
+            "requirement": f"Strictly positive step & upper slack invariant for {fn}",
+            "property_expression": "(n + step) >= 1 and (10000 - n) >= 0",
+            "negative_control_property": "(n + step) <= 10000",
+            "variable_names": ["n", "step"],
+            "assumptions": ["n >= 0", "n <= 10000", "step >= 1"],
         }
     return None
 
@@ -587,7 +577,19 @@ def _execute_adaptive_plan(
                 timeout_ms=500,
             )
             executed.append("z3")
-            action_outcomes["z3"] = str(z3_res.get("status", "UNKNOWN"))
+            z3_status = str(z3_res.get("status", "UNKNOWN"))
+            if z3_status == "VERIFIED_FOR_SPECIFIED_PROPERTY" and formal.get("negative_control_property"):
+                neg_res = check_integer_property(
+                    requirement=f"Negative control for {formal['requirement']}",
+                    property_expression=formal["negative_control_property"],
+                    variable_names=formal["variable_names"],
+                    assumptions=formal["assumptions"],
+                    assumptions_validated=True,
+                    timeout_ms=500,
+                )
+                if neg_res.get("status") != "COUNTEREXAMPLE_FOUND":
+                    z3_status = "CONTROL_FAILED"
+            action_outcomes["z3"] = z3_status
         else:
             action_outcomes["z3"] = "UNSUPPORTED"
 

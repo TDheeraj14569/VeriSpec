@@ -349,23 +349,60 @@ class ApiTests(unittest.TestCase):
                                                                   "parallel_slots": 1}),
                 mock.patch.object(model, "generate", return_value={"text": json.dumps(generated), "model": "test-double"}))
 
+    def _create_reviewed_spec(
+        self,
+        *,
+        title: str = "sum",
+        description: str = "Return the sum of two integer arguments.",
+        function_name: str = "sum",
+        parameter_types: list[str] | None = None,
+        return_type: str = "int",
+        output_contract: str = "Return the arithmetic sum of both integer arguments.",
+    ) -> dict:
+        created = self.client.post("/api/v1/specifications", json={
+            "title": title,
+            "description": description,
+            "function_name": function_name,
+            "parameter_types": parameter_types if parameter_types is not None else ["int", "int"],
+            "return_type": return_type,
+            "output_contract": output_contract,
+        })
+        self.assertEqual(created.status_code, 201)
+        spec = created.json()["specification"]
+        reviewed = self.client.post(f"/api/v1/specifications/{spec['specification_id']}/validate", json={
+            "reviewer": "Test reviewer",
+            "review_note": "Approved contract for job verification tests.",
+        })
+        self.assertEqual(reviewed.status_code, 200)
+        return spec
+
     def test_blocked_sandbox_keeps_job_state_and_receipt_consistent(self):
+        spec = self._create_reviewed_spec()
         status_patch, generate_patch = self._load_fake_model()
         with status_patch, generate_patch, mock.patch("verispec.api.verify_cpp", return_value={"status": "BLOCKED", "reason": "sandbox unavailable"}):
-            response = self.client.post("/api/v1/jobs", json={"request": "Return a sum."})
+            response = self.client.post("/api/v1/jobs", json={
+                "request": "Return a sum.",
+                "specification_id": spec["specification_id"],
+            })
         job = self.client.get(f"/api/v1/jobs/{response.json()['job_id']}").json()
         self.assertEqual(job["state"], "BLOCKED")
         self.assertEqual(job["result"]["receipt"]["status"], "BLOCKED")
+        self.assertEqual(job["result"]["specification"]["specification_id"], spec["specification_id"])
+        self.assertEqual(job["result"]["receipt"]["specification_hash"], spec["content_hash"])
 
     def test_process_success_is_partial_without_contract_tests(self):
+        spec = self._create_reviewed_spec()
         status_patch, generate_patch = self._load_fake_model()
         with status_patch, generate_patch, mock.patch("verispec.api.verify_cpp", return_value={"status": "PASS", "reason": "process exited zero"}):
-            response = self.client.post("/api/v1/jobs", json={"request": "Return a sum."})
+            response = self.client.post("/api/v1/jobs", json={
+                "request": "Return a sum.",
+                "specification_id": spec["specification_id"],
+            })
         job = self.client.get(f"/api/v1/jobs/{response.json()['job_id']}").json()
         self.assertEqual(job["state"], "COMPLETED")
         self.assertEqual(job["result"]["receipt"]["status"], "PARTIALLY_VERIFIED")
-        self.assertEqual(job["result"]["specification"]["origin"], "model")
-        self.assertEqual(job["result"]["specification"]["validation_state"], "REQUIRES_REVIEW")
+        self.assertEqual(job["result"]["specification"]["specification_id"], spec["specification_id"])
+        self.assertEqual(job["result"]["specification"]["validation_state"], "VALIDATED")
         self.assertEqual(job["result"]["receipt"]["model_identity"], "test-model.gguf")
         self.assertEqual(job["result"]["receipt"]["model_sha256"], "a" * 64)
         self.assertEqual(job["result"]["receipt"]["model_configuration"]["context_size"], 8192)
@@ -373,6 +410,14 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(job["result"]["oracletrust_analysis"]["supported_claims"], [])
 
     def test_function_only_generation_is_reported_compile_only(self):
+        spec = self._create_reviewed_spec(
+            title="minimum",
+            description="Return the smaller integer.",
+            function_name="minimum_value",
+            parameter_types=["int", "int"],
+            return_type="int",
+            output_contract="Return the smaller input value.",
+        )
         model = self.client.app.state.model
         generated = {
             "specification": {
@@ -394,7 +439,10 @@ class ApiTests(unittest.TestCase):
                  "text": json.dumps(generated), "model": "test-double"}), \
              mock.patch("verispec.api.verify_cpp", return_value=linker_error), \
              mock.patch("verispec.api.run_cpp_static_analysis", return_value=static_pass) as compile_only:
-            response = self.client.post("/api/v1/jobs", json={"request": "Return the smaller integer."})
+            response = self.client.post("/api/v1/jobs", json={
+                "request": "Return the smaller integer.",
+                "specification_id": spec["specification_id"],
+            })
 
         self.assertEqual(response.status_code, 202)
         job = self.client.get(f"/api/v1/jobs/{response.json()['job_id']}").json()
@@ -407,6 +455,7 @@ class ApiTests(unittest.TestCase):
         compile_only.assert_called_once()
 
     def test_generation_retries_once_for_strict_schema_shape(self):
+        spec = self._create_reviewed_spec(output_contract="Return both inputs added.")
         model = self.client.app.state.model
         invalid = {"specification": {"title": "sum", "description": "Return the sum.",
             "function_name": "sum", "parameter_types": "int", "return_type": "int",
@@ -419,7 +468,10 @@ class ApiTests(unittest.TestCase):
                  {"text": json.dumps(invalid), "model": "test-double"},
                  {"text": json.dumps(valid), "model": "test-double"}]) as generated, \
              mock.patch("verispec.api.verify_cpp", return_value={"status": "BLOCKED", "reason": "sandbox unavailable"}):
-            response = self.client.post("/api/v1/jobs", json={"request": "Return the sum."})
+            response = self.client.post("/api/v1/jobs", json={
+                "request": "Return the sum.",
+                "specification_id": spec["specification_id"],
+            })
         job = self.client.get(f"/api/v1/jobs/{response.json()['job_id']}").json()
         self.assertEqual(generated.call_count, 2)
         self.assertEqual(job["state"], "BLOCKED")
@@ -428,6 +480,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(attempts[0]["errors"][0]["field"], "specification.parameter_types")
 
     def test_generation_accepts_one_markdown_fenced_json_object(self):
+        spec = self._create_reviewed_spec()
         model = self.client.app.state.model
         generated = {"specification": {
             "title": "sum", "description": "Return the sum of two integer arguments.",
@@ -440,12 +493,70 @@ class ApiTests(unittest.TestCase):
              mock.patch.object(model, "generate", return_value={
                  "text": "```json\n" + json.dumps(generated) + "\n```", "model": "test-double"}) as generate, \
              mock.patch("verispec.api.verify_cpp", return_value={"status": "BLOCKED", "reason": "sandbox unavailable"}):
-            response = self.client.post("/api/v1/jobs", json={"request": "Return the sum."})
+            response = self.client.post("/api/v1/jobs", json={
+                "request": "Return the sum.",
+                "specification_id": spec["specification_id"],
+            })
         job = self.client.get(f"/api/v1/jobs/{response.json()['job_id']}").json()
         self.assertEqual(generate.call_count, 1)
         self.assertEqual(job["state"], "BLOCKED")
         self.assertEqual(job["result"]["model_metrics"]["schema_attempts"][0]["schema_valid"], True)
-        self.assertEqual(job["result"]["specification"]["origin"], "model")
+        self.assertEqual(job["result"]["specification"]["validation_state"], "VALIDATED")
+
+    def test_unreviewed_or_drifted_spec_halts_verification_and_repair(self):
+        # 1. Submitting an unreviewed specification_id is rejected 409 immediately.
+        unrev = self.client.post("/api/v1/specifications", json={
+            "title": "sum", "description": "Return sum", "function_name": "sum",
+            "parameter_types": ["int", "int"], "return_type": "int",
+            "output_contract": "Return the arithmetic sum of both integer arguments.",
+        }).json()["specification"]
+        rejected = self.client.post("/api/v1/jobs", json={
+            "request": "Return a sum.",
+            "specification_id": unrev["specification_id"],
+        })
+        self.assertEqual(rejected.status_code, 409)
+
+        # 2. Submitting without specification_id extracts REQUIRES_REVIEW spec and stops at INCONCLUSIVE (zero TestOracle/sandbox/repair).
+        status_patch, generate_patch = self._load_fake_model()
+        with status_patch, generate_patch, \
+             mock.patch("verispec.api.verify_cpp") as vcpp, \
+             mock.patch("verispec.api.run_unit_suite") as runit:
+            no_spec_resp = self.client.post("/api/v1/jobs", json={
+                "request": "Return a sum.",
+                "verification_cases": [{"case_id": "t1", "arguments": [1, 2], "expected": 3}],
+                "run_repair": True,
+            })
+        self.assertEqual(no_spec_resp.status_code, 202)
+        job = self.client.get(f"/api/v1/jobs/{no_spec_resp.json()['job_id']}").json()
+        self.assertEqual(job["state"], "COMPLETED")
+        self.assertEqual(job["result"]["status"], "INCONCLUSIVE")
+        self.assertEqual(job["result"]["specification"]["validation_state"], "REQUIRES_REVIEW")
+        self.assertFalse(job["result"]["verification_authorized"])
+        vcpp.assert_not_called()
+        runit.assert_not_called()
+
+        # 3. Validated specification + drifted model response (changed return_type) halts as INCONCLUSIVE.
+        spec = self._create_reviewed_spec()
+        drifted = {
+            "specification": {
+                "title": "sum", "description": "Return sum",
+                "function_name": "sum", "parameter_types": ["int", "int"], "return_type": "long long",
+                "output_contract": "Return a completely different contract.",
+            },
+            "source_code": "long long sum(int a, int b) { return (long long)a + b; }",
+        }
+        model = self.client.app.state.model
+        with mock.patch.object(model, "status", return_value={"available": True}), \
+             mock.patch.object(model, "generate", return_value={"text": json.dumps(drifted)}), \
+             mock.patch("verispec.api.verify_cpp") as vcpp2:
+            drift_resp = self.client.post("/api/v1/jobs", json={
+                "request": "Return a sum.",
+                "specification_id": spec["specification_id"],
+            })
+        drift_job = self.client.get(f"/api/v1/jobs/{drift_resp.json()['job_id']}").json()
+        self.assertEqual(drift_job["result"]["status"], "INCONCLUSIVE")
+        self.assertTrue(drift_job["result"]["contract_drift"])
+        vcpp2.assert_not_called()
 
     def test_schema_failure_after_bounded_retry_has_failed_receipt(self):
         model = self.client.app.state.model

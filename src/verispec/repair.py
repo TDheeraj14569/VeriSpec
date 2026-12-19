@@ -91,20 +91,35 @@ def bounded_repair(*, specification: dict[str, Any], source: str, max_attempts: 
     current = source
     current_revision = 0
     baseline = test_candidate(current)
-    revisions = [_revision(0, current, baseline)]
+    baseline_extra: dict[str, Any] | None = None
+    if baseline.get("status") == "PASS" and additional_verify is not None:
+        baseline_extra = additional_verify(current)
+    revisions = [_revision(0, current, {
+        **baseline,
+        **({"additional_verification": baseline_extra} if baseline_extra is not None else {}),
+    })]
     attempts: list[dict[str, Any]] = []
-    if baseline.get("status") == "PASS":
+    extra_ok = (
+        baseline_extra is None
+        or (
+            isinstance(baseline_extra, dict)
+            and str(baseline_extra.get("status") or "").upper() in ACCEPTED_EXTRA_STATUSES
+        )
+    )
+    if baseline.get("status") == "PASS" and extra_ok:
         return {"status": "NOT_NEEDED", "attempts": attempts, "revisions": revisions,
                 "final_revision": 0, "elapsed_seconds": time.perf_counter() - started,
-                "scope": "The initial implementation passed the supplied test suite."}
-    if baseline.get("status") in {"BLOCKED", "TIMEOUT", "UNSUPPORTED"}:
+                "scope": "The initial implementation passed all supplied tests and additional verification checks."}
+    if baseline.get("status") in {"BLOCKED", "TIMEOUT", "UNSUPPORTED"} or (
+        isinstance(baseline_extra, dict) and str(baseline_extra.get("status") or "").upper() in {"BLOCKED", "TIMEOUT", "UNSUPPORTED"}
+    ):
         return {"status": "BLOCKED", "attempts": attempts, "revisions": revisions,
-                "final_revision": 0, "initial_failure": baseline,
+                "final_revision": 0, "initial_failure": baseline_extra or baseline,
                 "elapsed_seconds": time.perf_counter() - started,
                 "scope": "Repair did not run because the initial failure could not be evaluated."}
     if not specification.get("content_hash"):
         return {"status": "INCONCLUSIVE", "attempts": attempts, "revisions": revisions,
-                "final_revision": 0, "initial_failure": baseline,
+                "final_revision": 0, "initial_failure": baseline_extra or baseline,
                 "elapsed_seconds": time.perf_counter() - started,
                 "scope": "An approved, hashed specification is required for repair."}
 
@@ -113,7 +128,7 @@ def bounded_repair(*, specification: dict[str, Any], source: str, max_attempts: 
         for row in (baseline.get("case_results") or [])
         if row.get("status") == "PASS" and row.get("case_id") is not None
     }
-    failure = baseline
+    failure = baseline_extra if (baseline.get("status") == "PASS" and baseline_extra is not None) else baseline
     if minimize_failure is not None:
         minimized = minimize_failure(failure, current)
         if minimized:

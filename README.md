@@ -64,9 +64,9 @@ VeriSpec distinguishes three strictly separated levels of evidence (never confla
   2. **OracleTrust (`E` & `G` vs `D` & `ablation_no_oracletrust`)** detected `8/8` (`100.0%` precision, `100.0%` recall) contaminated probes from evidence structure alone—eliminating `8` wasted repair loops (`10 -> 2` repair triggers), improving repair yield (`20.0% -> 50.0%`), cutting P95 latency **`3.28x–3.30x`** (`195.0s / 196.3s -> 59.5s`), and cutting mean verification overhead **`1.98x–2.26x`** (`36.1s / 41.2s -> 18.2s`).
   3. **Honest `N=20` Ablation Note:** On this `20`-task slice, `ablation_no_ast_lock`, `ablation_no_testoracle`, and `ablation_no_adaptive_verification` also ended at `17/20 (85.0%)` because the two unresolved tasks either exhausted `max_attempts=2` or had subtle semantic edge bugs absent from visible examples (`2/20` false accepts). Their benefit appears in verification coverage and sanitizer/static depth (`18.2s` vs `15.0s` adaptive execution) rather than a post-hoc accuracy bump on this sample size.
 
-### Independent OracleTrust (`50` Scenarios) & Real-Execution StrataRoute (`6` Defect Classes)
+### Authored Synthetic OracleTrust (`50` Scenarios) & Real-Execution StrataRoute (`6` Defect Classes)
 
-- **OracleTrust 50-Scenario Evaluation ([`oracletrust_baselines.csv`](artifacts/veribench/oracletrust_baselines.csv)):**
+- **OracleTrust 50-Scenario Synthetic Evaluation ([`oracletrust_baselines.csv`](artifacts/veribench/oracletrust_baselines.csv)):** *(Manually authored synthetic suite covering 8 Section 14.3 categories + 5 paraphrase cases; characterizes behavior on this synthetic suite, not external repositories.)*
   - `existing_test_only`: `15/50` (`30.0%` exact), precision `n/a (0 positive predictions)`, recall `0.0%`, false-accept `83.3%`
   - `documentation_only`: `23/50` (`46.0%` exact), precision `n/a (0 positive predictions)`, recall `0.0%`, false-accept `40.5%`
   - `llm_only`: `8/50` (`16.0%` exact), precision `n/a (0 positive predictions)`, recall `0.0%`, false-accept `90.5%`

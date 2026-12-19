@@ -34,6 +34,7 @@ const CPP_TYPES = new Set([
 ]);
 
 const RAW_STR_PREFIX_RE = /^(?:u8|u|U|L)?R"([^\s()\\]{0,16})\(/;
+const PREFIXED_STR_OR_CHAR_RE = /^(?:u8|u|U|L)(?=["'])/;
 const HEX_FLOAT_RE = /^0[xX](?:[0-9a-fA-F']+(?:\.[0-9a-fA-F']*)?|\.[0-9a-fA-F']+)[pP][+-]?[0-9']+[fFlL]?/;
 const HEX_INT_RE = /^0[xX][0-9a-fA-F']+(?:[uUlLzZ]*)/;
 const BIN_INT_RE = /^0[bB][01']+(?:[uUlLzZ]*)/;
@@ -50,9 +51,42 @@ function matchNumericLiteral(slice: string): string | null {
 type LexState =
   | { mode: 'normal' }
   | { mode: 'block_comment' }
-  | { mode: 'raw_string'; endMarker: string };
+  | { mode: 'raw_string'; endMarker: string }
+  | { mode: 'preprocessor_cont' };
 
-/** Stateful multi-line C++17 lexer supporting block comments, raw strings, hex floats, exponents, and digit separators. */
+function _endsWithLineContinuation(segment: string): boolean {
+  const trimmedRight = segment.replace(/\r$/, '');
+  let backslashes = 0;
+  for (let k = trimmedRight.length - 1; k >= 0 && trimmedRight[k] === '\\'; k--) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 1;
+}
+
+function _findUnquotedBlockComment(line: string): number {
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === '\\') {
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '/' && line[i + 1] === '/') {
+      return -1;
+    } else if (ch === '/' && line[i + 1] === '*') {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/** Stateful multi-line C++17 lexer supporting block comments, raw strings, preprocessor continuations, string/char prefixes, and numeric literals. */
 export function tokenizeCppDocument(source: string): Tok[][] {
   const rawLines = (source || '').split(/\r?\n/);
   const result: Tok[][] = [];
@@ -63,15 +97,17 @@ export function tokenizeCppDocument(source: string): Tok[][] {
     const n = line.length;
     let i = 0;
 
-    if (state.mode === 'normal' && /^\s*#/.test(line)) {
-      const commentStart = line.indexOf('/*');
+    if (state.mode === 'preprocessor_cont' || (state.mode === 'normal' && /^\s*#/.test(line))) {
+      const commentStart = _findUnquotedBlockComment(line);
       if (commentStart < 0) {
         out.push({ kind: 'prep', text: line });
+        state = _endsWithLineContinuation(line) ? { mode: 'preprocessor_cont' } : { mode: 'normal' };
         result.push(out);
         continue;
       }
       out.push({ kind: 'prep', text: line.slice(0, commentStart) });
       i = commentStart;
+      state = { mode: 'normal' };
     }
 
     while (i < n) {
@@ -117,6 +153,26 @@ export function tokenizeCppDocument(source: string): Tok[][] {
           out.push({ kind: 'str', text: line.slice(i, stop) });
           i = stop;
         }
+        continue;
+      }
+
+      const prefStrMatch = PREFIXED_STR_OR_CHAR_RE.exec(rest);
+      if (prefStrMatch) {
+        const quoteIdx = i + prefStrMatch[0].length;
+        const qChar = line[quoteIdx];
+        let j = quoteIdx + 1;
+        while (j < n) {
+          if (line[j] === '\\' && j + 1 < n) {
+            j += 2;
+          } else if (line[j] === qChar) {
+            j += 1;
+            break;
+          } else {
+            j += 1;
+          }
+        }
+        out.push({ kind: 'str', text: line.slice(i, j) });
+        i = j;
         continue;
       }
 

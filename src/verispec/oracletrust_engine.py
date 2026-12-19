@@ -563,7 +563,15 @@ def generate_counterfactual_challenges(
         if rel.get("validation_state") == "VALIDATED"
         and rel.get("relationship_type") in {RelationType.INVALIDATES.value, RelationType.CONTRADICTS.value}
     }
-    has_graph_edges = bool(scoped_edges)
+    support_edges_by_target: dict[str, list[dict[str, Any]]] = {}
+    for rel in scoped_edges:
+        if (
+            rel.get("validation_state") == "VALIDATED"
+            and rel.get("relationship_type") in {RelationType.SUPPORTS.value, RelationType.REFINES.value}
+        ):
+            support_edges_by_target.setdefault(str(rel.get("target_node", "")), []).append(rel)
+
+    _NEGATION_PREFIX_RE = r"\b(?:not|never|no|without|instead\s+of|rather\s+than|must\s+not|do\s+not|does\s+not|cannot)\b[^.,;]{0,28}"
 
     def _is_trustworthy_for_support(n: dict[str, Any]) -> bool:
         nid = str(n.get("node_id") or n.get("id") or "").strip()
@@ -585,24 +593,58 @@ def generate_counterfactual_challenges(
             return False
         if node_type == EvidenceType.MODEL_INFERENCE.value or origin in {"model", "llm", "model_inference"}:
             return False
-        if has_graph_edges and node_type not in {
-            EvidenceType.CONTRACT.value,
-            EvidenceType.REQUIREMENT.value,
-            EvidenceType.DOCUMENTATION.value,
-            EvidenceType.REFERENCE_BEHAVIOUR.value,
-        } and nid not in explicitly_supported_targets:
+        # Require an explicit validated incoming support/refinement edge; bare authority nodes
+        # or nodes only acting as sources cannot independently certify a specific interpretation.
+        if nid not in explicitly_supported_targets:
             return False
         return True
 
-    def matching_evidence(keywords: tuple[str, ...]) -> list[str]:
-        matched = []
+    def _has_affirmative_kw(text: str, keywords: tuple[str, ...]) -> bool:
+        for kw in keywords:
+            pat = rf"\b{re.escape(kw)}\b" if kw.replace("_", "").replace(" ", "").isalnum() else re.escape(kw)
+            if not re.search(pat, text):
+                continue
+            neg_pat = _NEGATION_PREFIX_RE + pat
+            if re.search(neg_pat, text):
+                continue
+            return True
+        return False
+
+    def matching_evidence(
+        interpretation_id: str,
+        positive_keywords: tuple[str, ...],
+        competing_keywords: tuple[str, ...] = (),
+    ) -> list[str]:
+        matched: list[str] = []
         for n in nodes:
             if not _is_trustworthy_for_support(n):
                 continue
+            nid = str(n.get("node_id") or n.get("id") or "").strip()
+            meta = n.get("metadata") if isinstance(n.get("metadata"), dict) else {}
+            edges_for_node = support_edges_by_target.get(nid, [])
+            explicit_interp = str(meta.get("interpretation") or "").strip().casefold()
+            edge_interps = {
+                str((e.get("metadata") or {}).get("interpretation") or e.get("interpretation") or "").strip().casefold()
+                for e in edges_for_node
+            } - {""}
+
+            # 1. Explicit graph/structured interpretation binding wins over keyword matching.
+            if explicit_interp or edge_interps:
+                if explicit_interp == interpretation_id.casefold() or interpretation_id.casefold() in edge_interps:
+                    matched.append(nid)
+                continue
+
+            # 2. Retrieve candidate via keywords, require relationship alignment (justification/content),
+            #    and strictly reject negated terms or competing unresolved clauses in the same node.
             txt = str(n.get("content", "")).casefold()
-            if any(kw in txt for kw in keywords):
-                matched.append(str(n.get("node_id") or n.get("id") or ""))
-        return [m for m in matched if m]
+            edge_just = " ".join(str(e.get("justification") or "") for e in edges_for_node).casefold()
+            combined = f"{txt} ; {edge_just}"
+            if _has_affirmative_kw(combined, positive_keywords):
+                if competing_keywords and _has_affirmative_kw(combined, competing_keywords):
+                    # Ambiguous single claim naming multiple competing interpretations without resolving -> exclude.
+                    continue
+                matched.append(nid)
+        return matched
 
     challenges: list[dict[str, Any]] = []
 
@@ -622,11 +664,11 @@ def generate_counterfactual_challenges(
             "discriminating_input": f"{fn_name}({', '.join(sample_args)})",
             "candidate_interpretations": [
                 {"interpretation": "Return neutral/zero value (e.g. 0 or false)",
-                 "supporting_evidence_ids": matching_evidence(("empty", "zero", "0", "true"))},
+                 "supporting_evidence_ids": matching_evidence("return_zero", ("returns 0", "return 0", "zero", "false", "neutral"), ("throw", "exception", "invalid_argument", "-1", "sentinel"))},
                 {"interpretation": "Throw std::invalid_argument / std::out_of_range",
-                 "supporting_evidence_ids": matching_evidence(("throw", "exception", "invalid_argument"))},
+                 "supporting_evidence_ids": matching_evidence("throw_exception", ("throw", "throws", "exception", "invalid_argument", "out_of_range"), ("returns 0", "return 0", "zero", "sentinel"))},
                 {"interpretation": "Return sentinel error code (e.g. -1)",
-                 "supporting_evidence_ids": matching_evidence(("-1", "absent", "sentinel"))},
+                 "supporting_evidence_ids": matching_evidence("return_sentinel", ("-1", "sentinel"), ("returns 0", "return 0", "throw", "exception"))},
             ],
             "authoritative_resolution": res,
             "status": "RESOLVED_BY_REVIEW" if res else "UNRESOLVED_IF_UNSPECIFIED",
@@ -643,9 +685,9 @@ def generate_counterfactual_challenges(
             "discriminating_input": f"{fn_name}({', '.join(sample_args)})",
             "candidate_interpretations": [
                 {"interpretation": "Accept negative values and apply signed mathematical rule",
-                 "supporting_evidence_ids": matching_evidence(("negative", "signed", "floor", "abs"))},
+                 "supporting_evidence_ids": matching_evidence("accept_negative", ("negative", "signed", "floor", "abs"), ("non-negative", "nonnegative", "reject", "throw", ">= 0"))},
                 {"interpretation": "Reject negative values (precondition violation / throw / 0)",
-                 "supporting_evidence_ids": matching_evidence(("non-negative", "nonnegative", ">= 0"))},
+                 "supporting_evidence_ids": matching_evidence("reject_negative", ("non-negative", "nonnegative", ">= 0", "reject"), ("accept negative", "signed"))},
             ],
             "authoritative_resolution": res,
             "status": "RESOLVED_BY_REVIEW" if res else "UNRESOLVED_IF_UNSPECIFIED",
@@ -660,9 +702,9 @@ def generate_counterfactual_challenges(
             "discriminating_input": f"{fn_name}({', '.join(sample_args)})",
             "candidate_interpretations": [
                 {"interpretation": "Preserve duplicate elements / count all occurrences",
-                 "supporting_evidence_ids": matching_evidence(("preserve", "count", "nondecreasing", "<="))},
+                 "supporting_evidence_ids": matching_evidence("preserve_duplicates", ("preserve", "count", "nondecreasing", "<="), ("unique", "distinct", "deduplicate", "strictly"))},
                 {"interpretation": "Deduplicate or fail strict monotonicity check",
-                 "supporting_evidence_ids": matching_evidence(("unique", "distinct", "strictly"))},
+                 "supporting_evidence_ids": matching_evidence("deduplicate", ("unique", "distinct", "deduplicate", "strictly"), ("preserve", "nondecreasing"))},
             ],
             "authoritative_resolution": res,
             "status": "RESOLVED_BY_REVIEW" if res else "UNRESOLVED_IF_UNSPECIFIED",
@@ -679,9 +721,9 @@ def generate_counterfactual_challenges(
             "discriminating_input": f"{fn_name}({', '.join(sample_args)})",
             "candidate_interpretations": [
                 {"interpretation": "Domain precondition bounds input so intermediate and final values fit return type",
-                 "supporting_evidence_ids": matching_evidence(("domain", "range", "bounds", "["))},
+                 "supporting_evidence_ids": matching_evidence("domain_bounded", ("domain", "range", "bounds", "["), ("long long", "widen", "clamp"))},
                 {"interpretation": "Widen intermediate arithmetic to long long / uint64_t or clamp/throw on overflow",
-                 "supporting_evidence_ids": matching_evidence(("long long", "overflow", "wide"))},
+                 "supporting_evidence_ids": matching_evidence("widen_or_guard", ("long long", "overflow", "wide", "widen", "clamp"), ("domain precondition",))},
             ],
             "authoritative_resolution": res,
             "status": "RESOLVED_BY_REVIEW" if res else "UNRESOLVED_IF_UNSPECIFIED",
