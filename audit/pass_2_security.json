@@ -3,12 +3,12 @@
     "audit_name":  "security_static_and_isolation",
     "status":  "PASSED",
     "metadata":  {
-                     "audit_timestamp":  "2026-12-19T23:59:59.9010810+05:30",
-                     "git_commit":  "d108068090e6c423b2a6e05b79e58fa7e09f985f",
+                     "audit_timestamp":  "2026-12-20T01:05:06.0632221+05:30",
+                     "git_commit":  "e7b361d98ddff4f5420fa86c124ff9118df0f6b9",
                      "git_dirty":  false,
-                     "source_hash":  "6b1d9d140855d229b4e8cc620e6387e5aeef5a578673791a5c5563e222a96365",
-                     "source_hash_scope":  "SHA-256 over sorted POSIX relative paths and raw bytes across src, native, tests, scripts, frontend source/config, config, benchmarks, .github, CMakeLists.txt, CMakePresets.json, pyproject.toml, requirements.lock, and .env.example.",
-                     "file_count_hashed":  278,
+                     "source_hash":  "b496b849d96cc7ae0f1765fafd4c89494998fea5590c43e425baacad4c70feab",
+                     "source_hash_scope":  "SHA-256 over sorted POSIX relative paths and raw bytes across src, native, tests, scripts, frontend source/config, config, benchmarks, .github, CMakeLists.txt, CMakePresets.json, pyproject.toml, requirements.lock, requirements-dev.txt, and .env.example.",
+                     "file_count_hashed":  279,
                      "wsl_checks_executed":  true
                  },
     "checks":  [
@@ -16,22 +16,22 @@
                        "check":  "static_security_leak_and_palette_audit",
                        "exit_code":  0,
                        "status":  "PASSED",
-                       "duration_seconds":  0.2,
+                       "duration_seconds":  0.194,
                        "output_tail":  "Verified 31 Python modules, 0 leaks, 0 forbidden UI tokens."
                    },
                    {
                        "check":  "frontend_offline_bundle_check",
                        "exit_code":  0,
                        "status":  "PASSED",
-                       "duration_seconds":  0.403,
+                       "duration_seconds":  0.427,
                        "output_tail":  "Verified 0 external CDN URLs in frontend/dist."
                    },
                    {
                        "check":  "wsl_pytest_full_suite",
                        "exit_code":  0,
                        "status":  "PASSED",
-                       "duration_seconds":  255.422,
-                       "output_tail":  "........................................................................ [ 41%]\n......................s................................................. [ 83%]\n.............................                                            [100%]\n172 passed, 1 skipped in 245.32s (0:04:05)"
+                       "duration_seconds":  343.841,
+                       "output_tail":  "........................................................................ [ 38%]\n..............................s......................................... [ 77%]\n..........................................                               [100%]\n185 passed, 1 skipped in 333.97s (0:05:33)"
                    }
                ]
 }
