@@ -304,6 +304,11 @@ async function main() {
       stdio: ['ignore', 'pipe', 'pipe'],
     },
   );
+  const backendBStderr = [];
+  backendB.stderr.on('data', (chunk) => {
+    backendBStderr.push(chunk.toString());
+    if (backendBStderr.length > 40) backendBStderr.shift();
+  });
   try {
     await waitForHttp(`http://127.0.0.1:${portB}/api/v1/health`, 20000);
     await runWithBrowser(browserBin, tmpDir, 'flowB', `http://127.0.0.1:${portB}/`, async (cdp) => {
@@ -389,6 +394,11 @@ async function main() {
       if (flowCReceipt.check_records?.unit?.status !== 'PASS' || flowCReceipt.check_records?.unit?.source_sha256 !== flowCReceipt.final_code_hash || flowCReceipt.check_records?.boundary?.source_sha256 !== flowCReceipt.final_code_hash) {
         throw new Error('Flow C post-repair re-verification checks not bound to final_code_hash');
       }
+      const receiptTail = await cdp.eval(`(async () => {
+        const res = await fetch('/api/v1/receipts?limit=1');
+        return await res.json();
+      })()`);
+      if (!receiptTail?.receipts?.length) throw new Error('Expected persisted Flow C receipt');
 
       // Slow task mid-run cancellation flow -> CANCELLED
       await cdp.eval(`(() => {
@@ -406,6 +416,11 @@ async function main() {
       await cdp.eval(`Array.from(document.querySelectorAll('button')).find((b) => b.textContent.includes('Cancel Job')).click()`);
       await cdp.waitFor(`document.body.innerText.includes('CANCELLED')`, 'CANCELLED terminal state rendered', 15000);
     });
+  } catch (err) {
+    if (backendBStderr.length) {
+      console.error('Backend B stderr tail:\n' + backendBStderr.join(''));
+    }
+    throw err;
   } finally {
     await waitExit(backendB);
     try {

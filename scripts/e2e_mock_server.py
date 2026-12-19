@@ -19,8 +19,9 @@ if str(ROOT / "src") not in sys.path:
 
 import verispec.api as api_mod
 from verispec.api import create_app
+from verispec.ast_lock import find_clangxx, find_libtooling_binary
 from verispec.inference import GenerationCancelled
-from verispec.sandbox import find_cpp_compiler
+from verispec.sandbox import find_cpp_compiler, verify_cpp_sanitized
 
 
 class _E2ELifecycleFakeModel:
@@ -141,6 +142,8 @@ class _E2ELifecycleFakeModel:
 def _real_linux_sandbox_ready() -> bool:
     if sys.platform != "linux" or not shutil.which("bwrap") or not find_cpp_compiler():
         return False
+    if not (find_clangxx() or find_libtooling_binary()):
+        return False
     try:
         p1 = subprocess.run(
             ["bwrap", "--unshare-user", "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "/bin/true"],
@@ -153,10 +156,14 @@ def _real_linux_sandbox_ready() -> bool:
                 ["systemd-run", "--user", "--scope", "--quiet", "/bin/true"],
                 capture_output=True, timeout=5, check=False, shell=False,
             )
-            return p2.returncode == 0
+            if p2.returncode != 0:
+                return False
+        else:
+            return False
+        asan_probe = verify_cpp_sanitized("int main() { return 0; }", "address", timeout_seconds=15, run_seconds=5)
+        return asan_probe.get("status") == "PASS"
     except OSError:
         return False
-    return False
 
 
 def _install_e2e_harness_runners() -> None:
@@ -208,11 +215,13 @@ def _install_e2e_harness_runners() -> None:
     def fake_boundary(spec: dict[str, Any], source: str, **_kw: Any) -> dict[str, Any]:
         return {"mode": "boundary", "status": "PASS", "vector_count": 9, "elapsed_seconds": 0.01}
 
-    def fake_ast(source: str, **_kw: Any) -> dict[str, Any]:
+    def fake_ast(source: str, **kw: Any) -> dict[str, Any]:
+        spec = kw.get("specification") or {}
+        fn = str(spec.get("function_name") or "clamp_value")
         return {
             "status": "PASS",
             "semantic_ast": True,
-            "functions": [{"name": "clamp_value", "definition": True}],
+            "functions": [{"name": fn, "definition": True}],
             "signature_mismatches": [],
             "elapsed_seconds": 0.01,
         }
