@@ -242,7 +242,7 @@ def detect_hardware_capabilities(
             "cpu_inference_baseline": bool(server_cfg and Path(server_cfg).is_file() and gguf_info.get("compatible")),
             "vulkan_acceleration": gpu_backends["backends"]["vulkan"],
             "sandbox_execution_ready": sandbox_ready,
-            "libtooling_ast_ready": bool(tools.get("clang++") or tools.get("clang++_configured") or shutil.which("clang++")),
+            "libtooling_ast_ready": bool(tools.get("clang++_configured") or tools.get("ast_lock_binary")),
             "z3_formal_ready": bool(tools.get("z3")),
         },
     }

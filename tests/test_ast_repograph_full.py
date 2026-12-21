@@ -455,7 +455,7 @@ int actual_fn(int v) { return v + 1; }
                 self.assertIn("prlimit", str(note))
 
         sample = Path(__file__).parent / "fixtures" / "native_sample.cpp"
-        if shutil.which("clang++"):
+        if find_clangxx():
             res = index_translation_unit(sample, timeout_seconds=15)
             self.assertIn("resource_limits_enforced", res)
 
