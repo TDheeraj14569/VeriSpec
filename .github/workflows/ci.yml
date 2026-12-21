@@ -238,7 +238,25 @@ jobs:
           PYTHON_DOTENV_DISABLED: "1"
         run: |
           $ErrorActionPreference = 'Stop'
-          python -m unittest discover -s tests -v
+          @'
+          import shutil, subprocess, sys
+          print("PATH clang++:", shutil.which("clang++"), "g++:", shutil.which("g++"))
+          proc = subprocess.run(
+              [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"],
+              stdout=subprocess.PIPE,
+              stderr=subprocess.STDOUT,
+              text=True,
+              encoding="utf-8",
+              errors="replace",
+              check=False,
+          )
+          sys.stdout.write(proc.stdout)
+          if proc.returncode != 0:
+              tail = "\n".join(proc.stdout.splitlines()[-80:])
+              escaped = tail.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+              print(f"::error title=Windows unittest failure::{escaped}")
+          sys.exit(proc.returncode)
+          '@ | python -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Validate 40-task VeriBench C++17 corpus on Windows
