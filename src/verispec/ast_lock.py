@@ -18,10 +18,50 @@ RECORD_KINDS = {"CXXRecordDecl", "RecordDecl", "EnumDecl"}
 _INCLUDE_RE = re.compile(r"^\s*#\s*include\s*[<\"]([^>\"]+)[>\"]", re.MULTILINE)
 
 
+_WIN_CLANGXX_PROBE_CACHE: dict[str, bool] = {}
+
+
+def _probe_windows_clangxx_ok(compiler: str) -> bool:
+    """Verify unconfigured Windows clang++ can parse C++17 standard headers without STL1000 mismatch."""
+    try:
+        st = Path(compiler).stat()
+        key = f"{compiler}:{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        key = compiler
+    cached = _WIN_CLANGXX_PROBE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    ok = False
+    try:
+        with tempfile.TemporaryDirectory(prefix="verispec-ast-probe-", ignore_cleanup_errors=True) as tmp:
+            probe_cpp = Path(tmp) / "probe.cpp"
+            probe_cpp.write_text("#include <vector>\nint verispec_ast_probe() { return 0; }\n", encoding="utf-8")
+            res = subprocess.run(
+                [compiler, "-x", "c++", "-std=c++17", "-fsyntax-only", str(probe_cpp)],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                shell=False,
+                check=False,
+            )
+            ok = res.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        ok = False
+    _WIN_CLANGXX_PROBE_CACHE[key] = ok
+    return ok
+
+
 def find_clangxx() -> str | None:
     configured = os.getenv("VERISPEC_CLANGXX", "").strip()
-    candidate = configured or shutil.which("clang++")
-    return str(Path(candidate).resolve()) if candidate and Path(candidate).is_file() else None
+    if configured:
+        return str(Path(configured).resolve()) if Path(configured).is_file() else None
+    candidate = shutil.which("clang++")
+    if not candidate or not Path(candidate).is_file():
+        return None
+    resolved = str(Path(candidate).resolve())
+    if os.name == "nt" and not _probe_windows_clangxx_ok(resolved):
+        return None
+    return resolved
 
 
 def find_libtooling_binary() -> str | None:

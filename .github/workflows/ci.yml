@@ -161,6 +161,55 @@ jobs:
           pip install --no-deps --no-build-isolation -e .
           pip check
 
+      - name: Locate or expose pre-installed Windows MinGW C++17 toolchain
+        id: check_mingw
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $gpp = (Get-Command g++ -ErrorAction SilentlyContinue).Source
+          $make = (Get-Command mingw32-make -ErrorAction SilentlyContinue).Source
+          $found = [bool]($gpp -and $make)
+          if (-not $found) {
+            $candidates = @(
+              'C:\mingw64\bin',
+              'C:\ProgramData\mingw64\mingw64\bin',
+              'C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin',
+              'C:\msys64\ucrt64\bin',
+              'C:\msys64\mingw64\bin',
+              'C:\Strawberry\c\bin'
+            )
+            foreach ($dir in $candidates) {
+              if ((Test-Path (Join-Path $dir 'g++.exe')) -and (Test-Path (Join-Path $dir 'mingw32-make.exe'))) {
+                Write-Output "Adding MinGW toolchain to GITHUB_PATH: $dir"
+                Add-Content -Path $env:GITHUB_PATH -Value $dir
+                $found = $true
+                break
+              }
+            }
+          }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value ("has_mingw=" + ($found.ToString().ToLowerInvariant()))
+
+      - name: Install MSYS2 UCRT64 MinGW C++17 toolchain when absent
+        if: steps.check_mingw.outputs.has_mingw != 'true'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-make
+
+      - name: Expose MSYS2 UCRT64 MinGW toolchain to PATH
+        if: steps.check_mingw.outputs.has_mingw != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path 'C:\msys64\ucrt64\bin\g++.exe') {
+            Add-Content -Path $env:GITHUB_PATH -Value 'C:\msys64\ucrt64\bin'
+          } else {
+            Write-Error 'Expected g++.exe in C:\msys64\ucrt64\bin after MSYS2 setup.'
+          }
+
       - name: Build native C++17 indexer & run CTest
         shell: pwsh
         run: |
@@ -183,16 +232,30 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
-      - name: Run Windows unittest suite & VeriBench checks
+      - name: Run Windows unittest suite
         shell: pwsh
         env:
           PYTHON_DOTENV_DISABLED: "1"
         run: |
           $ErrorActionPreference = 'Stop'
-          python -m unittest discover -s tests -q
+          python -m unittest discover -s tests -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Validate 40-task VeriBench C++17 corpus on Windows
+        shell: pwsh
+        env:
+          PYTHON_DOTENV_DISABLED: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
           python -m verispec.benchmark_validation
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run OracleTrust microbenchmark & CLI checks on Windows
+        shell: pwsh
+        env:
+          PYTHON_DOTENV_DISABLED: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
           python -m verispec bench-oracletrust
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m verispec config > $null

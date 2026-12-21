@@ -627,6 +627,41 @@ class AuditV3HardeningAndCorrectnessTests(unittest.TestCase):
             exported = export_benchmarks_directory(base_dir=Path(tmp) / "bench_isolated")
             self.assertEqual(exported["total_tasks"], 40)
 
+    def test_windows_compiler_probing_rejects_broken_drivers(self) -> None:
+        from verispec import ast_lock, sandbox
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_clang = Path(tmp) / "clang++.exe"
+            fake_gpp = Path(tmp) / "g++.exe"
+            fake_clang.write_bytes(b"")
+            fake_gpp.write_bytes(b"")
+            sandbox._WIN_COMPILER_PROBE_CACHE.clear()
+            ast_lock._WIN_CLANGXX_PROBE_CACHE.clear()
+            with (
+                mock.patch("verispec.sandbox.os.name", "nt"),
+                mock.patch("verispec.sandbox.shutil.which", side_effect=[str(fake_clang), str(fake_gpp), None]),
+                mock.patch("verispec.sandbox._probe_windows_compiler_ok", side_effect=[False, True]),
+                mock.patch.dict(os.environ, {"VERISPEC_CPP_COMPILER": ""}, clear=False),
+            ):
+                self.assertEqual(sandbox.find_cpp_compiler(), str(fake_gpp))
+            sandbox._WIN_COMPILER_PROBE_CACHE.clear()
+            with (
+                mock.patch("verispec.sandbox.os.name", "nt"),
+                mock.patch("verispec.sandbox.shutil.which", side_effect=[str(fake_clang), None, None]),
+                mock.patch("verispec.sandbox._probe_windows_compiler_ok", return_value=False),
+                mock.patch.dict(os.environ, {"VERISPEC_CPP_COMPILER": ""}, clear=False),
+            ):
+                self.assertIsNone(sandbox.find_cpp_compiler())
+
+            # find_clangxx also rejects unconfigured broken Windows clang++ when probe fails
+            with (
+                mock.patch("verispec.ast_lock.os.name", "nt"),
+                mock.patch("verispec.ast_lock.shutil.which", return_value=str(fake_clang)),
+                mock.patch("verispec.ast_lock._probe_windows_clangxx_ok", return_value=False),
+                mock.patch.dict(os.environ, {"VERISPEC_CLANGXX": ""}, clear=False),
+            ):
+                self.assertIsNone(ast_lock.find_clangxx())
+
 
 if __name__ == "__main__":
     unittest.main()

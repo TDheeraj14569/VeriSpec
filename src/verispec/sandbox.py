@@ -191,10 +191,11 @@ def find_cpp_compiler() -> str | None:
     ]
     if not candidates:
         return None
-    if os.name == "nt" and len(candidates) > 1:
+    if os.name == "nt":
         for cand in candidates:
             if _probe_windows_compiler_ok(cand):
                 return cand
+        return None
     return candidates[0]
 
 
@@ -202,7 +203,7 @@ _WIN_COMPILER_PROBE_CACHE: dict[str, bool] = {}
 
 
 def _probe_windows_compiler_ok(compiler: str) -> bool:
-    """Cached syntax probe on Windows to avoid broken LLVM+MSVC STL1000 mismatches when g++ works."""
+    """Cached compile+link probe on Windows to reject broken STL1000 or unlinked LLVM drivers."""
     try:
         st = Path(compiler).stat()
         key = f"{compiler}:{st.st_mtime_ns}:{st.st_size}"
@@ -215,16 +216,17 @@ def _probe_windows_compiler_ok(compiler: str) -> bool:
     try:
         with tempfile.TemporaryDirectory(prefix="verispec-cprobe-", ignore_cleanup_errors=True) as tmp:
             probe_cpp = Path(tmp) / "probe.cpp"
+            probe_exe = Path(tmp) / "probe.exe"
             probe_cpp.write_text("#include <vector>\n#include <iostream>\nint main(){return 0;}\n", encoding="utf-8")
             res = subprocess.run(
-                [compiler, "-std=c++17", "-fsyntax-only", str(probe_cpp)],
+                [compiler, "-std=c++17", "-O0", str(probe_cpp), "-o", str(probe_exe)],
                 capture_output=True,
                 text=True,
-                timeout=8,
+                timeout=12,
                 shell=False,
                 check=False,
             )
-            ok = res.returncode == 0
+            ok = res.returncode == 0 and probe_exe.is_file()
     except (OSError, subprocess.TimeoutExpired):
         ok = False
     _WIN_COMPILER_PROBE_CACHE[key] = ok
