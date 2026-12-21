@@ -239,21 +239,24 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           @'
-          import shutil, subprocess, sys
-          print("PATH clang++:", shutil.which("clang++"), "g++:", shutil.which("g++"))
+          import re, shutil, subprocess, sys
+          print("PATH clang++:", shutil.which("clang++"), "g++:", shutil.which("g++"), flush=True)
           proc = subprocess.run(
-              [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"],
+              [sys.executable, "-u", "-m", "unittest", "discover", "-s", "tests", "-v"],
               stdout=subprocess.PIPE,
-              stderr=subprocess.STDOUT,
+              stderr=subprocess.PIPE,
               text=True,
               encoding="utf-8",
               errors="replace",
               check=False,
           )
           sys.stdout.write(proc.stdout)
+          sys.stderr.write(proc.stderr)
           if proc.returncode != 0:
-              tail = "\n".join(proc.stdout.splitlines()[-80:])
-              escaped = tail.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+              text = proc.stderr
+              m = re.search(r"={10,}\n(?:ERROR|FAIL):.*", text, re.DOTALL)
+              summary = m.group(0) if m else "\n".join(text.splitlines()[-80:])
+              escaped = summary[:3500].replace("%", "%25").replace("\r", "").replace("\n", "%0A")
               print(f"::error title=Windows unittest failure::{escaped}")
           sys.exit(proc.returncode)
           '@ | python -
