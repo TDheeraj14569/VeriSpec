@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -13,11 +14,11 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import urlparse
 from uuid import uuid4
 
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
@@ -26,7 +27,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from . import __version__
 from .ast_lock import validate_generated_against_index
-from .config import load_config, load_workspace_dotenv
+from .config import configure_logging, load_config, load_workspace_dotenv
 from .database import Database
 from .hardware import detect_hardware_capabilities
 from .inference import GenerationCancelled, LlamaCppAdapter, ModelUnavailable
@@ -44,7 +45,7 @@ from .oracletrust import classify_evidence, classify_fault_contamination
 from .oracletrust_engine import analyze_provenance_graph, generate_counterfactual_challenges, run_fault_contamination_experiment
 from .oracletrust_eval import run_oracletrust_baseline_comparison
 from .proofcraft import check_integer_property
-from .receipt import build_proof_receipt
+from .receipt import build_proof_receipt, finalize_receipt_digest, verify_receipt_digest
 from .repair import bounded_repair, rollback_revision
 from .repograph import analyze_impact, index_repository, retrieve_relevant_context
 from .resources import ResourceCoordinator, ResourceUnavailable
@@ -170,6 +171,11 @@ class FaultExperimentRequest(BaseModel):
     timeout_seconds: int = Field(default=30, ge=1, le=120)
 
 
+class StrataRouteCompareRequest(BaseModel):
+    budget_seconds: float = Field(default=120.0, ge=1.0, le=600.0)
+    seed: int = Field(default=42, ge=-(2**31), le=2**31 - 1)
+
+
 class StructuredOutputInvalid(ValueError):
     """A bounded schema-retry failure containing field names only, never model text."""
 
@@ -190,6 +196,7 @@ def _host_from_trusted_entry(entry: str) -> str:
 
 def create_app(db_path: str | Path | None = None) -> FastAPI:
     runtime_config = load_config()
+    configure_logging(runtime_config.app)
     database = Database(db_path or runtime_config.app.db_path)
     model_cfg = runtime_config.model
     model = LlamaCppAdapter(
@@ -219,16 +226,34 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             orphan_rows = connection.execute(
                 f"SELECT id, state FROM jobs WHERE state IN ({placeholders})", non_terminal
             ).fetchall()
-            if orphan_rows:
+            for orphan in orphan_rows:
+                rec_receipt = finalize_receipt_digest({
+                    "receipt_schema_version": "verispec-receipt-v2",
+                    "receipt_id": str(uuid4()),
+                    "task_id": orphan["id"],
+                    "job_id": orphan["id"],
+                    "created_at": recovered_at,
+                    "status": ReceiptStatus.FAILED.value,
+                    "scope": recovery_msg,
+                    "executed_checks": [],
+                    "skipped_checks": ["interrupted by server restart"],
+                    "known_limitations": [recovery_msg],
+                    "reason": recovery_msg,
+                })
                 connection.execute(
-                    f"UPDATE jobs SET state=?, error=?, updated_at=?, progress_json=? WHERE state IN ({placeholders})",
+                    "UPDATE jobs SET state=?, result_json=?, error=?, updated_at=?, progress_json=? WHERE id=?",
                     (
                         JobState.FAILED.value,
+                        json.dumps({"receipt": rec_receipt, "error": recovery_msg}),
                         recovery_msg,
                         recovered_at,
                         json.dumps({"phase": "interrupted", "message": recovery_msg, "percent": 100}),
-                        *non_terminal,
+                        orphan["id"],
                     ),
+                )
+                connection.execute(
+                    "INSERT INTO receipts VALUES (?, ?, ?, ?, ?)",
+                    (rec_receipt["receipt_id"], orphan["id"], rec_receipt["status"], json.dumps(rec_receipt), recovered_at),
                 )
         for orphan in orphan_rows:
             database.audit("job_startup_recovery", {"job_id": orphan["id"], "previous_state": orphan["state"]})
@@ -253,15 +278,80 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     extra_hosts = [h.strip() for h in os.getenv("VERISPEC_ALLOWED_HOSTS", "").split(",") if h.strip()]
     trusted_hosts.extend(extra_hosts)
     allowed_origin_hosts = {_host_from_trusted_entry(h) for h in trusted_hosts}
+    explicit_dev_origins = {
+        ("http", "127.0.0.1", 5173),
+        ("http", "localhost", 5173),
+        ("http", "::1", 5173),
+    }
+    for raw_orig in os.getenv("VERISPEC_ALLOWED_ORIGINS", "").split(","):
+        cleaned_orig = raw_orig.strip()
+        if not cleaned_orig:
+            continue
+        parsed_o = urlparse(cleaned_orig)
+        if parsed_o.scheme and parsed_o.hostname:
+            o_port = parsed_o.port or (443 if parsed_o.scheme.lower() == "https" else 80)
+            explicit_dev_origins.add((parsed_o.scheme.lower(), parsed_o.hostname.lower(), o_port))
+
+    def _request_origin_tuple(req: Request) -> tuple[str, str, int]:
+        scheme = (req.url.scheme or "http").lower()
+        host_hdr = req.headers.get("host", "").strip()
+        if host_hdr:
+            parsed_hdr = urlparse(f"{scheme}://{host_hdr}")
+            r_host = (parsed_hdr.hostname or req.url.hostname or "").lower()
+            r_port = parsed_hdr.port or (443 if scheme == "https" else 80)
+            return scheme, r_host, r_port
+        r_host = (req.url.hostname or "").lower()
+        r_port = req.url.port or (443 if scheme == "https" else 80)
+        return scheme, r_host, r_port
+
+    @app.middleware("http")
+    async def enforce_operator_auth_middleware(request: Request, call_next):
+        """Enforce operator authentication globally across all API routes when token/strict/remote mode applies."""
+        path = request.url.path
+        if request.method == "OPTIONS" or path == "/api/v1/health" or not path.startswith("/api/"):
+            return await call_next(request)
+        configured_token = os.getenv("VERISPEC_OPERATOR_TOKEN", "").strip()
+        strict_mode = (
+            os.getenv("VERISPEC_REQUIRE_OPERATOR_TOKEN", "").strip().lower() in {"1", "true", "yes"}
+            or os.getenv("VERISPEC_ENV", "").strip().casefold() == "production"
+        )
+        client_host = (request.client.host if request.client else "") or ""
+        loopback_hosts = {"127.0.0.1", "::1", "localhost"}
+        if os.getenv("VERISPEC_TESTING") == "1":
+            loopback_hosts.add("testclient")
+        is_remote_client = client_host not in loopback_hosts
+        if configured_token or strict_mode or is_remote_client:
+            if not configured_token:
+                return JSONResponse(
+                    {"detail": "VERISPEC_OPERATOR_TOKEN must be configured when strict or remote operator authentication is active."},
+                    status_code=403,
+                )
+            supplied = request.headers.get("X-VeriSpec-Operator-Token", "").strip()
+            if not hmac.compare_digest(supplied.encode("utf-8"), configured_token.encode("utf-8")):
+                return JSONResponse(
+                    {"detail": "This operation requires a valid X-VeriSpec-Operator-Token header."},
+                    status_code=403,
+                )
+        return await call_next(request)
 
     @app.middleware("http")
     async def reject_foreign_origin(request: Request, call_next):
-        """Block cross-origin browser writes (CSRF / DNS rebinding) on local loopback service."""
+        """Block cross-origin browser writes matching strict (scheme, host, port) CSRF / DNS-rebinding policy."""
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             origin = request.headers.get("origin")
-            if origin:
-                host = (urlparse(origin).hostname or "").lower()
-                if host not in allowed_origin_hosts:
+            if origin is not None:
+                parsed_orig = urlparse(origin)
+                o_scheme = (parsed_orig.scheme or "").lower()
+                o_host = (parsed_orig.hostname or "").lower()
+                try:
+                    o_port = parsed_orig.port or (443 if o_scheme == "https" else 80)
+                except ValueError:
+                    return JSONResponse({"detail": "Cross-origin requests are not allowed."}, status_code=403)
+                req_tuple = _request_origin_tuple(request)
+                allowed_tuple = (o_scheme, o_host, o_port) in explicit_dev_origins or (
+                    (o_scheme, o_host, o_port) == req_tuple and o_host in allowed_origin_hosts
+                )
+                if o_scheme not in {"http", "https"} or not o_host or not allowed_tuple:
                     return JSONResponse({"detail": "Cross-origin requests are not allowed."}, status_code=403)
         return await call_next(request)
 
@@ -272,7 +362,18 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.get("/api/v1/health")
     def health() -> dict:
-        return {"status": "ok", "version": __version__, "database": "initialized"}
+        token_configured = bool(os.getenv("VERISPEC_OPERATOR_TOKEN", "").strip())
+        strict_mode = (
+            os.getenv("VERISPEC_REQUIRE_OPERATOR_TOKEN", "").strip().lower() in {"1", "true", "yes"}
+            or os.getenv("VERISPEC_ENV", "").strip().casefold() == "production"
+        )
+        return {
+            "status": "ok",
+            "version": __version__,
+            "database": "initialized",
+            "operator_token_configured": token_configured,
+            "operator_token_required": bool(token_configured or strict_mode),
+        }
 
     @app.get("/api/v1/system-info")
     def system_info() -> dict:
@@ -376,7 +477,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return {"specification_id": specification_id, "validation_state": "VALIDATED",
                 "reviewer": payload.reviewer, "reviewed_at": reviewed_at,
                 "review_trust_boundary": trust_boundary,
-                "authenticated_identity": trust_boundary == "local_operator_token_verified"}
+                "authenticated_identity": trust_boundary in {"local_operator_token_verified", "remote_operator_token_verified"}}
 
     @app.post("/api/v1/oracletrust/evidence", status_code=201)
     def add_evidence(payload: EvidenceCreate) -> dict:
@@ -397,20 +498,38 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 "metadata_warnings": meta_warnings}
 
     @app.get("/api/v1/oracletrust/evidence")
-    def list_oracle_evidence(limit: int = 200) -> dict:
+    def list_oracle_evidence(limit: int = 200, offset: int = 0) -> dict:
         if not 1 <= limit <= 500:
             raise HTTPException(status_code=422, detail="limit must be between 1 and 500.")
+        if not 0 <= offset <= 100_000:
+            raise HTTPException(status_code=422, detail="offset must be between 0 and 100000.")
+        edge_cap = 2000
         with database.connect() as connection:
-            rows = connection.execute("SELECT * FROM evidence_nodes ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+            total_count = int(connection.execute("SELECT COUNT(*) FROM evidence_nodes").fetchone()[0])
+            rows = connection.execute(
+                "SELECT * FROM evidence_nodes ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                (limit, offset),
+            ).fetchall()
             identifiers = [row["id"] for row in rows]
             edges: list[sqlite3.Row] = []
             if identifiers:
                 placeholders = ",".join("?" for _ in identifiers)
-                edges = connection.execute(f"SELECT * FROM evidence_relationships WHERE source_node IN ({placeholders}) "
-                    f"OR target_node IN ({placeholders}) ORDER BY created_at DESC", (*identifiers, *identifiers)).fetchall()
+                edges = connection.execute(
+                    f"SELECT * FROM evidence_relationships WHERE source_node IN ({placeholders}) "
+                    f"OR target_node IN ({placeholders}) ORDER BY created_at DESC LIMIT ?",
+                    (*identifiers, *identifiers, edge_cap + 1),
+                ).fetchall()
+        edges_truncated = len(edges) > edge_cap
+        if edges_truncated:
+            edges = edges[:edge_cap]
+        edges_by_node: dict[str, list[sqlite3.Row]] = {}
+        for edge in edges:
+            edges_by_node.setdefault(edge["source_node"], []).append(edge)
+            if edge["target_node"] != edge["source_node"]:
+                edges_by_node.setdefault(edge["target_node"], []).append(edge)
         nodes = []
         for row in rows:
-            related = [edge for edge in edges if edge["source_node"] == row["id"] or edge["target_node"] == row["id"]]
+            related = edges_by_node.get(row["id"], [])
             nodes.append({"node_id": row["id"], "node_type": row["node_type"], "content": row["content"],
                 "source": row["source"], "source_path": row["source_path"], "line_reference": row["line_reference"],
                 "content_hash": row["content_hash"], "version": row["version"], "created_at": row["created_at"],
@@ -422,7 +541,15 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             "justification": edge["justification"], "evidence_reference": edge["evidence_reference"],
             "validation_state": edge["validation_state"], "reviewer": edge["reviewer"],
             "review_note": edge["review_note"], "created_at": edge["created_at"]} for edge in edges]
-        return {"evidence": nodes, "relationships": relationships, "limit": limit}
+        return {
+            "evidence": nodes,
+            "relationships": relationships,
+            "limit": limit,
+            "offset": offset,
+            "total_count": total_count,
+            "has_more": offset + len(nodes) < total_count,
+            "edges_truncated": edges_truncated,
+        }
 
     @app.post("/api/v1/oracletrust/evidence/{node_id}/validate")
     def validate_evidence(node_id: str, payload: EvidenceValidationRequest, request: Request) -> dict:
@@ -438,7 +565,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         database.audit("evidence_human_reviewed", {"node_id": node_id, "reviewer": payload.reviewer, "boundary": trust_boundary})
         return {"node_id": node_id, "validation_state": "VALIDATED", "reviewer": payload.reviewer,
                 "review_trust_boundary": trust_boundary,
-                "authenticated_identity": trust_boundary == "local_operator_token_verified"}
+                "authenticated_identity": trust_boundary in {"local_operator_token_verified", "remote_operator_token_verified"}}
 
     @app.post("/api/v1/oracletrust/relationships", status_code=201)
     def add_relationship(payload: RelationshipCreate) -> dict:
@@ -467,7 +594,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         database.audit("relationship_human_reviewed", {"relationship_id": relationship_id, "reviewer": payload.reviewer, "boundary": trust_boundary})
         return {"relationship_id": relationship_id, "validation_state": "VALIDATED", "reviewer": payload.reviewer,
                 "review_trust_boundary": trust_boundary,
-                "authenticated_identity": trust_boundary == "local_operator_token_verified"}
+                "authenticated_identity": trust_boundary in {"local_operator_token_verified", "remote_operator_token_verified"}}
 
     def _run_oracletrust_context(evidence_ids: list[str] | None, *, strict_missing: bool = False) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
         """Shared provenance-graph loader and classifier used consistently across analyze, jobs, and counterfactuals."""
@@ -546,22 +673,55 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def fault_contamination(payload: FaultContaminationRequest) -> dict:
         data = payload.model_dump()
         contract_id = data.pop("independent_contract_node_id")
+        spec_id = data.pop("specification_id", None)
+        spec_obj = load_specification(spec_id, require_review=True) if spec_id else None
         trusted_contract = False
+        contract_scope_matched: bool | None = None
         if contract_id:
             with database.connect() as connection:
-                row = connection.execute("SELECT node_type, validation_state, origin, metadata_json FROM evidence_nodes WHERE id=?", (contract_id,)).fetchone()
+                row = connection.execute(
+                    "SELECT node_type, validation_state, origin, metadata_json FROM evidence_nodes WHERE id=?",
+                    (contract_id,),
+                ).fetchone()
+                invalidated = (
+                    connection.execute(
+                        "SELECT 1 FROM evidence_relationships "
+                        "WHERE target_node=? AND relationship_type IN ('INVALIDATES', 'CONTRADICTS') "
+                        "AND validation_state='VALIDATED' LIMIT 1",
+                        (contract_id,),
+                    ).fetchone()
+                    is not None
+                )
             if not row:
                 raise HTTPException(status_code=422, detail="Independent contract evidence node was not found.")
-            metadata = json.loads(row["metadata_json"])
+            metadata = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
             review = metadata.get("human_review")
-            trusted_contract = (row["node_type"] == "CONTRACT" and row["validation_state"] == "VALIDATED"
-                                and row["origin"] == "human_review" and isinstance(review, dict)
-                                and bool(review.get("reviewer")) and bool(review.get("review_note")))
+            scope_ok = True
+            if spec_obj is not None and spec_id is not None:
+                meta_spec = str(metadata.get("specification_id") or "").strip()
+                spec_fn = str(spec_obj.get("function_name") or "").strip()
+                meta_fn = str(metadata.get("function_name") or "").strip()
+                scope_ok = (meta_spec == spec_id) and (not spec_fn or meta_fn == spec_fn)
+                contract_scope_matched = scope_ok
+            trusted_contract = (
+                row["node_type"] == "CONTRACT"
+                and row["validation_state"] == "VALIDATED"
+                and row["origin"] == "human_review"
+                and isinstance(review, dict)
+                and bool(review.get("reviewer"))
+                and bool(review.get("review_note"))
+                and not invalidated
+                and scope_ok
+            )
         result = classify_fault_contamination(**data, independent_contract=trusted_contract)
-        return {"classification": result.classification.value, "rationale": result.rationale,
-                "mode": "classification_only_no_sandbox_execution",
-                "independent_contract_node_id": contract_id if trusted_contract else None,
-                "analysis_scope": "classifies caller-supplied compile and test outcomes; use /api/v1/oracletrust/fault-experiment for real sandbox execution"}
+        return {
+            "classification": result.classification.value,
+            "rationale": result.rationale,
+            "mode": "classification_only_no_sandbox_execution",
+            "independent_contract_node_id": contract_id if trusted_contract else None,
+            "contract_scope_matched": contract_scope_matched,
+            "analysis_scope": "classifies caller-supplied compile and test outcomes; use /api/v1/oracletrust/fault-experiment for real sandbox execution",
+        }
 
     @app.post("/api/v1/repositories/index", dependencies=[Depends(enforce_configured_operator_token)])
     def repository_index(payload: RepoIndexRequest) -> dict:
@@ -572,7 +732,12 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=403, detail="Repository path must remain under the VeriSpec workspace without symlinks.")
         if not target.is_dir():
             raise HTTPException(status_code=404, detail="Repository directory not found.")
-        result = index_repository(target, max_files=runtime_config.verification.repograph_max_files)
+        try:
+            with app.state.resources.track("repograph_index") as measurements:
+                result = index_repository(target, max_files=runtime_config.verification.repograph_max_files)
+        except ResourceUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        result["resource_measurements"] = measurements
         result["repository_id"] = str(uuid4())
         with database.connect() as connection:
             connection.execute("INSERT INTO repositories VALUES (?, ?, ?, ?, ?, ?)",
@@ -902,7 +1067,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                         "Every source_references entry must be a string, never an object; for citations use evidence_id=<exact node_id from the original Supported claims JSON>; source=<source>. Never use content_hash as an evidence ID. "
                         "Keep consequential ambiguity explicit. Required outer keys are specification, explanation, assumptions, "
                         "approach, complexity, source_code, potential_risks, recommended_tests. Do not include extra keys or markdown.\n"
-                        "Original user request:\n" + payload.request)
+                        "Original user request:\n" + payload.request +
+                        target_spec_context +
+                        "\n\nSupported claims JSON:\n" +
+                        json.dumps(evidence_analysis["supported_claims"], ensure_ascii=False, sort_keys=True))
                     generated = generate_json(correction)
                     if cancelled():
                         return
@@ -1112,7 +1280,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     scoped_fp = payload.formal_property.model_copy(update={"specification_id": outer_spec_id})
                     with database.connect() as connection:
                         ok, bind_err, _ = validate_proofcraft_contract_binding(connection, scoped_fp, specification_json)
-                    if (scoped_fp.assumptions or scoped_fp.array_bounds) and not ok:
+                    if (scoped_fp.assumptions or scoped_fp.array_bounds or scoped_fp.independent_contract_node_id) and not ok:
                         return {
                             "requirement": scoped_fp.requirement,
                             "formal_property": scoped_fp.property_expression,
@@ -1257,12 +1425,12 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 raise HTTPException(status_code=422, detail="One or more selected OracleTrust evidence identifiers were not found.")
         job_id = str(uuid4())
         cancel_event = threading.Event()
-        with database.connect() as connection:
-            connection.execute("INSERT INTO jobs(id,state,request_json,created_at,updated_at,progress_json) VALUES(?,?,?,?,?,?)",
-                               (job_id, JobState.CREATED.value, effective_payload.model_dump_json(), now(), now(),
-                                json.dumps({"phase": "queued", "message": "Job queued.", "percent": 0})))
         app.state.cancel_events[job_id] = cancel_event
         try:
+            with database.connect() as connection:
+                connection.execute("INSERT INTO jobs(id,state,request_json,created_at,updated_at,progress_json) VALUES(?,?,?,?,?,?)",
+                                   (job_id, JobState.CREATED.value, effective_payload.model_dump_json(), now(), now(),
+                                    json.dumps({"phase": "queued", "message": "Job queued.", "percent": 0})))
             database.audit("job_created", {"job_id": job_id})
             background.add_task(run_job, job_id, effective_payload, cancel_event)
         except Exception:
@@ -1333,6 +1501,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         source_hash = hashlib.sha256(source.encode("utf-8")).hexdigest()
         if source_hash != original_receipt.get("final_code_hash"):
             raise HTTPException(status_code=409, detail="Persisted source does not match the original ProofReceipt hash.")
+        if not verify_receipt_digest(original_receipt):
+            raise HTTPException(status_code=409, detail="Original ProofReceipt integrity digest does not match its contents.")
         if original_receipt.get("task_id") != job_id or original_check != original_receipt.get("compile_and_run"):
             raise HTTPException(status_code=409, detail="Generation result and original ProofReceipt do not contain the same job and compile/run evidence.")
         specification_id = specification.get("specification_id")
@@ -1408,6 +1578,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             "known_limitations": ["Replay reproduces only the compile/run action recorded by the original generation job.",
                                   "No caller-authored behavioral test suite was part of the original job artifact.",
                                   "A matching process outcome does not prove semantic correctness."]}
+        finalize_receipt_digest(replay_receipt)
         with database.connect() as connection:
             connection.execute("INSERT INTO receipts VALUES (?, ?, ?, ?, ?)",
                 (receipt_id, job_id, replay_status, json.dumps(replay_receipt), now()))
@@ -1523,29 +1694,29 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                                              time_budget_seconds=getattr(payload, "time_budget_seconds", 120))
                           if mode == "mutation" else
                           run_unit_suite(spec, payload.source, cases, timeout_seconds=payload.timeout_seconds))
+                if mode == "unit" and payload.minimize_failures and result.get("status") == "FAILED":
+                    failing_index = next((i for i, item in enumerate(result.get("case_results", [])) if item["status"] == "FAIL"), None)
+                    if failing_index is not None:
+                        original_case = cases[failing_index]
+
+                        def failure_probe(candidate: dict) -> str | None:
+                            candidate_result = run_unit_suite(spec, payload.source, [candidate],
+                                                              timeout_seconds=payload.timeout_seconds)
+                            if candidate_result["status"] == "FAILED":
+                                return "assertion_failure"
+                            if candidate_result["status"] == "FAILED_RUNTIME":
+                                return "runtime_failure"
+                            return None
+
+                        reduction = minimize_test_case(original_case, failure_probe,
+                                                       attempt_budget=eff_min_budget)
+                        result["counterexample_reduction"] = reduction
+                        if reduction["status"] == "REDUCED":
+                            result["counterexample_id"] = str(uuid4())
         except (ResourceUnavailable, TestOracleError) as exc:
             raise HTTPException(status_code=503 if isinstance(exc, ResourceUnavailable) else 422,
                                 detail=str(exc)) from exc
         result["resource_measurements"] = measurements
-        if mode == "unit" and payload.minimize_failures and result.get("status") == "FAILED":
-            failing_index = next((i for i, item in enumerate(result.get("case_results", [])) if item["status"] == "FAIL"), None)
-            if failing_index is not None:
-                original_case = cases[failing_index]
-
-                def failure_probe(candidate: dict) -> str | None:
-                    candidate_result = run_unit_suite(spec, payload.source, [candidate],
-                                                      timeout_seconds=payload.timeout_seconds)
-                    if candidate_result["status"] == "FAILED":
-                        return "assertion_failure"
-                    if candidate_result["status"] == "FAILED_RUNTIME":
-                        return "runtime_failure"
-                    return None
-
-                reduction = minimize_test_case(original_case, failure_probe,
-                                               attempt_budget=eff_min_budget)
-                result["counterexample_reduction"] = reduction
-                if reduction["status"] == "REDUCED":
-                    result["counterexample_id"] = str(uuid4())
         persist_test_run(payload.specification_id, mode, result)
         if result.get("counterexample_id"):
             reduction = result["counterexample_reduction"]
@@ -1597,8 +1768,12 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def run_metamorphic_tests(payload: MetamorphicSuiteRequest) -> dict:
         spec = load_specification(payload.specification_id, require_review=True)
         try:
-            generated = generate_integer_examples([item.model_dump() for item in payload.parameter_ranges],
-                                                   examples=payload.examples, seed=payload.seed)
+            generated = generate_integer_examples(
+                [item.model_dump() for item in payload.parameter_ranges],
+                examples=payload.examples,
+                seed=payload.seed,
+                parameter_types=spec.get("parameter_types"),
+            )
             transforms = [item.model_dump() for item in payload.transformations]
             transformed = []
             for args in generated:
@@ -1862,11 +2037,20 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def fault_contamination_experiment(payload: FaultExperimentRequest) -> dict:
         spec = load_specification(payload.specification_id, require_review=True)
         trusted_contract = False
-        contract_scope_matched = True
+        contract_scope_matched: bool | None = None
         if payload.independent_contract_node_id:
             with database.connect() as connection:
                 row = connection.execute("SELECT node_type,validation_state,origin,metadata_json FROM evidence_nodes WHERE id=?",
                                          (payload.independent_contract_node_id,)).fetchone()
+                invalidated = (
+                    connection.execute(
+                        "SELECT 1 FROM evidence_relationships "
+                        "WHERE target_node=? AND relationship_type IN ('INVALIDATES', 'CONTRADICTS') "
+                        "AND validation_state='VALIDATED' LIMIT 1",
+                        (payload.independent_contract_node_id,),
+                    ).fetchone()
+                    is not None
+                )
             if not row:
                 raise HTTPException(status_code=422, detail="Independent contract evidence node was not found.")
             meta = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
@@ -1882,6 +2066,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 and isinstance(review, dict)
                 and bool(review.get("reviewer"))
                 and bool(review.get("review_note"))
+                and not invalidated
                 and contract_scope_matched
             )
         try:
@@ -1961,9 +2146,15 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         result["resource_measurements"] = measurements
         return persist_test_run(payload.specification_id, "rapidcheck", result)
 
-    @app.post("/api/v1/strataroute/compare")
-    def strataroute_compare(budget_seconds: float = 120.0, seed: int = 42) -> dict:
-        return compare_planner_strategies(budget_seconds=budget_seconds, seed=seed)
+    @app.post("/api/v1/strataroute/compare", dependencies=[Depends(enforce_configured_operator_token)])
+    def strataroute_compare(
+        budget_seconds: float = Query(default=120.0, ge=1.0, le=600.0),
+        seed: int = Query(default=42, ge=-(2**31), le=2**31 - 1),
+        payload: Annotated[StrataRouteCompareRequest | None, Body()] = None,
+    ) -> dict:
+        eff_budget = payload.budget_seconds if payload is not None else budget_seconds
+        eff_seed = payload.seed if payload is not None else seed
+        return compare_planner_strategies(budget_seconds=eff_budget, seed=eff_seed)
 
     @app.get("/api/v1/benchmarks")
     def benchmarks() -> dict:

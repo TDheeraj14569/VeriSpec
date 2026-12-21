@@ -21,6 +21,7 @@ os.environ.setdefault("VERISPEC_TESTING", "1")
 from fastapi.testclient import TestClient
 
 from verispec.api import create_app
+from verispec.receipt import finalize_receipt_digest
 from verispec.sandbox import find_cpp_compiler, run_libfuzzer, verify_cpp, verify_cpp_sanitized
 from verispec.testoracle import run_generated_property_suite, run_rapidcheck_suite, run_unit_suite
 from verispec.veribench_tasks import evaluate_development_task, get_development_task
@@ -114,9 +115,9 @@ int main() { return 77; }
                 source = "int main() { return 0; }"
                 source_hash = hashlib.sha256(source.encode("utf-8")).hexdigest()
                 original_check = {"status": "PASS", "exit_code": 0}
-                original_receipt = {"receipt_id": receipt_id, "task_id": job_id,
+                original_receipt = finalize_receipt_digest({"receipt_id": receipt_id, "task_id": job_id,
                     "status": "PARTIALLY_VERIFIED", "specification_hash": specification["content_hash"],
-                    "final_code_hash": source_hash, "compile_and_run": original_check}
+                    "final_code_hash": source_hash, "compile_and_run": original_check})
                 request = {"request": "Run a zero-exit program.", "language": "C++", "language_standard": "C++17",
                            "time_budget_seconds": 30, "evidence_ids": []}
                 result = {"specification": specification, "source_code": source,

@@ -1,14 +1,42 @@
 """Validated YAML + environment configuration loader for VeriSpec."""
 from __future__ import annotations
 
+import logging
 import os
 import platform
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
 import yaml
 from dotenv import dotenv_values
 from pydantic import BaseModel, ConfigDict, Field
+
+
+def configure_logging(app_cfg: AppConfig) -> logging.Logger:
+    """Wire configured app.log_level and app.log_dir with bounded rotation (non-fatal on read-only paths)."""
+    logger = logging.getLogger("verispec")
+    level_name = str(app_cfg.log_level or "INFO").strip().upper()
+    level = getattr(logging, level_name, logging.INFO)
+    logger.setLevel(level)
+    logging.getLogger().setLevel(level)
+    if app_cfg.log_dir:
+        try:
+            log_dir = Path(app_cfg.log_dir)
+            log_dir.mkdir(parents=True, exist_ok=True)
+            log_file = (log_dir / "verispec.log").resolve()
+            has_handler = any(
+                isinstance(h, RotatingFileHandler) and Path(getattr(h, "baseFilename", "")) == log_file
+                for h in logger.handlers
+            )
+            if not has_handler:
+                handler = RotatingFileHandler(log_file, maxBytes=5_000_000, backupCount=3, encoding="utf-8")
+                handler.setLevel(level)
+                handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+                logger.addHandler(handler)
+        except OSError:
+            pass
+    return logger
 
 
 def load_workspace_dotenv(dotenv_path: Path | None = None) -> None:

@@ -11,7 +11,7 @@ from typing import Any
 import uvicorn
 
 from .ast_lock import index_translation_unit
-from .config import load_config, load_workspace_dotenv
+from .config import configure_logging, load_config, load_workspace_dotenv
 from .hardware import detect_hardware_capabilities
 from .proofcraft import check_integer_property
 from .repograph import index_repository
@@ -67,6 +67,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command in (None, "serve"):
         cfg = load_config()
+        configure_logging(cfg.app)
         host = getattr(args, "host", None) or cfg.app.host
         port = getattr(args, "port", None) or cfg.app.port
         if host not in {"127.0.0.1", "localhost", "::1", "[::1]"}:

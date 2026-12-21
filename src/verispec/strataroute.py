@@ -115,7 +115,13 @@ def analyze_risk_signals(
 
     if used_ast and ast_summary:
         for fn in (ast_summary.get("functions") or []) + (ast_summary.get("methods") or []):
-            sig = f"{fn.get('signature', '')} {fn.get('return_type', '')}"
+            param_types_txt = " ".join(str(p.get("type") or "") for p in (fn.get("parameters") or []) if isinstance(p, dict))
+            sig = " ".join(part for part in (
+                str(fn.get("qualified_type") or ""),
+                str(fn.get("signature") or ""),
+                str(fn.get("return_type") or ""),
+                param_types_txt,
+            ) if part)
             if "*" in sig:
                 _add("pointer", f"ast_pointer_signature:{fn.get('name', '?')}")
             if any(tok in sig for tok in ("vector", "array", "span", "string")):
@@ -299,7 +305,10 @@ def plan_verification(
     estimated_selected = round(sum(item["estimated_seconds"] for item in selected), 3)
     if not mandatory_budget_satisfied:
         plan_status = "BUDGET_INSUFFICIENT"
-    elif unavailable or any(s.get("reason") in {"exceeds_remaining_time_budget", "tool_unavailable"} for s in skipped):
+    elif any(
+        s.get("reason") in {"exceeds_remaining_time_budget", "tool_unavailable", "insufficient_memory_budget"}
+        for s in skipped
+    ):
         plan_status = "PLAN_PARTIAL"
     else:
         plan_status = "PLAN_CREATED"

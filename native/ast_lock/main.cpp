@@ -108,14 +108,27 @@ public:
   }
 
   bool VisitCallExpr(clang::CallExpr *expr) {
-    if (!shouldEmit(expr->getBeginLoc())) return true;
+    clang::SourceLocation loc = expr->getExprLoc();
+    if (!shouldEmit(loc)) return true;
     const auto *callee = expr->getDirectCallee();
-    if (!callee) return true;
+    std::string calleeName;
+    std::string calleeType = expr->getType().getAsString();
+    if (callee) {
+      calleeName = callee->getQualifiedNameAsString();
+      calleeType = callee->getType().getAsString();
+    } else if (const auto *calleeDecl = expr->getCalleeDecl()) {
+      if (const auto *named = llvm::dyn_cast<clang::NamedDecl>(calleeDecl)) {
+        calleeName = named->getQualifiedNameAsString();
+      }
+    }
+    if (calleeName.empty()) {
+      calleeName = "<indirect_call>";
+    }
     llvm::outs() << "{\"kind\":\"call\",\"name\":\""
-                 << escapeJson(callee->getQualifiedNameAsString()) << "\",\"type\":\""
-                 << escapeJson(callee->getType().getAsString()) << "\",\"file\":\""
-                 << escapeJson(source_.getFilename(expr->getBeginLoc()).str()) << "\",\"line\":"
-                 << source_.getSpellingLineNumber(expr->getBeginLoc()) << "}\n";
+                 << escapeJson(calleeName) << "\",\"type\":\""
+                 << escapeJson(calleeType) << "\",\"file\":\""
+                 << escapeJson(source_.getFilename(loc).str()) << "\",\"line\":"
+                 << source_.getSpellingLineNumber(loc) << "}\n";
     return true;
   }
 

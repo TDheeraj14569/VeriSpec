@@ -164,16 +164,23 @@ jobs:
       - name: Build native C++17 indexer & run CTest
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $gpp = (Get-Command g++ -ErrorAction SilentlyContinue).Source
           $make = (Get-Command mingw32-make -ErrorAction SilentlyContinue).Source
           if ($gpp -and $make) {
             cmake -S . -B build-mingw -G "MinGW Makefiles" "-DCMAKE_CXX_COMPILER=$gpp" "-DCMAKE_MAKE_PROGRAM=$make" -DVERISPEC_BUILD_AST_LOCK=OFF
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             cmake --build build-mingw --parallel 4
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             ctest --test-dir build-mingw --output-on-failure
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
             cmake -S . -B build-win -DVERISPEC_BUILD_AST_LOCK=OFF
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             cmake --build build-win --config Release --parallel 4
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             ctest --test-dir build-win -C Release --output-on-failure
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
       - name: Run Windows unittest suite & VeriBench checks
@@ -181,11 +188,17 @@ jobs:
         env:
           PYTHON_DOTENV_DISABLED: "1"
         run: |
+          $ErrorActionPreference = 'Stop'
           python -m unittest discover -s tests -q
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m verispec.benchmark_validation
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m verispec bench-oracletrust
-          python -m verispec config | Out-Null
-          python -m verispec hardware | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m verispec config > $null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m verispec hardware > $null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   frontend-build-and-audit:
     name: Frontend TypeScript, Vite Build & Offline Purity

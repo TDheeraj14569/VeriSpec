@@ -27,8 +27,16 @@ def _shrinks(value: Any) -> Iterator[Any]:
                 yield candidate
         return
     if isinstance(value, float) and math.isfinite(value):
-        for f_cand in (0.0, -1.0 if value < 0 else 1.0, value / 2.0):
-            if f_cand != value and math.isfinite(f_cand):
+        if value == 0.0:
+            return
+        candidates_f = [0.0]
+        if abs(value) > 1.0:
+            candidates_f.append(-1.0 if value < 0 else 1.0)
+        half = value / 2.0
+        if math.isfinite(half) and abs(half) < abs(value):
+            candidates_f.append(half)
+        for f_cand in candidates_f:
+            if f_cand != value and math.isfinite(f_cand) and abs(f_cand) < abs(value):
                 yield f_cand
         return
     if isinstance(value, str):
@@ -124,12 +132,18 @@ def minimize_test_case(
     *,
     attempt_budget: int = 100,
     deadline_monotonic: float | None = None,
+    recompute_expected: Callable[[list[Any]], Any] | None = None,
 ) -> dict[str, Any]:
     """Find a deterministic reduced reproducer via ddmin + value shrinking respecting monotonic deadlines."""
     if not 1 <= attempt_budget <= 1000:
         raise ValueError("attempt_budget must be between 1 and 1000")
     original = copy.deepcopy(case)
     started = time.perf_counter()
+
+    def _probe_with_oracle(cand: dict[str, Any]) -> str | None:
+        if recompute_expected is not None and isinstance(cand.get("arguments"), list):
+            cand["expected"] = recompute_expected(list(cand["arguments"]))
+        return failure_probe(cand)
     if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
         return {
             "status": "BUDGET_EXHAUSTED",
@@ -142,7 +156,7 @@ def minimize_test_case(
             "elapsed_seconds": time.perf_counter() - started,
             "minimality": "Job time deadline already exhausted before minimization started.",
         }
-    failure_class = failure_probe(copy.deepcopy(original))
+    failure_class = _probe_with_oracle(copy.deepcopy(original))
     attempts = 1
     if failure_class is None:
         return {
@@ -170,6 +184,14 @@ def minimize_test_case(
             "elapsed_seconds": time.perf_counter() - started,
             "minimality": "Only JSON cases with an arguments array are supported.",
         }
+
+    def _bound_probe(cand: dict[str, Any]) -> str | None:
+        res_cls = _probe_with_oracle(cand)
+        if res_cls == failure_class:
+            # Update current's expected consistently if recomputed for a shrinking step
+            return res_cls
+        return None
+
     used_ddmin = False
     budget_exhausted = False
     for argument_index in range(len(arguments)):
@@ -179,9 +201,11 @@ def minimize_test_case(
         if isinstance(current["arguments"][argument_index], (list, str)) and attempts < attempt_budget:
             used_ddmin = True
             current, attempts, dd_exhausted = _ddmin_sequence(
-                current, argument_index, failure_class, failure_probe, attempt_budget, attempts,
+                current, argument_index, failure_class, _bound_probe, attempt_budget, attempts,
                 deadline_monotonic=deadline_monotonic,
             )
+            if recompute_expected is not None and isinstance(current.get("arguments"), list):
+                current["expected"] = recompute_expected(list(current["arguments"]))
             if dd_exhausted:
                 budget_exhausted = True
                 break
@@ -201,7 +225,7 @@ def minimize_test_case(
                 candidate = copy.deepcopy(current)
                 candidate["arguments"][argument_index] = candidate_value
                 attempts += 1
-                if failure_probe(copy.deepcopy(candidate)) == failure_class:
+                if _probe_with_oracle(candidate) == failure_class:
                     current = candidate
                     improved = True
                     break
@@ -221,6 +245,9 @@ def minimize_test_case(
         "reduced_case": current,
         "attempts": attempts,
         "failure_class": failure_class,
+        "oracle_mode": "dynamic_recomputed_expected" if recompute_expected is not None else (
+            "crash_invariant" if failure_class == "runtime_failure" else "fixed_expected_snapshot"
+        ),
         "method": "ddmin+value_shrink" if used_ddmin else "value_shrink",
         "elapsed_seconds": time.perf_counter() - started,
         "minimality": (

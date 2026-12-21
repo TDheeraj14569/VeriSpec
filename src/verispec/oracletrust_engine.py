@@ -31,7 +31,7 @@ _RANGE_RE = re.compile(
     r"((?:\b[A-Za-z_]\w*\b\s*){0,4})\[\s*(-?\d+)\s*,\s*(-?\d+)\s*(\]|\))"
 )
 _ASSERT_RE = re.compile(
-    r"([A-Za-z_]\w*)\s*\(([^()]*)\)\s*(?:==|->|returns?)\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?=[,\s;.)\]]|$)|true\b|false\b|\"[^\"]*\")"
+    r"([A-Za-z_]\w*)\s*\(((?:[^()]|\([^()]*\))*)\)\s*(?:==|->|returns?)\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?=[,\s;.)\]]|$)|true\b|false\b|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*')"
 )
 _CALL_SUBJECT_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
 _GENERIC_SUBJECT_TOKENS = {
@@ -116,10 +116,10 @@ def extract_claim_signature(node: dict[str, Any]) -> ClaimSignature:
 
     tags: set[str] = set()
     tag_patterns = {
-        "empty_zero": r"\bempty\b[^.]{0,35}\b(?:returns?\s+(?:0|zero))\b",
-        "empty_negative_one": r"\bempty\b[^.]{0,35}\b(?:returns?\s+-1)\b",
-        "empty_throw": r"\bempty\b[^.]{0,35}\b(?:throws?|exceptions?|invalid_argument)\b",
-        "empty_invalid": r"\bempty\b[^.]{0,35}\b(?:invalid|forbidden|non[- ]?empty)\b",
+        "empty_zero": r"\bempty\b[^.;:]{0,35}\b(?:returns?\s+(?:0|zero))\b",
+        "empty_negative_one": r"\bempty\b[^.;:]{0,35}\b(?:returns?\s+-1)\b",
+        "empty_throw": r"\bempty\b[^.;:]{0,35}\b(?:throws?|exceptions?|invalid_argument)\b",
+        "empty_invalid": r"\bempty\b[^.;:]{0,35}\b(?:invalid|forbidden|non[- ]?empty)\b",
         "case_sensitive": r"\bcase[- ]sensitive\b",
         "case_insensitive": r"\bcase[- ]insensitive\b",
         "strict_increasing": r"\bstrictly increasing\b",
@@ -133,19 +133,35 @@ def extract_claim_signature(node: dict[str, Any]) -> ClaimSignature:
         "no_throw": r"\bnever\s+throws?\b|\bno\s+exceptions?\b",
         "throws": r"\bthrows?\s+(?:an?\s+)?(?:std::|exceptions?|invalid_argument|out_of_range)\b",
     }
+    negated_flip = {
+        "case_sensitive": "case_insensitive",
+        "case_insensitive": "case_sensitive",
+        "throws": "no_throw",
+        "empty_throw": "no_throw",
+        "no_throw": "throws",
+        "duplicates_preserve": "duplicates_reject",
+        "duplicates_reject": "duplicates_preserve",
+        "negative_allowed": "nonnegative_only",
+        "nonnegative_only": "negative_allowed",
+    }
     for tag, pattern in tag_patterns.items():
         for m_tag in re.finditer(pattern, text):
             prefix = text[max(0, m_tag.start() - 60):m_tag.start()]
-            # Check negation inside the immediate clause (avoid "is not invalid" or "doesn't throw" matching positive tags).
-            tail_clause = re.split(r"[:,;.]", prefix + m_tag.group(0))[-1]
-            is_negated = bool(_CLAUSE_NEGATION_RE.search(prefix) or _CLAUSE_ANY_NEGATION_RE.search(tail_clause))
-            if is_negated and tag != "no_throw":
-                if tag == "case_sensitive":
-                    tags.add("case_insensitive")
-                elif tag in {"throws", "empty_throw"}:
-                    tags.add("no_throw")
-                elif tag == "duplicates_preserve":
-                    tags.add("duplicates_reject")
+            # Check negation in the immediate preceding phrase ONLY (never trigger on "no" inside "no duplicates" / "no exceptions").
+            local_prefix = re.split(r"[:,;.]|\b(?:and|but|while|whereas)\b", prefix)[-1]
+            span_has_negation = (
+                tag not in {"duplicates_reject", "no_throw"}
+                and bool(_CLAUSE_ANY_NEGATION_RE.search(m_tag.group(0)))
+            )
+            is_negated = bool(
+                _CLAUSE_NEGATION_RE.search(local_prefix)
+                or _CLAUSE_ANY_NEGATION_RE.search(local_prefix)
+                or span_has_negation
+            )
+            if is_negated:
+                flipped = negated_flip.get(tag)
+                if flipped:
+                    tags.add(flipped)
                 continue
             tags.add(tag)
             break
@@ -832,8 +848,17 @@ def run_fault_contamination_experiment(
 
     deadline = time.monotonic() + float(timeout_seconds)
     buggy_run = run_unit_suite(specification, buggy_source, cases, timeout_seconds=max(1, int(timeout_seconds)))
-    rem_corr = max(1, int(deadline - time.monotonic()))
-    corrected_run = run_unit_suite(specification, corrected_source, cases, timeout_seconds=rem_corr)
+    remaining_corr = deadline - time.monotonic()
+    corrected_run: dict[str, Any]
+    if remaining_corr <= 0.5:
+        corrected_run = {
+            "mode": "unit",
+            "status": "TIMEOUT",
+            "reason": "Fault-contamination experiment budget exhausted before running corrected implementation.",
+            "case_results": [],
+        }
+    else:
+        corrected_run = run_unit_suite(specification, corrected_source, cases, timeout_seconds=max(1, int(remaining_corr)))
 
     def _compile_ok(res: dict[str, Any]) -> bool:
         return res.get("status") not in {"COMPILE_FAILED", "BLOCKED"}
@@ -879,13 +904,17 @@ def run_fault_contamination_experiment(
 
     # Verify that the two versions actually diverge cleanly on the same individual test case assertions
     # rather than crashing or hitting an infrastructure mismatch on unrelated inputs.
+    raw_buggy_cases = buggy_run.get("case_results") if isinstance(buggy_run, dict) else None
+    raw_corr_cases = corrected_run.get("case_results") if isinstance(corrected_run, dict) else None
     buggy_cases = {
         str(r["case_id"] if r.get("case_id") is not None else f"case_{idx}"): r.get("status")
-        for idx, r in enumerate(buggy_run.get("case_results") or [])
+        for idx, r in enumerate(raw_buggy_cases or [])
+        if isinstance(r, dict)
     }
     corr_cases = {
         str(r["case_id"] if r.get("case_id") is not None else f"case_{idx}"): r.get("status")
-        for idx, r in enumerate(corrected_run.get("case_results") or [])
+        for idx, r in enumerate(raw_corr_cases or [])
+        if isinstance(r, dict)
     }
     matching_behavioral_diff = any(
         cid in corr_cases

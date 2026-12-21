@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS specifications(
   created_at TEXT NOT NULL, validation_state TEXT NOT NULL DEFAULT 'REQUIRES_REVIEW',
   reviewer TEXT, review_note TEXT, reviewed_at TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_specifications_created ON specifications(created_at);
 CREATE TABLE IF NOT EXISTS evidence_nodes(
   id TEXT PRIMARY KEY, node_type TEXT NOT NULL, content TEXT NOT NULL, source TEXT NOT NULL,
   source_path TEXT, line_reference TEXT, content_hash TEXT NOT NULL, version TEXT,
@@ -27,6 +28,7 @@ CREATE TABLE IF NOT EXISTS evidence_nodes(
 );
 CREATE INDEX IF NOT EXISTS idx_evidence_type ON evidence_nodes(node_type);
 CREATE INDEX IF NOT EXISTS idx_evidence_hash ON evidence_nodes(content_hash);
+CREATE INDEX IF NOT EXISTS idx_evidence_created ON evidence_nodes(created_at);
 CREATE TABLE IF NOT EXISTS evidence_relationships(
   id TEXT PRIMARY KEY, source_node TEXT NOT NULL REFERENCES evidence_nodes(id) ON DELETE CASCADE,
   target_node TEXT NOT NULL REFERENCES evidence_nodes(id) ON DELETE CASCADE,
@@ -41,10 +43,12 @@ CREATE TABLE IF NOT EXISTS jobs(
   result_json TEXT, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
   progress_json TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_jobs_state_created ON jobs(state, created_at);
 CREATE TABLE IF NOT EXISTS receipts(
   id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES jobs(id), status TEXT NOT NULL,
   receipt_json TEXT NOT NULL, created_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_receipts_task_created ON receipts(task_id, created_at);
 CREATE TABLE IF NOT EXISTS artifact_replays(
   id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id),
   receipt_id TEXT NOT NULL REFERENCES receipts(id), artifact_sha256 TEXT NOT NULL,
@@ -89,6 +93,7 @@ CREATE TABLE IF NOT EXISTS audit_logs(
   id INTEGER PRIMARY KEY AUTOINCREMENT, event TEXT NOT NULL, fields_json TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at);
 """
 
 
@@ -102,7 +107,6 @@ class Database:
         connection = sqlite3.connect(self.path, timeout=10, isolation_level="IMMEDIATE")
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
-        connection.execute("PRAGMA journal_mode = WAL")
         connection.execute("PRAGMA busy_timeout = 10000")
         try:
             yield connection
@@ -115,6 +119,7 @@ class Database:
 
     def initialize(self) -> None:
         with self.connect() as connection:
+            connection.execute("PRAGMA journal_mode = WAL")
             connection.executescript(SCHEMA)
             row = connection.execute("SELECT version FROM schema_meta LIMIT 1").fetchone()
             if row is None:

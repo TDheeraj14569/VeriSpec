@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
+import math
 import platform
 import subprocess
 from datetime import UTC, datetime
-from functools import lru_cache
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -50,14 +52,24 @@ def _check_status_label(raw: str | None) -> str:
         "INVALID_SPECIFICATION": "INCONCLUSIVE",
         "INCONCLUSIVE": "INCONCLUSIVE",
         "COMPILE_ONLY": "INCONCLUSIVE",
+        "WEAK_ORACLE": "WEAK_ORACLE",
     }
     return mapping.get((raw or "").upper(), "INCONCLUSIVE")
 
 
-@lru_cache(maxsize=8)
+_COMPILER_VERSION_CACHE: dict[str, str] = {}
+
+
 def _inspect_compiler_version(compiler_bin: str | None) -> str | None:
     if not compiler_bin:
         return None
+    try:
+        st = Path(compiler_bin).stat()
+        cache_key = f"{compiler_bin}:{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        cache_key = compiler_bin
+    if cache_key in _COMPILER_VERSION_CACHE:
+        return _COMPILER_VERSION_CACHE[cache_key]
     try:
         completed = subprocess.run(
             [compiler_bin, "--version"],
@@ -68,17 +80,32 @@ def _inspect_compiler_version(compiler_bin: str | None) -> str | None:
             check=False,
         )
         text = (completed.stdout or completed.stderr or "").strip()
-        return text.splitlines()[0].strip() if text else compiler_bin
+        ver = text.splitlines()[0].strip() if text else compiler_bin
     except (OSError, subprocess.TimeoutExpired):
-        return compiler_bin
+        ver = compiler_bin
+    if len(_COMPILER_VERSION_CACHE) > 32:
+        _COMPILER_VERSION_CACHE.clear()
+    _COMPILER_VERSION_CACHE[cache_key] = ver
+    return ver
 
 
 def _safe_float(value: Any) -> float | None:
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        return round(float(value), 6)
+        fval = float(value)
+        return round(fval, 6) if math.isfinite(fval) else None
     return None
+
+
+def _sanitize_json_numbers(obj: Any) -> Any:
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _sanitize_json_numbers(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_sanitize_json_numbers(v) for v in obj]
+    return obj
 
 
 def _collect_warnings_and_errors(
@@ -166,7 +193,7 @@ def _validate_revision_bindings(
                 "recorded_source_sha256": src_sha,
                 "expected_source_sha256": final_code_hash,
             })
-        elif require_source_hash and check_records is not None and not src_sha and label != "proofcraft":
+        elif require_source_hash and check_records is not None and not src_sha and label not in {"proofcraft", "z3"}:
             mismatches.append({
                 "check": label,
                 "reason": "missing_source_sha256",
@@ -179,7 +206,7 @@ def _validate_revision_bindings(
                 "recorded_specification_sha256": spec_sha,
                 "expected_specification_sha256": specification_hash,
             })
-        elif require_source_hash and check_records is not None and specification_hash and not spec_sha and label != "proofcraft":
+        elif require_source_hash and check_records is not None and specification_hash and not spec_sha and label not in {"proofcraft", "z3"}:
             mismatches.append({
                 "check": label,
                 "reason": "missing_specification_sha256",
@@ -489,12 +516,30 @@ def build_proof_receipt(
 
 def finalize_receipt_digest(receipt: dict[str, Any]) -> dict[str, Any]:
     """Recompute deterministic SHA-256 digest over the complete canonical ProofReceipt dictionary."""
+    sanitized = _sanitize_json_numbers(receipt)
+    if isinstance(sanitized, dict):
+        receipt.clear()
+        receipt.update(sanitized)
     canonical = {k: v for k, v in receipt.items() if k not in {"receipt_sha256", "integrity_note"}}
     receipt["receipt_sha256"] = hashlib.sha256(
-        json.dumps(canonical, sort_keys=True, default=str).encode("utf-8")
+        json.dumps(canonical, sort_keys=True, default=str, allow_nan=False).encode("utf-8")
     ).hexdigest()
     receipt["integrity_note"] = (
         "SHA-256 tamper-evidence digest computed deterministically over canonical receipt JSON; "
         "not a cryptographic signature."
     )
     return receipt
+
+
+def verify_receipt_digest(receipt: dict[str, Any]) -> bool:
+    """Verify that receipt['receipt_sha256'] matches the canonical digest of its contents."""
+    recorded = str(receipt.get("receipt_sha256") or "")
+    if len(recorded) != 64:
+        return False
+    canonical = _sanitize_json_numbers(
+        {k: v for k, v in receipt.items() if k not in {"receipt_sha256", "integrity_note"}}
+    )
+    expected = hashlib.sha256(
+        json.dumps(canonical, sort_keys=True, default=str, allow_nan=False).encode("utf-8")
+    ).hexdigest()
+    return hmac.compare_digest(recorded, expected)

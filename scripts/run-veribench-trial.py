@@ -26,8 +26,13 @@ TERMINAL_STATES = {"COMPLETED", "FAILED", "BLOCKED", "CANCELLED"}
 def request_json(base_url: str, method: str, route: str,
                  payload: dict[str, Any] | None = None, timeout: int = 30) -> dict[str, Any]:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    request = Request(base_url.rstrip("/") + route, data=data, method=method,
-                      headers={"Content-Type": "application/json"})
+    headers: dict[str, str] = {}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    operator_token = os.getenv("VERISPEC_OPERATOR_TOKEN", "").strip()
+    if operator_token:
+        headers["X-VeriSpec-Operator-Token"] = operator_token
+    request = Request(base_url.rstrip("/") + route, data=data, method=method, headers=headers)
     try:
         with urlopen(request, timeout=timeout) as response:
             result = json.loads(response.read().decode("utf-8"))

@@ -76,10 +76,43 @@ _TOKEN_RE = re.compile(
 )
 
 
-def normalize_type(spelling: str) -> str:
-    value = re.sub(r"\b(?:const|volatile)\b|&&|[&]", "", spelling).strip()
+def _int_limits_for_abi(target_abi: str | None = None) -> dict[str, tuple[int, int]]:
+    """Return C++17 integer type bounds for target ABI ('LP64' Linux sandbox default, or 'LLP64' Windows)."""
+    import platform as _plat
+
+    abi = target_abi or ("LLP64" if _plat.system() == "Windows" and target_abi == "host" else "LP64")
+    long_limits = (-(2**31), 2**31 - 1) if abi == "LLP64" else (-(2**63), 2**63 - 1)
+    ulong_limits = (0, 2**32 - 1) if abi == "LLP64" else (0, 2**64 - 1)
+    return {
+        **_INT_LIMITS,
+        "long": long_limits,
+        "unsigned long": ulong_limits,
+    }
+
+
+def normalize_type(spelling: str, *, preserve_ref: bool = False) -> str:
+    """Normalize whitespace and qualifiers; only strip const-ref or non-ref const unless preserve_ref=True."""
+    text = re.sub(r"\s+", " ", spelling).strip()
+    if preserve_ref:
+        text = re.sub(r"^(.*?)\s+\bconst\b\s*(&&|[&*])$", r"const \1\2", text)
+        text = re.sub(r"\s*(&&|[&*])\s*", r"\1", text)
+        return re.sub(r"\s+", " ", text).strip()
+    value = re.sub(r"\b(?:const|volatile)\b|&&|[&]", "", text).strip()
     value = re.sub(r"\s+", " ", value)
     return value
+
+
+def _check_supported_reference_mode(raw_type: str, context: str = "parameter") -> None:
+    """Reject non-const lvalue references (T&) and rvalue references (T&&) cleanly as UNSUPPORTED."""
+    cleaned = normalize_type(raw_type, preserve_ref=True)
+    if "&&" in cleaned:
+        raise TestOracleError(
+            f"Rvalue reference {context} type {raw_type!r} is UNSUPPORTED in generated harnesses."
+        )
+    if "&" in cleaned and not re.search(r"\bconst\b", cleaned):
+        raise TestOracleError(
+            f"Mutable lvalue reference {context} type {raw_type!r} is UNSUPPORTED without an explicit mutation-observing harness."
+        )
 
 
 def _vector_element(type_name: str) -> str | None:
@@ -96,7 +129,9 @@ def _canonical_cpp_type(type_name: str) -> str:
     return type_name
 
 
-def _valid_type(type_name: str, *, allow_vector: bool = True) -> str:
+def _valid_type(type_name: str, *, allow_vector: bool = True, check_ref: bool = True) -> str:
+    if check_ref:
+        _check_supported_reference_mode(type_name)
     normalized = normalize_type(type_name)
     if normalized == "void":
         raise TestOracleError("Void-returning functions need an explicit observation adapter, which this runner does not yet support.")
@@ -114,22 +149,23 @@ def _string_literal(value: str) -> str:
     return f'std::string("{escaped}", {len(encoded)}ULL)'
 
 
-def _literal(value: Any, type_name: str) -> str:
+def _literal(value: Any, type_name: str, *, target_abi: str = "LP64") -> str:
     type_name = _valid_type(type_name)
+    limits_map = _int_limits_for_abi(target_abi)
     element = _vector_element(type_name)
     if element:
         if not isinstance(value, list):
             raise TestOracleError(f"Expected a JSON array for {type_name}.")
         cpp_elem = _canonical_cpp_type(element)
-        return f"std::vector<{cpp_elem}>{{" + ", ".join(_literal(item, element) for item in value) + "}"
+        return f"std::vector<{cpp_elem}>{{" + ", ".join(_literal(item, element, target_abi=target_abi) for item in value) + "}"
     if type_name in _BOOL_TYPES:
         if not isinstance(value, bool):
             raise TestOracleError("Expected a JSON Boolean for bool.")
         return "true" if value else "false"
-    if type_name in _INT_LIMITS:
+    if type_name in limits_map:
         if isinstance(value, bool) or not isinstance(value, int):
             raise TestOracleError(f"Expected a JSON integer for {type_name}.")
-        low, high = _INT_LIMITS[type_name]
+        low, high = limits_map[type_name]
         if not low <= value <= high:
             raise TestOracleError(f"Integer test value is outside {type_name} range.")
         if value == -(2**63):
@@ -182,8 +218,21 @@ def _validated_tol(raw: Any, default_val: float, name: str) -> float:
     return val
 
 
+def _raw_string_quote_pos(source: str, idx: int) -> int:
+    n = len(source)
+    prev = source[idx - 1] if idx > 0 else ""
+    if prev and (prev.isalnum() or prev == "_"):
+        return -1
+    if idx + 1 < n and source[idx:idx + 2] == 'R"':
+        return idx + 1
+    for prefix in ('u8R"', 'LR"', 'uR"', 'UR"'):
+        if source[idx:idx + len(prefix)] == prefix:
+            return idx + len(prefix) - 1
+    return -1
+
+
 def _strip_comments_strings_and_macros(source: str) -> str:
-    """Replace C++ comments, string/char literals, and preprocessor lines with spaces while preserving line structure."""
+    """Stateful C++17 lexer: strips comments (incl. spliced //), raw strings, char/str literals, and macros preserving lines."""
     out: list[str] = []
     n = len(source)
     i = 0
@@ -192,9 +241,27 @@ def _strip_comments_strings_and_macros(source: str) -> str:
     while i < n:
         ch = source[i]
         if in_preproc:
-            if ch == "\\" and i + 1 < n and source[i + 1] == "\n":
-                out.append(" \n")
+            if ch == "\\" and i + 1 < n and (
+                source[i + 1] == "\n" or (source[i + 1] == "\r" and i + 2 < n and source[i + 2] == "\n")
+            ):
+                if source[i + 1] == "\r":
+                    out.append("  \n")
+                    i += 3
+                else:
+                    out.append(" \n")
+                    i += 2
+                continue
+            if ch == "/" and i + 1 < n and source[i + 1] == "*":
+                out.append("  ")
                 i += 2
+                while i < n - 1 and not (source[i] == "*" and source[i + 1] == "/"):
+                    out.append("\n" if source[i] == "\n" else " ")
+                    if source[i] == "\n":
+                        at_line_start = True
+                    i += 1
+                if i < n:
+                    out.extend(" " * min(2, n - i))
+                    i += 2
                 continue
             if ch == "\n":
                 in_preproc = False
@@ -218,7 +285,20 @@ def _strip_comments_strings_and_macros(source: str) -> str:
         if not ch.isspace():
             at_line_start = False
         if ch == "/" and i + 1 < n and source[i + 1] == "/":
-            while i < n and source[i] != "\n":
+            out.append("  ")
+            i += 2
+            while i < n:
+                if source[i] == "\n":
+                    prev_i = i - 1
+                    if prev_i >= 0 and source[prev_i] == "\r":
+                        prev_i -= 1
+                    spliced = prev_i >= 0 and source[prev_i] == "\\"
+                    out.append("\n")
+                    i += 1
+                    if not spliced:
+                        at_line_start = True
+                        break
+                    continue
                 out.append(" ")
                 i += 1
             continue
@@ -233,6 +313,24 @@ def _strip_comments_strings_and_macros(source: str) -> str:
             if i < n:
                 out.extend(" " * min(2, n - i))
                 i += 2
+            continue
+        raw_q = _raw_string_quote_pos(source, i)
+        if raw_q != -1:
+            open_p = source.find("(", raw_q + 1)
+            if open_p != -1 and (open_p - (raw_q + 1)) <= 16:
+                delim = ")" + source[raw_q + 1:open_p] + '"'
+                end_p = source.find(delim, open_p + 1)
+                limit = n if end_p == -1 else end_p + len(delim)
+                while i < limit:
+                    out.append("\n" if source[i] == "\n" else " ")
+                    if source[i] == "\n":
+                        at_line_start = True
+                    i += 1
+                continue
+        if ch == "'" and i > 0 and source[i - 1].isdigit():
+            # C++14 numeric digit separator (e.g. 1'000'000), NOT a character literal!
+            out.append("'")
+            i += 1
             continue
         if ch in {'"', "'"}:
             quote = ch
@@ -304,7 +402,7 @@ def _extract_candidate_param_decls(source: str, function: str, expected_arity: i
             continue
         param_blob = cleaned[match.end():idx - 1]
         tail = cleaned[idx:].lstrip()
-        # Require a function definition body ('{' after optional qualifiers), ignoring calls/prototypes.
+        # Support function qualifiers and C++11/17 trailing return types (`-> T {`) before opening '{'.
         tail = re.sub(r"^(?:const|volatile|final|override)\b\s*", "", tail).lstrip()
         if tail.startswith("noexcept"):
             tail = tail[len("noexcept"):].lstrip()
@@ -318,6 +416,12 @@ def _extract_candidate_param_decls(source: str, function: str, expected_arity: i
                         ndepth -= 1
                     nidx += 1
                 tail = tail[nidx:].lstrip()
+        if tail.startswith("->"):
+            brace_pos = tail.find("{")
+            semi_pos = tail.find(";")
+            if brace_pos == -1 or (semi_pos != -1 and semi_pos < brace_pos):
+                continue
+            tail = tail[brace_pos:]
         if not tail.startswith("{"):
             continue
         params = _split_top_level_params(param_blob)
@@ -362,10 +466,13 @@ def _forward_declaration(spec: dict[str, Any], candidate_source: str | None = No
         raw_spec = str(raw_params[index]) if index < len(raw_params) else ""
         spec_const_ref = bool(re.search(r"\bconst\b", raw_spec)) and "&" in raw_spec and "&&" not in raw_spec
         cand_const_ref = False
-        if not spec_const_ref and cand_params is not None:
+        if cand_params is not None:
             cand = cand_params[index]
+            if "&" in cand or "&&" in cand:
+                _check_supported_reference_mode(cand, context="candidate parameter")
             if (
-                re.search(r"\bconst\b", cand)
+                not spec_const_ref
+                and re.search(r"\bconst\b", cand)
                 and "&" in cand
                 and "&&" not in cand
                 and _cand_param_matches_base(cand, base)
@@ -398,6 +505,10 @@ def _assert_meaningful_property(
     if "result" not in used_names:
         raise TestOracleError(
             "Property expression must reference 'result' so it validates observed program output rather than input identities."
+        )
+    if "transformed_result" in allowed_names and "transformed_result" not in used_names:
+        raise TestOracleError(
+            "Metamorphic relation expression must reference 'transformed_result' to relate original and transformed outputs."
         )
 
     import z3
@@ -444,9 +555,14 @@ def _assert_meaningful_property(
     solver = z3.Solver()
     solver.set("timeout", 2000)
     solver.add(*domain_constraints, z3.Not(prop_bool))
-    if solver.check() == z3.unsat:
+    check_res = solver.check()
+    if check_res == z3.unsat:
         raise TestOracleError(
             "Property expression is a tautology (always true across the declared return/parameter domain) and cannot verify behavior."
+        )
+    if check_res != z3.sat:
+        raise TestOracleError(
+            "Property tautology check could not decide satisfiability (Z3 returned unknown/timeout); failing closed."
         )
 
 
@@ -564,7 +680,9 @@ def generate_integer_examples(
     examples: int,
     seed: int,
     parameter_types: Sequence[str] | None = None,
+    target_abi: str = "LP64",
 ) -> list[tuple[int | bool, ...]]:
+    limits_map = _int_limits_for_abi(target_abi)
     if not bounds or len(bounds) > 32 or not 1 <= examples <= 2000:
         raise TestOracleError("Property generation requires 1-32 integer ranges and 1-2000 examples.")
     if parameter_types is not None and len(parameter_types) != len(bounds):
@@ -581,8 +699,8 @@ def generate_integer_examples(
         norm: str | None = None
         if parameter_types is not None:
             norm = normalize_type(str(parameter_types[index]))
-            if norm in _INT_LIMITS:
-                p_low, p_high = _INT_LIMITS[norm]
+            if norm in limits_map:
+                p_low, p_high = limits_map[norm]
                 if low < p_low or high > p_high:
                     raise TestOracleError(
                         f"Parameter range {index + 1} [{low}, {high}] exceeds range [{p_low}, {p_high}] of C++ parameter type {norm!r}."
@@ -811,20 +929,24 @@ def generate_mutations(source: str, *, limit: int = 50) -> list[Mutation]:
         if len(mutations) >= limit:
             break
 
-    # Selected statement deletion for standalone simple expression/assignment lines inside braces.
+    # Selected statement deletion for standalone simple expression/assignment lines inside braces (comment/string-safe!).
     if len(mutations) < limit:
+        cleaned_src = _strip_comments_strings_and_macros(source)
+        raw_lines = source.splitlines(keepends=True)
+        clean_lines = cleaned_src.splitlines(keepends=True)
         offset = 0
         brace_depth = 0
-        for line in source.splitlines(keepends=True):
-            stripped = line.strip()
+        for line, cline in zip(raw_lines, clean_lines):
+            stripped = cline.strip()
             brace_depth += stripped.count("{") - stripped.count("}")
+            raw_stripped = line.strip()
             if (brace_depth > 0 and stripped.endswith(";") and not stripped.startswith((
                 "#", "//", "return ", "if ", "for ", "while ", "int ", "long ", "bool ",
                 "std::", "double ", "float ", "size_t ", "const ", "auto ", "using ", "typedef ",
             )) and ("=" in stripped or "++" in stripped or "--" in stripped)):
                 mutations.append(Mutation(
-                    f"M{len(mutations)+1:04d}", "statement_deletion", stripped, "/* deleted */",
-                    offset + line.find(stripped), offset + line.find(stripped) + len(stripped),
+                    f"M{len(mutations)+1:04d}", "statement_deletion", raw_stripped, "/* deleted */",
+                    offset + line.find(raw_stripped), offset + line.find(raw_stripped) + len(raw_stripped),
                 ))
                 if len(mutations) >= limit:
                     break
@@ -902,6 +1024,12 @@ def run_mutation_suite(spec: dict[str, Any], source: str, cases: Sequence[dict[s
     incomplete = counts["blocked"] or counts["not_run"] or counts["timeout"] or counts["unclassified"]
     exec_status = "COMPLETED" if not incomplete else "PARTIAL"
     adequacy_status = "INSUFFICIENT_NO_VALID_MUTANTS" if denominator == 0 else "EVALUATED"
+    mull_bin = shutil.which("mull-runner") or shutil.which("mull-cxx")
+    mull_note = (
+        f"Mull binary detected at {mull_bin}; VeriSpec executes its controlled in-process C++17 fallback mutator to guarantee per-mutant sandbox/budget isolation."
+        if mull_bin
+        else f"Mull is unavailable or not configured on this host (clang++={shutil.which('clang++') or 'none'}); using bounded VeriSpec C++ fallback mutator."
+    )
     return {"mode": "mutation", "status": exec_status,
             "execution_status": exec_status,
             "adequacy_status": adequacy_status,
@@ -915,7 +1043,8 @@ def run_mutation_suite(spec: dict[str, Any], source: str, cases: Sequence[dict[s
             "mutation_score": counts["killed"] / denominator if denominator else None,
             "not_run": counts["not_run"], "time_budget_seconds": time_budget_seconds,
             "elapsed_seconds": time.perf_counter() - started,
-            "mull_compatibility": f"Mull is unavailable or not configured on this host (clang++={shutil.which('clang++') or 'none'}); using bounded VeriSpec C++ fallback mutator.",
+            "mull_binary_detected": mull_bin,
+            "mull_compatibility": mull_note,
             "limitations": limitations,
             "mutants": rows}
 
@@ -1084,7 +1213,10 @@ def run_boundary_suite(
                 var = f"vs_bnd_{idx}_{pos}"
                 lines.append(f"  const {_canonical_cpp_type(ptype)} {var} = {_literal(val, ptype)};")
                 call_parts.append(var)
-            lines.append(f"  try {{ (void){fn_name}({', '.join(call_parts)}); }} catch (...) {{}}")
+            lines.append(
+                f"  try {{ (void){fn_name}({', '.join(call_parts)}); }} "
+                f"catch (...) {{ std::cout << \"BOUNDARY_EXC_{nonce}_{idx}\\n\"; }}"
+            )
     except TestOracleError as exc:
         return {
             "mode": "boundary",
@@ -1102,6 +1234,9 @@ def run_boundary_suite(
         run_seconds=min(timeout_seconds, 8),
     )
     stdout = run.get("stdout", "") or ""
+    exception_indices = [
+        idx for idx in range(len(arg_sets)) if f"BOUNDARY_EXC_{nonce}_{idx}" in stdout
+    ]
     if run.get("status") == "PASS":
         status = "PASS" if f"BOUNDARY_COMPLETE_{nonce}" in stdout else "INCONCLUSIVE"
     elif run.get("status") == "RUN_FAILED":
@@ -1113,9 +1248,11 @@ def run_boundary_suite(
         "status": status,
         "vector_count": len(arg_sets),
         "sample_vectors": arg_sets[:3],
+        "exceptions_thrown": len(exception_indices),
+        "exception_indices": exception_indices,
         "elapsed_seconds": run.get("elapsed_seconds", 0.0),
         "execution": run,
         "translation_unit_isolation": "Candidate and boundary harness compile as separate C++17 translation units.",
         "test_provenance": "VeriSpec deterministic type-derived boundary & empty/negative/duplicate inputs.",
-        "scope": "Executes deterministic boundary inputs in the sandbox to detect runtime crashes, aborts, or hangs; does not assert return values without an oracle.",
+        "scope": "Executes deterministic boundary inputs in the sandbox to detect runtime crashes, aborts, hangs, or unhandled exception boundaries; does not assert expected return values.",
     }

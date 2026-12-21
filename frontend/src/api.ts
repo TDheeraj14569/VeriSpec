@@ -23,8 +23,9 @@ export function setOperatorToken(token: string): void {
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const token = getOperatorToken();
+  const hasBody = init?.body !== undefined && init?.body !== null;
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
+    ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
     ...(token ? { 'X-VeriSpec-Operator-Token': token } : {}),
     ...((init?.headers as Record<string, string> | undefined) ?? {}),
   };
@@ -64,28 +65,29 @@ export const api = {
   createSpec: (payload: Record<string, unknown>) =>
     requestJson<any>('/api/v1/specifications', { method: 'POST', body: JSON.stringify(payload) }),
   validateSpec: (specId: string, reviewer: string, reviewNote: string) =>
-    requestJson<any>(`/api/v1/specifications/${specId}/validate`, {
+    requestJson<any>(`/api/v1/specifications/${encodeURIComponent(specId)}/validate`, {
       method: 'POST',
       body: JSON.stringify({ reviewer, review_note: reviewNote }),
     }),
   counterfactuals: (specId: string, evidenceIds: string[]) =>
-    requestJson<any>(`/api/v1/specifications/${specId}/counterfactuals`, {
+    requestJson<any>(`/api/v1/specifications/${encodeURIComponent(specId)}/counterfactuals`, {
       method: 'POST',
       body: JSON.stringify({ evidence_ids: evidenceIds }),
     }),
 
-  listEvidence: (limit = 100) => requestJson<any>(`/api/v1/oracletrust/evidence?limit=${limit}`),
+  listEvidence: (limit = 100, offset = 0) =>
+    requestJson<any>(`/api/v1/oracletrust/evidence?limit=${limit}&offset=${offset}`),
   createEvidence: (payload: Record<string, unknown>) =>
     requestJson<any>('/api/v1/oracletrust/evidence', { method: 'POST', body: JSON.stringify(payload) }),
   validateEvidence: (id: string, reviewer: string, reviewNote: string) =>
-    requestJson<any>(`/api/v1/oracletrust/evidence/${id}/validate`, {
+    requestJson<any>(`/api/v1/oracletrust/evidence/${encodeURIComponent(id)}/validate`, {
       method: 'POST',
       body: JSON.stringify({ reviewer, review_note: reviewNote }),
     }),
   createRelationship: (payload: Record<string, unknown>) =>
     requestJson<any>('/api/v1/oracletrust/relationships', { method: 'POST', body: JSON.stringify(payload) }),
   validateRelationship: (id: string, reviewer: string, reviewNote: string) =>
-    requestJson<any>(`/api/v1/oracletrust/relationships/${id}/validate`, {
+    requestJson<any>(`/api/v1/oracletrust/relationships/${encodeURIComponent(id)}/validate`, {
       method: 'POST',
       body: JSON.stringify({ reviewer, review_note: reviewNote }),
     }),
@@ -105,12 +107,12 @@ export const api = {
     return { ...res, id: jobId, job_id: jobId };
   },
   getJob: async (jobId: string) => {
-    const res = await requestJson<any>(`/api/v1/jobs/${jobId}`);
+    const res = await requestJson<any>(`/api/v1/jobs/${encodeURIComponent(jobId)}`);
     const resolvedId = res.job_id || res.id || jobId;
     return { ...res, id: resolvedId, job_id: resolvedId };
   },
   cancelJob: async (jobId: string) => {
-    const res = await requestJson<any>(`/api/v1/jobs/${jobId}/cancel`, { method: 'POST' });
+    const res = await requestJson<any>(`/api/v1/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' });
     const resolvedId = res.job_id || res.id || jobId;
     return { ...res, id: resolvedId, job_id: resolvedId };
   },
@@ -123,9 +125,9 @@ export const api = {
   indexRepository: (path: string) =>
     requestJson<any>('/api/v1/repositories/index', { method: 'POST', body: JSON.stringify({ path }) }),
   repoImpact: (repoId: string, symbols: string[]) =>
-    requestJson<any>(`/api/v1/repositories/${repoId}/impact`, { method: 'POST', body: JSON.stringify({ symbols }) }),
+    requestJson<any>(`/api/v1/repositories/${encodeURIComponent(repoId)}/impact`, { method: 'POST', body: JSON.stringify({ symbols }) }),
   repoContext: (repoId: string, query: string) =>
-    requestJson<any>(`/api/v1/repositories/${repoId}/context`, { method: 'POST', body: JSON.stringify({ query }) }),
+    requestJson<any>(`/api/v1/repositories/${encodeURIComponent(repoId)}/context`, { method: 'POST', body: JSON.stringify({ query }) }),
 
   verifyCpp: (source: string, timeoutSeconds = 20) =>
     requestJson<any>('/api/v1/verification/cpp', { method: 'POST', body: JSON.stringify({ source, timeout_seconds: timeoutSeconds }) }),
@@ -176,7 +178,7 @@ export const api = {
     return rid ? { ...res, repair_id: rid, repair_run_id: rid } : res;
   },
   rollbackRepair: (repairId: string, revision: number) =>
-    requestJson<any>(`/api/v1/repair/${repairId}/rollback`, {
+    requestJson<any>(`/api/v1/repair/${encodeURIComponent(repairId)}/rollback`, {
       method: 'POST',
       body: JSON.stringify({ revision }),
     }),
@@ -184,9 +186,9 @@ export const api = {
   stratarouteCompare: (budgetSeconds = 120) =>
     requestJson<any>(`/api/v1/strataroute/compare?budget_seconds=${budgetSeconds}`, { method: 'POST' }),
   listReceipts: () => requestJson<any>('/api/v1/receipts'),
-  getReceipt: (receiptId: string) => requestJson<any>(`/api/v1/receipts/${receiptId}`),
+  getReceipt: (receiptId: string) => requestJson<any>(`/api/v1/receipts/${encodeURIComponent(receiptId)}`),
   listDevTasks: () => requestJson<any>('/api/v1/benchmarks/tasks'),
-  getDevTask: (taskId: string) => requestJson<any>(`/api/v1/benchmarks/tasks/${taskId}`),
+  getDevTask: (taskId: string) => requestJson<any>(`/api/v1/benchmarks/tasks/${encodeURIComponent(taskId)}`),
   benchmarkReport: () => requestJson<any>('/api/v1/benchmarks/report'),
   benchmarkCatalog: () => requestJson<any>('/api/v1/benchmarks'),
 };

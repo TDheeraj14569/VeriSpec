@@ -9,6 +9,7 @@ GGUF_MAGIC = b"GGUF"
 _MAX_STRING_BYTES = 1_048_576
 _MAX_ARRAY_SKIP = 10_000_000
 _MAX_KV_SCAN = 256
+_MAX_ARRAY_DEPTH = 8
 
 # GGUF value types per upstream ggml GGUF v2/v3 specification.
 _SCALAR_STRUCT = {
@@ -52,7 +53,11 @@ def _read_str(stream: BinaryIO, *, file_size: int, capture: bool = True) -> str 
     return _read_exact(stream, length).decode("utf-8", errors="replace")
 
 
-def _skip_or_read_value(stream: BinaryIO, value_type: int, *, file_size: int, capture: bool) -> Any:
+def _skip_or_read_value(
+    stream: BinaryIO, value_type: int, *, file_size: int, capture: bool, depth: int = 0
+) -> Any:
+    if depth > _MAX_ARRAY_DEPTH:
+        raise ValueError("GGUF metadata nested array depth exceeds safe bound.")
     if value_type in _SCALAR_STRUCT:
         fmt = _SCALAR_STRUCT[value_type]
         raw = _read_exact(stream, struct.calcsize(fmt))
@@ -75,7 +80,7 @@ def _skip_or_read_value(stream: BinaryIO, value_type: int, *, file_size: int, ca
                 _read_str(stream, file_size=file_size, capture=False)
             return f"<string_array:{count}>"
         for _ in range(count):
-            _skip_or_read_value(stream, elem_type, file_size=file_size, capture=False)
+            _skip_or_read_value(stream, elem_type, file_size=file_size, capture=False, depth=depth + 1)
         return f"<array:{count}>"
     raise ValueError(f"Unsupported GGUF metadata type id: {value_type}")
 
@@ -112,9 +117,20 @@ def inspect_gguf_file(path: str | Path) -> dict[str, Any]:
         architecture = metadata.get("general.architecture")
         context_length = metadata.get(f"{architecture}.context_length") if architecture else None
         tokenizer_model = metadata.get("tokenizer.ggml.model")
+        missing_meta = [
+            key
+            for key, val in (
+                ("general.architecture", architecture),
+                ("tokenizer.ggml.model", tokenizer_model),
+                (f"{architecture or '<arch>'}.context_length", context_length),
+            )
+            if val is None
+        ]
         if not scan_complete:
             return {
                 "compatible": False,
+                "metadata_status": "INSUFFICIENT_METADATA",
+                "missing_metadata": missing_meta,
                 "reason": (
                     f"GGUF file contains {kv_count} metadata pairs, exceeding the bounded scan limit "
                     f"of {_MAX_KV_SCAN}; metadata scan is incomplete."
@@ -132,6 +148,8 @@ def inspect_gguf_file(path: str | Path) -> dict[str, Any]:
             }
         return {
             "compatible": True,
+            "metadata_status": "INSUFFICIENT_METADATA" if missing_meta else "COMPLETE",
+            "missing_metadata": missing_meta,
             "path": str(target),
             "size_bytes": file_size,
             "gguf_version": version,

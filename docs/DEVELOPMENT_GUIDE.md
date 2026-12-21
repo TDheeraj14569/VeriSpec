@@ -13,7 +13,7 @@
   - `native/indexer/`: Standalone C++17 structural indexer + CTest target.
   - `native/ast_lock/`: Clang LibTooling semantic AST/overload/reference extractor (built automatically when LLVM/Clang dev headers exist).
 - **Frontend (`frontend/src/`) & Browser Verification (`scripts/verify_browser_e2e.mjs`)**:
-  - React 19 + TypeScript + Vite workbench with bespoke Obsidian/Ice EchoTrace color tokens, stateful C++17 syntax highlighter (`CppCodeEditor`), dual-edge Cytoscape provenance graph (`EvidenceGraph`), collapsible `DiagnosticsDrawer`, `ProofReceiptPanel`, `HardwareModal` (`Escape` close + focus restoration), storage-resilient theme persistence, and zero-dependency Chromium DevTools Protocol E2E suite.
+  - React 19 + TypeScript + Vite workbench with Obsidian Dark (`#0a0a0a`/`#58a6ff`/`#8b5cf6`) and Ice Light (`#f8fafc`/`#2563eb`/`#7c3aed`) design tokens, stateful C++17 syntax highlighter (`CppCodeEditor`), dual-edge Cytoscape provenance graph (`EvidenceGraph`), collapsible `DiagnosticsDrawer`, `ProofReceiptPanel`, `HardwareModal` (`Escape` close + focus restoration), storage-resilient theme persistence, and zero-dependency Chromium DevTools Protocol E2E suite.
 
 ## 2. Explicit Scope Boundaries & Trust Model
 - **Supported C++ Subset in TestOracle**: `void` return functions are excluded from expression-based unit/property suites; parameter and return types are intentionally restricted to signed/unsigned scalar integers, `bool`, `float`/`double`, `std::string`, and flat 1D `std::vector<T>` of those scalar/string types.

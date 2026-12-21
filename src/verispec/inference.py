@@ -92,18 +92,22 @@ class LlamaCppAdapter(InferenceAdapter):
                  start_timeout_seconds: int | None = None):
         self.model_path = model_path if model_path is not None else os.getenv("VERISPEC_MODEL_PATH", "")
         self.server_path = server_path if server_path is not None else os.getenv("VERISPEC_LLAMA_SERVER", "")
-        self.context_size = context_size or int(os.getenv("VERISPEC_MODEL_CONTEXT", "8192"))
-        self.threads = threads or int(os.getenv("VERISPEC_MODEL_THREADS", "6"))
-        self.port = port or int(os.getenv("VERISPEC_MODEL_PORT", "8081"))
-        self.gpu_layers = gpu_layers if gpu_layers is not None else int(os.getenv("VERISPEC_MODEL_GPU_LAYERS", "0"))
-        self.parallel_slots = parallel_slots or int(os.getenv("VERISPEC_MODEL_PARALLEL_SLOTS", "1"))
-        self.batch_size = batch_size or int(os.getenv("VERISPEC_MODEL_BATCH_SIZE", "256"))
+        self.context_size = int(os.getenv("VERISPEC_MODEL_CONTEXT", "8192")) if context_size is None else int(context_size)
+        self.threads = int(os.getenv("VERISPEC_MODEL_THREADS", "6")) if threads is None else int(threads)
+        self.port = int(os.getenv("VERISPEC_MODEL_PORT", "8081")) if port is None else int(port)
+        self.gpu_layers = int(os.getenv("VERISPEC_MODEL_GPU_LAYERS", "0")) if gpu_layers is None else int(gpu_layers)
+        self.parallel_slots = int(os.getenv("VERISPEC_MODEL_PARALLEL_SLOTS", "1")) if parallel_slots is None else int(parallel_slots)
+        self.batch_size = int(os.getenv("VERISPEC_MODEL_BATCH_SIZE", "256")) if batch_size is None else int(batch_size)
         self.default_temperature = (
             default_temperature if default_temperature is not None
             else float(os.getenv("VERISPEC_MODEL_TEMPERATURE", "0.1"))
         )
-        self.max_tokens = max_tokens or int(os.getenv("VERISPEC_MODEL_MAX_TOKENS", "4096"))
-        self.start_timeout_seconds = start_timeout_seconds or int(os.getenv("VERISPEC_MODEL_START_TIMEOUT_SECONDS", "180"))
+        self.max_tokens = int(os.getenv("VERISPEC_MODEL_MAX_TOKENS", "4096")) if max_tokens is None else int(max_tokens)
+        self.start_timeout_seconds = (
+            int(os.getenv("VERISPEC_MODEL_START_TIMEOUT_SECONDS", "180"))
+            if start_timeout_seconds is None
+            else int(start_timeout_seconds)
+        )
         self.draft_model_path = (
             draft_model_path if draft_model_path is not None
             else os.getenv("VERISPEC_DRAFT_MODEL_PATH", "")
@@ -293,6 +297,14 @@ class LlamaCppAdapter(InferenceAdapter):
         log_dir = Path(os.getenv("VERISPEC_LOG_DIR", "./artifacts/logs")).resolve()
         log_dir.mkdir(parents=True, exist_ok=True)
         log_path = log_dir / "llama-server.log"
+        try:
+            if log_path.is_file() and log_path.stat().st_size > 10_000_000:
+                rotated = log_dir / "llama-server.log.1"
+                if rotated.is_file():
+                    rotated.unlink()
+                log_path.rename(rotated)
+        except OSError:
+            pass
         self._log_handle = log_path.open("ab", buffering=0)
         self.log_path = str(log_path)
         started = time.perf_counter()
@@ -422,11 +434,14 @@ class LlamaCppAdapter(InferenceAdapter):
         return {"cancelled": True, "request_id": request_id,
                 "cancel_latency_seconds": self._last_cancel_latency_seconds}
 
-    def generate(self, prompt: str, *, max_tokens: int = 2048, temperature: float | None = None,
-                 timeout_seconds: int | float = 180, json_mode: bool = False,
-                 request_id: str | None = None,
-                 on_chunk: Callable[[str], None] | None = None,
-                 stream: bool = False, seed: int | None = None) -> dict[str, Any]:
+    def _prepare_generation_params(
+        self,
+        prompt: str,
+        *,
+        max_tokens: int,
+        temperature: float | None,
+        timeout_seconds: int | float,
+    ) -> tuple[float, int, dict[str, Any]]:
         effective_temp = self.default_temperature if temperature is None else temperature
         if not (self.process and self.process.poll() is None):
             raise ModelUnavailable("The configured local model is not loaded.")
@@ -437,12 +452,22 @@ class LlamaCppAdapter(InferenceAdapter):
         context = self.estimate_context_usage(prompt)
         if not context["fits_configured_context"]:
             raise ModelUnavailable("Prompt exceeds the configured context window.")
-        max_tokens = min(max_tokens, int(context["available_generation_tokens"]))
-        if max_tokens < 1:
+        eff_max = min(int(max_tokens), self.max_tokens, int(context["available_generation_tokens"]))
+        if eff_max < 1:
             raise ModelUnavailable("No generation tokens remain within the configured context window.")
         if not math.isfinite(effective_temp) or not 0 <= effective_temp <= 2:
             raise ModelUnavailable("Temperature must be a finite value from zero to two.")
-        context["effective_max_tokens"] = max_tokens
+        context["effective_max_tokens"] = eff_max
+        return float(effective_temp), eff_max, context
+
+    def generate(self, prompt: str, *, max_tokens: int = 2048, temperature: float | None = None,
+                 timeout_seconds: int | float = 180, json_mode: bool = False,
+                 request_id: str | None = None,
+                 on_chunk: Callable[[str], None] | None = None,
+                 stream: bool = False, seed: int | None = None) -> dict[str, Any]:
+        effective_temp, max_tokens, context = self._prepare_generation_params(
+            prompt, max_tokens=max_tokens, temperature=temperature, timeout_seconds=timeout_seconds
+        )
         if stream or on_chunk:
             return self.generate_stream(prompt, max_tokens=max_tokens, temperature=effective_temp,
                 timeout_seconds=timeout_seconds, json_mode=json_mode, request_id=request_id,
@@ -491,15 +516,22 @@ class LlamaCppAdapter(InferenceAdapter):
         if not isinstance(timeout_seconds, (int, float)) or not math.isfinite(timeout_seconds) or not 0.05 <= float(timeout_seconds) <= 3600:
             raise ModelUnavailable("Generation timeout exceeds configured bounds.")
         deadline = time.monotonic() + float(timeout_seconds)
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=float(timeout_seconds))
+        remaining_connect = max(0.01, min(float(timeout_seconds), deadline - time.monotonic()))
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=remaining_connect)
         body = json.dumps(payload).encode("utf-8")
         with self._active_lock:
             if request_id in self._cancelled:
                 connection.close()
                 raise GenerationCancelled("Local generation was interrupted.")
+            if request_id in self._active:
+                connection.close()
+                raise ModelUnavailable("Duplicate active local generation request id.")
             self._active[request_id] = connection
         started = time.perf_counter()
+        response: http.client.HTTPResponse | None = None
         try:
+            self._remaining_wall_clock(deadline, connection)
+            connection.connect()
             self._remaining_wall_clock(deadline, connection)
             connection.request("POST", "/v1/chat/completions", body=body,
                                headers={"Content-Type": "application/json"})
@@ -520,22 +552,38 @@ class LlamaCppAdapter(InferenceAdapter):
                 raise ModelUnavailable("Local llama.cpp request exceeded wall-clock deadline.") from exc
             raise ModelUnavailable(f"Local llama.cpp request failed ({type(exc).__name__}).") from exc
         finally:
-            connection.close()
-            with self._active_lock:
-                self._active.pop(request_id, None)
-                cancelled = request_id in self._cancelled
-                self._cancelled.discard(request_id)
+            if response is not None:
+                try:
+                    response.close()
+                except OSError:
+                    pass
+            try:
+                connection.close()
+            finally:
+                with self._active_lock:
+                    self._active.pop(request_id, None)
+                    cancelled = request_id in self._cancelled
+                    self._cancelled.discard(request_id)
         if cancelled:
             raise GenerationCancelled("Local generation was interrupted.")
         elapsed = time.perf_counter() - started
+        if not isinstance(result, dict):
+            raise ModelUnavailable("llama.cpp returned a non-object JSON chat-completions payload.")
         choices = result.get("choices")
-        if not isinstance(choices, list) or not choices or not isinstance(choices[0].get("message", {}).get("content"), str):
+        if (
+            not isinstance(choices, list)
+            or not choices
+            or not isinstance(choices[0], dict)
+            or not isinstance(choices[0].get("message"), dict)
+            or not isinstance(choices[0]["message"].get("content"), str)
+        ):
             raise ModelUnavailable("llama.cpp returned a malformed chat-completions response.")
-        usage = result.get("usage", {})
+        raw_usage = result.get("usage")
+        usage = raw_usage if isinstance(raw_usage, dict) else {}
         completion_tokens = usage.get("completion_tokens")
         metrics = {"elapsed_seconds": elapsed, "time_to_first_token_seconds": None,
                    "prompt_tokens": usage.get("prompt_tokens"), "generated_tokens": completion_tokens,
-                   "tokens_per_second": completion_tokens / elapsed if completion_tokens and elapsed else None,
+                   "tokens_per_second": completion_tokens / elapsed if isinstance(completion_tokens, (int, float)) and completion_tokens and elapsed else None,
                    "generated_characters": len(choices[0]["message"]["content"]),
                    "temperature": temperature,
                    "speculative_decoding": self.speculative_enabled,
@@ -551,23 +599,10 @@ class LlamaCppAdapter(InferenceAdapter):
                         request_id: str | None = None,
                         on_chunk: Callable[[str], None] | None = None,
                         seed: int | None = None) -> dict[str, Any]:
-        effective_temp = self.default_temperature if temperature is None else temperature
-        if not (self.process and self.process.poll() is None):
-            raise ModelUnavailable("The configured local model is not loaded.")
-        if len(prompt.encode("utf-8")) > 2_000_000 or not 1 <= max_tokens <= 16_384:
-            raise ModelUnavailable("Prompt or generation token limit exceeds configured bounds.")
-        if not isinstance(timeout_seconds, (int, float)) or not math.isfinite(timeout_seconds) or not 0.05 <= float(timeout_seconds) <= 3600:
-            raise ModelUnavailable("Generation timeout exceeds configured bounds.")
+        effective_temp, max_tokens, context = self._prepare_generation_params(
+            prompt, max_tokens=max_tokens, temperature=temperature, timeout_seconds=timeout_seconds
+        )
         identifier = request_id or str(uuid4())
-        context = self.estimate_context_usage(prompt)
-        if not context["fits_configured_context"]:
-            raise ModelUnavailable("Prompt exceeds the configured context window.")
-        max_tokens = min(max_tokens, int(context["available_generation_tokens"]))
-        if max_tokens < 1:
-            raise ModelUnavailable("No generation tokens remain within the configured context window.")
-        if not math.isfinite(effective_temp) or not 0 <= effective_temp <= 2:
-            raise ModelUnavailable("Temperature must be a finite value from zero to two.")
-        context["effective_max_tokens"] = max_tokens
         payload: dict[str, Any] = {"messages": [{"role": "user", "content": prompt}],
             "temperature": effective_temp, "max_tokens": max_tokens, "stream": True,
             "stream_options": {"include_usage": True}}
@@ -576,7 +611,8 @@ class LlamaCppAdapter(InferenceAdapter):
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
         deadline = time.monotonic() + float(timeout_seconds)
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=float(timeout_seconds))
+        remaining_connect = max(0.01, min(float(timeout_seconds), deadline - time.monotonic()))
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=remaining_connect)
         body = json.dumps(payload).encode("utf-8")
         with self._active_lock:
             if identifier in self._cancelled:
@@ -591,7 +627,10 @@ class LlamaCppAdapter(InferenceAdapter):
         chunks: list[str] = []
         generated_characters = 0
         usage: dict[str, Any] = {}
+        response: http.client.HTTPResponse | None = None
         try:
+            self._remaining_wall_clock(deadline, connection)
+            connection.connect()
             self._remaining_wall_clock(deadline, connection)
             connection.request("POST", "/v1/chat/completions", body=body,
                                headers={"Content-Type": "application/json"})
@@ -622,21 +661,32 @@ class LlamaCppAdapter(InferenceAdapter):
                     if not line.startswith(b"data:"):
                         continue
                     raw_data = line[5:].strip()
+                    if not raw_data:
+                        continue
                     if raw_data == b"[DONE]":
                         done_seen = True
                         break
                     try:
                         event = json.loads(raw_data)
-                    except json.JSONDecodeError:
-                        continue
+                    except json.JSONDecodeError as exc:
+                        raise ModelUnavailable("llama.cpp emitted malformed JSON in SSE stream.") from exc
                     if not isinstance(event, dict):
                         raise ModelUnavailable("llama.cpp emitted a non-object JSON payload in SSE stream.")
-                    if isinstance(event.get("usage"), dict):
-                        usage = event["usage"]
-                    choices = event.get("choices") or []
-                    if not isinstance(choices, list):
+                    raw_ev_usage = event.get("usage")
+                    if raw_ev_usage is not None and not isinstance(raw_ev_usage, dict):
+                        raise ModelUnavailable("llama.cpp emitted malformed usage payload in SSE stream.")
+                    if isinstance(raw_ev_usage, dict):
+                        usage = raw_ev_usage
+                    raw_choices = event.get("choices")
+                    if raw_choices is None:
+                        choices: list[Any] = []
+                    elif not isinstance(raw_choices, list):
                         raise ModelUnavailable("llama.cpp emitted a malformed choices payload in SSE stream.")
-                    first_choice = choices[0] if (choices and isinstance(choices[0], dict)) else {}
+                    else:
+                        choices = raw_choices
+                    if choices and not isinstance(choices[0], dict):
+                        raise ModelUnavailable("llama.cpp emitted a malformed choice item in SSE stream.")
+                    first_choice = choices[0] if choices else {}
                     delta = first_choice.get("delta", {})
                     fragment = delta.get("content") if isinstance(delta, dict) else None
                     if isinstance(fragment, str) and fragment:
@@ -663,11 +713,18 @@ class LlamaCppAdapter(InferenceAdapter):
                 raise ModelUnavailable("Streaming llama.cpp request exceeded wall-clock deadline.") from exc
             raise ModelUnavailable(f"Streaming llama.cpp request failed ({type(exc).__name__}).") from exc
         finally:
-            connection.close()
-            with self._active_lock:
-                self._active.pop(identifier, None)
-                cancelled = identifier in self._cancelled
-                self._cancelled.discard(identifier)
+            if response is not None:
+                try:
+                    response.close()
+                except OSError:
+                    pass
+            try:
+                connection.close()
+            finally:
+                with self._active_lock:
+                    self._active.pop(identifier, None)
+                    cancelled = identifier in self._cancelled
+                    self._cancelled.discard(identifier)
         if cancelled:
             raise GenerationCancelled("Local generation was interrupted.")
         elapsed = time.perf_counter() - started

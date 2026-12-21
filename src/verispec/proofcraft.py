@@ -91,6 +91,8 @@ def check_integer_property(
                 return {**base, "status": "INVALID_SPECIFICATION", "reason": f"Array bound entry for {arr_name!r} needs index and length expressions."}
             idx_z3 = to_z3_expression(idx_expr, variables)
             len_z3 = to_z3_expression(len_expr, variables)
+            if not (z3.is_int(idx_z3) and z3.is_int(len_z3)):
+                return {**base, "status": "INVALID_SPECIFICATION", "reason": f"Array bound index/length for {arr_name!r} must be integer expressions."}
             constraints.append(len_z3 >= 0)
             bound_goals.append(z3.And(idx_z3 >= 0, idx_z3 < len_z3))
             ir_bounds.append({"array": arr_name, "index": idx_expr, "length": len_expr, "constraint": f"0 <= ({idx_expr}) < ({len_expr})"})

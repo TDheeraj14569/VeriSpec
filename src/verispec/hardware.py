@@ -9,7 +9,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from .ast_lock import find_clangxx
+from .ast_lock import find_clangxx, find_libtooling_binary
 from .gguf_meta import inspect_gguf_file
 from .sandbox import find_cpp_compiler
 
@@ -135,8 +135,8 @@ def _detect_gpu_and_backends(llama_server: str | None) -> dict[str, Any]:
     }
 
 
-@lru_cache(maxsize=1)
-def _detect_compilers_and_tools() -> dict[str, Any]:
+@lru_cache(maxsize=8)
+def _detect_compilers_and_tools_cached(env_key: tuple[str, str, str, str]) -> dict[str, Any]:
     versions: dict[str, Any] = {}
     for name, command in (
         ("cmake", ["cmake", "--version"]),
@@ -155,6 +155,7 @@ def _detect_compilers_and_tools() -> dict[str, Any]:
         versions[name] = (output.splitlines()[0].strip() if code == 0 and output.strip() else "detected")
     versions["cpp_compiler"] = find_cpp_compiler()
     versions["clang++_configured"] = find_clangxx()
+    versions["ast_lock_binary"] = find_libtooling_binary()
     versions["clang_tidy"] = shutil.which("clang-tidy")
     versions["mull"] = shutil.which("mull-runner") or shutil.which("mull-cxx")
     try:
@@ -163,6 +164,15 @@ def _detect_compilers_and_tools() -> dict[str, Any]:
     except ImportError:
         versions["z3"] = None
     return versions
+
+
+def _detect_compilers_and_tools() -> dict[str, Any]:
+    return _detect_compilers_and_tools_cached((
+        os.getenv("PATH", ""),
+        os.getenv("VERISPEC_CPP_COMPILER", ""),
+        os.getenv("VERISPEC_CLANGXX", ""),
+        os.getenv("VERISPEC_AST_LOCK_BIN", ""),
+    ))
 
 
 def detect_hardware_capabilities(

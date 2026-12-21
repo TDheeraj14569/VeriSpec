@@ -345,20 +345,23 @@ def _is_test_file(relative_path: str) -> bool:
     return False
 
 
-def _is_safe_repo_member(root_resolved: Path, target_path: Path) -> bool:
+def _is_safe_repo_member(root_or_resolved: Path, target_path: Path) -> bool:
     """Reject symlinks and verify that target_path resolves strictly beneath root_resolved."""
     try:
+        root_resolved = root_or_resolved.resolve()
         if target_path.is_symlink():
             return False
-        try:
-            rel = target_path.relative_to(root_resolved)
-            cur = root_resolved
-            for part in rel.parts:
-                cur = cur / part
-                if cur.is_symlink():
-                    return False
-        except ValueError:
-            pass
+        for anchor in (root_or_resolved, root_resolved):
+            try:
+                rel = target_path.relative_to(anchor)
+                cur = anchor
+                for part in rel.parts:
+                    cur = cur / part
+                    if cur.is_symlink():
+                        return False
+                break
+            except ValueError:
+                continue
         resolved = target_path.resolve(strict=False)
         if resolved == root_resolved:
             return True
@@ -377,6 +380,8 @@ _MAX_DEP_HEADER_BYTES = 2_000_000
 _MAX_DEP_TOTAL_BYTES = 16_000_000
 _MAX_DEP_HEADERS = 512
 _MAX_DEP_QUEUE = 2_048
+_MAX_REPO_DEP_TOTAL_BYTES = 128_000_000
+_MAX_REPO_DEP_READS = 8_192
 
 
 def _load_compile_database(
@@ -552,8 +557,9 @@ def _dependency_signature(
     includes: list[str],
     compile_flags: list[str],
     compiler_id: str,
+    repo_dep_state: dict[str, Any] | None = None,
 ) -> tuple[str, dict[str, str], bool]:
-    """Compute bounded cycle-safe transitive dependency key across local headers, compile flags, and compiler."""
+    """Compute bounded cycle-safe transitive dependency key with shared repo cache & budget."""
     include_dirs = _extract_include_dirs(compile_flags)
     header_hashes: dict[str, str] = {}
     root_resolved = root.resolve()
@@ -562,11 +568,17 @@ def _dependency_signature(
     queue: deque[tuple[Path, list[str]]] = deque([(file_path, includes)])
     total_dep_bytes = 0
     deps_complete = True
+    header_cache: dict[Path, tuple[str, list[str], int]] = (
+        repo_dep_state.setdefault("cache", {}) if repo_dep_state is not None else {}
+    )
 
     while queue:
         cur_file, cur_includes = queue.popleft()
         for inc in cur_includes:
             if len(visited_headers) >= _MAX_DEP_HEADERS:
+                deps_complete = False
+                break
+            if repo_dep_state is not None and repo_dep_state.get("reads", 0) >= _MAX_REPO_DEP_READS:
                 deps_complete = False
                 break
             inc_norm = _strip_dot_slash(inc)
@@ -586,33 +598,53 @@ def _dependency_signature(
                     rel_key = resolved.relative_to(root_resolved).as_posix()
                 except ValueError:
                     rel_key = str(resolved)
-                try:
-                    header_size = resolved.stat().st_size
-                except OSError:
-                    deps_complete = False
-                    header_hashes[rel_key] = "__UNREADABLE__"
-                    break
-                if header_size > _MAX_DEP_HEADER_BYTES:
-                    deps_complete = False
-                    header_hashes[rel_key] = f"__OVERSIZED_{header_size}__"
-                    break
-                if total_dep_bytes + header_size > _MAX_DEP_TOTAL_BYTES:
-                    deps_complete = False
-                    header_hashes[rel_key] = "__TOTAL_DEP_BYTES_EXCEEDED__"
-                    break
-                try:
-                    raw = resolved.read_bytes()
-                except OSError:
-                    deps_complete = False
-                    header_hashes[rel_key] = "__UNREADABLE__"
-                    break
-                total_dep_bytes += len(raw)
-                header_hashes[rel_key] = hashlib.sha256(raw).hexdigest()
-                _, sub_includes = _scan_cpp_lexical(
-                    raw.decode("utf-8", errors="replace"),
-                    defined_macros=defined_macros,
-                    undefined_macros=undefined_macros,
-                )
+                cached_entry = header_cache.get(resolved)
+                if cached_entry is not None:
+                    h_sha, sub_includes, header_size = cached_entry
+                    if total_dep_bytes + header_size > _MAX_DEP_TOTAL_BYTES:
+                        deps_complete = False
+                        header_hashes[rel_key] = "__TOTAL_DEP_BYTES_EXCEEDED__"
+                        break
+                    total_dep_bytes += header_size
+                    header_hashes[rel_key] = h_sha
+                else:
+                    try:
+                        header_size = resolved.stat().st_size
+                    except OSError:
+                        deps_complete = False
+                        header_hashes[rel_key] = "__UNREADABLE__"
+                        break
+                    if header_size > _MAX_DEP_HEADER_BYTES:
+                        deps_complete = False
+                        header_hashes[rel_key] = f"__OVERSIZED_{header_size}__"
+                        break
+                    if total_dep_bytes + header_size > _MAX_DEP_TOTAL_BYTES:
+                        deps_complete = False
+                        header_hashes[rel_key] = "__TOTAL_DEP_BYTES_EXCEEDED__"
+                        break
+                    if repo_dep_state is not None and repo_dep_state.get("bytes", 0) + header_size > _MAX_REPO_DEP_TOTAL_BYTES:
+                        deps_complete = False
+                        header_hashes[rel_key] = "__REPO_DEP_BYTES_EXCEEDED__"
+                        break
+                    try:
+                        raw = resolved.read_bytes()
+                    except OSError:
+                        deps_complete = False
+                        header_hashes[rel_key] = "__UNREADABLE__"
+                        break
+                    if repo_dep_state is not None:
+                        repo_dep_state["bytes"] = repo_dep_state.get("bytes", 0) + len(raw)
+                        repo_dep_state["reads"] = repo_dep_state.get("reads", 0) + 1
+                    total_dep_bytes += len(raw)
+                    h_sha = hashlib.sha256(raw).hexdigest()
+                    header_hashes[rel_key] = h_sha
+                    _, sub_includes = _scan_cpp_lexical(
+                        raw.decode("utf-8", errors="replace"),
+                        defined_macros=defined_macros,
+                        undefined_macros=undefined_macros,
+                    )
+                    if not defined_macros and not undefined_macros:
+                        header_cache[resolved] = (h_sha, sub_includes, len(raw))
                 if sub_includes:
                     if len(queue) >= _MAX_DEP_QUEUE:
                         deps_complete = False
@@ -670,17 +702,18 @@ def _walk_repo_sources(
     max_visited_entries: int,
 ) -> tuple[list[Path], int, int, bool, list[dict[str, Any]], list[str]]:
     """Bounded deterministic directory walk bounding os.scandir BEFORE sorting and avoiding burning max_files on oversized files."""
+    root_resolved = root.resolve()
     collected: list[Path] = []
     skipped_symlinks = 0
     visited_entries = 0
     truncated = False
     pre_skipped_files: list[dict[str, Any]] = []
     unreadable_dirs: list[str] = []
-    stack: list[Path] = [root]
+    stack: list[Path] = [root_resolved]
 
     while stack:
         cur_dir = stack.pop()
-        if not _is_safe_repo_member(root, cur_dir):
+        if not _is_safe_repo_member(root_resolved, cur_dir):
             skipped_symlinks += 1
             continue
         remaining = max_visited_entries - visited_entries
@@ -698,7 +731,7 @@ def _walk_repo_sources(
                     raw_entries.append(entry)
         except OSError:
             try:
-                rel_dir = cur_dir.relative_to(root).as_posix() or "."
+                rel_dir = cur_dir.relative_to(root_resolved).as_posix() or "."
             except ValueError:
                 rel_dir = str(cur_dir)
             unreadable_dirs.append(rel_dir)
@@ -709,27 +742,32 @@ def _walk_repo_sources(
         subdirs: list[Path] = []
         for entry in entries:
             entry_path = Path(entry.path)
-            if entry.is_symlink():
-                skipped_symlinks += 1
+            try:
+                if entry.is_symlink():
+                    skipped_symlinks += 1
+                    continue
+                is_dir_val = entry.is_dir(follow_symlinks=False)
+                is_file_val = entry.is_file(follow_symlinks=False)
+            except OSError:
                 continue
-            if entry.is_dir(follow_symlinks=False):
+            if is_dir_val:
                 if entry.name in EXCLUDED_REPO_DIRS:
                     continue
                 subdirs.append(entry_path)
-            elif entry.is_file(follow_symlinks=False):
-                if entry_path.suffix.lower() in CPP_EXTENSIONS and _is_safe_repo_member(root, entry_path):
+            elif is_file_val:
+                if entry_path.suffix.lower() in CPP_EXTENSIONS and _is_safe_repo_member(root_resolved, entry_path):
                     try:
                         fsize = entry.stat(follow_symlinks=False).st_size
                     except OSError:
                         try:
-                            rel_f = entry_path.relative_to(root).as_posix()
+                            rel_f = entry_path.relative_to(root_resolved).as_posix()
                         except ValueError:
                             rel_f = entry.name
                         pre_skipped_files.append({"path": rel_f, "reason": "unreadable_file", "bytes": 0})
                         continue
                     if fsize > 2_000_000:
                         try:
-                            rel_f = entry_path.relative_to(root).as_posix()
+                            rel_f = entry_path.relative_to(root_resolved).as_posix()
                         except ValueError:
                             rel_f = entry.name
                         pre_skipped_files.append({"path": rel_f, "reason": "file_exceeds_2mb_limit", "bytes": fsize})
@@ -760,7 +798,7 @@ def index_repository(
     max_visited_entries: int | None = None,
 ) -> dict[str, Any]:
     """Bounded RepoGraph: symlink-safe pruned traversal + transitive dependency cache + AST/lexical fallback."""
-    root = root.resolve()
+    root = Path(root).resolve()
     project_root = Path(__file__).resolve().parents[2]
     native_tool = _find_native_indexer(project_root)
     clang_bin = find_clangxx()
@@ -780,7 +818,10 @@ def index_repository(
         previous_by_path = {entry["path"]: entry for entry in previous_index["files"] if entry.get("path")}
 
     ast_deadline = time.monotonic() + max(1, min(ast_time_budget_seconds, 120))
+    native_deadline = time.monotonic() + max(1, min(ast_time_budget_seconds, 120))
     ast_attempts = 0
+    native_attempts = 0
+    max_native_files = max(max_ast_files, 500)
     semantic_files = 0
     cache_hits = 0
     files: list[dict[str, Any]] = []
@@ -788,6 +829,7 @@ def index_repository(
     skipped_bytes = 0
     skip_reasons: dict[str, int] = {}
     total = 0
+    repo_dep_state: dict[str, Any] = {"cache": {}, "bytes": 0, "reads": 0}
 
     entry_cap = max_visited_entries if max_visited_entries is not None else max(max_files * 25, 20_000)
     candidate_paths, skipped_symlinks, visited_entries, traversal_truncated, pre_skipped_files, unreadable_dirs = _walk_repo_sources(
@@ -837,7 +879,9 @@ def index_repository(
             defined_macros=def_macros,
             undefined_macros=undef_macros,
         )
-        dep_sig, dep_hashes, deps_complete = _dependency_signature(root, path, includes, tu_flags, compiler_id)
+        dep_sig, dep_hashes, deps_complete = _dependency_signature(
+            root, path, includes, tu_flags, compiler_id, repo_dep_state=repo_dep_state
+        )
         if not deps_complete:
             all_deps_complete = False
         cache_key = hashlib.sha256(f"{sha256}:{dep_sig}".encode()).hexdigest()
@@ -879,7 +923,8 @@ def index_repository(
                 ast_result = None
 
         native_records = []
-        if native_tool and ast_result is None:
+        if native_tool and ast_result is None and native_attempts < max_native_files and time.monotonic() < native_deadline:
+            native_attempts += 1
             try:
                 completed = subprocess.run([str(native_tool), str(path)], capture_output=True, text=True,
                                            timeout=5, check=False, shell=False)
@@ -1029,9 +1074,13 @@ def detect_changed_symbols(previous_index: dict[str, Any], current_index: dict[s
     for p in added_files + modified_files:
         changed_symbols.update(curr_files[p].get("functions") or [])
         changed_symbols.update(curr_files[p].get("classes") or [])
+        changed_symbols.update(curr_files[p].get("methods") or [])
+        changed_symbols.update(curr_files[p].get("namespaces") or [])
     for p in removed_files + modified_files:
         changed_symbols.update(prev_files[p].get("functions") or [])
         changed_symbols.update(prev_files[p].get("classes") or [])
+        changed_symbols.update(prev_files[p].get("methods") or [])
+        changed_symbols.update(prev_files[p].get("namespaces") or [])
     return {
         "added_files": added_files,
         "removed_files": removed_files,
@@ -1048,7 +1097,7 @@ def analyze_impact(index: dict[str, Any], target_symbols: list[str]) -> dict[str
 
     directly_defining: set[str] = set()
     for f in files:
-        defined = set(f.get("functions") or []) | set(f.get("classes") or []) | set(f.get("methods") or [])
+        defined = set(f.get("functions") or []) | set(f.get("classes") or []) | set(f.get("methods") or []) | set(f.get("namespaces") or [])
         if defined & targets:
             directly_defining.add(f["path"])
 
@@ -1122,7 +1171,9 @@ def retrieve_relevant_context(
         path_tokens = set(re.findall(r"[A-Za-z_]\w+", f["path"].casefold()))
         score = 3 * len(matched_syms) + sum(1 for pt in path_tokens if pt in tokens)
         if score > 0:
-            ast_sigs = [fn.get("qualified_type") for fn in ((f.get("ast") or {}).get("functions") or []) if fn.get("qualified_type")]
+            ast_fns = (f.get("ast") or {}).get("functions") or []
+            ast_methods = (f.get("ast") or {}).get("methods") or []
+            ast_sigs = [fn.get("qualified_type") for fn in (*ast_fns, *ast_methods) if fn.get("qualified_type")]
             scored.append((score, {
                 "path": f["path"],
                 "score": score,
@@ -1130,7 +1181,9 @@ def retrieve_relevant_context(
                 "matched_symbols": matched_syms,
                 "signatures": ast_sigs[:8],
                 "functions": f.get("functions", []),
+                "methods": f.get("methods", []),
                 "classes": f.get("classes", []),
+                "namespaces": f.get("namespaces", []),
                 "includes": f.get("includes", []),
             }))
     scored.sort(key=lambda row: (-row[0], row[1]["path"]))

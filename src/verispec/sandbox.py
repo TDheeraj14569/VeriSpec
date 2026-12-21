@@ -178,13 +178,57 @@ def _sanitizer_initialization_failed(stderr: str) -> bool:
 
 
 def find_cpp_compiler() -> str | None:
-    """Return the configured compiler or the first supported compiler on PATH."""
+    """Return the configured compiler or the first usable C++17 compiler on PATH."""
     configured = os.getenv("VERISPEC_CPP_COMPILER", "").strip()
     if configured:
         path = Path(configured).expanduser()
         # Keep driver symlink name (clang++ vs clang) so C++ stdlib linking is preserved.
         return str(path.absolute()) if path.is_file() else None
-    return shutil.which("clang++") or shutil.which("g++") or shutil.which("c++")
+    candidates = [
+        p
+        for p in (shutil.which("clang++"), shutil.which("g++"), shutil.which("c++"))
+        if p
+    ]
+    if not candidates:
+        return None
+    if os.name == "nt" and len(candidates) > 1:
+        for cand in candidates:
+            if _probe_windows_compiler_ok(cand):
+                return cand
+    return candidates[0]
+
+
+_WIN_COMPILER_PROBE_CACHE: dict[str, bool] = {}
+
+
+def _probe_windows_compiler_ok(compiler: str) -> bool:
+    """Cached syntax probe on Windows to avoid broken LLVM+MSVC STL1000 mismatches when g++ works."""
+    try:
+        st = Path(compiler).stat()
+        key = f"{compiler}:{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        key = compiler
+    cached = _WIN_COMPILER_PROBE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    ok = False
+    try:
+        with tempfile.TemporaryDirectory(prefix="verispec-cprobe-", ignore_cleanup_errors=True) as tmp:
+            probe_cpp = Path(tmp) / "probe.cpp"
+            probe_cpp.write_text("#include <vector>\n#include <iostream>\nint main(){return 0;}\n", encoding="utf-8")
+            res = subprocess.run(
+                [compiler, "-std=c++17", "-fsyntax-only", str(probe_cpp)],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                shell=False,
+                check=False,
+            )
+            ok = res.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        ok = False
+    _WIN_COMPILER_PROBE_CACHE[key] = ok
+    return ok
 
 
 def _preflight_sandbox(
@@ -194,6 +238,16 @@ def _preflight_sandbox(
     memory_scope: bool = True,
 ) -> tuple[str | None, str | None, dict | None]:
     """Enforce fail-closed Linux non-root bubblewrap + systemd-run + C++ compiler checks."""
+    try:
+        from .config import load_config
+        sbx = load_config().sandbox
+        if not (sbx.require_linux and sbx.require_bubblewrap and sbx.require_systemd_scope and sbx.disallow_root and sbx.network_isolated):
+            return None, None, asdict(RunResult(
+                "BLOCKED",
+                f"{context_label} refused: SandboxConfig security flags cannot be disabled.",
+            ))
+    except (ImportError, OSError, ValueError):
+        pass
     if require_clangxx:
         compiler = os.getenv("VERISPEC_CLANGXX", "").strip() or shutil.which("clang++")
         if not compiler or not Path(compiler).is_file():
@@ -335,7 +389,7 @@ def _run_sandboxed(
     stderr_path: Path,
     timeout_seconds: int,
     cpu_seconds: int,
-    file_size_bytes: int = RUNTIME_FILE_SIZE_LIMIT,
+    file_size_bytes: int | None = None,
     address_space_bytes: int | None = None,
     memory_scope: bool = True,
     rapidcheck_root: Path | None = None,
@@ -348,7 +402,7 @@ def _run_sandboxed(
     settings = _sandbox_settings()
     mem_limit = settings["memory_limit_bytes"]
     resolved_as = address_space_bytes if address_space_bytes is not None else mem_limit
-    resolved_fsize = file_size_bytes if file_size_bytes != RUNTIME_FILE_SIZE_LIMIT else settings["runtime_file_size_limit_bytes"]
+    resolved_fsize = file_size_bytes if file_size_bytes is not None else settings["runtime_file_size_limit_bytes"]
     ctx = _JOB_EXEC_CTX.get()
     cancel_event = ctx.get("cancel_event") if ctx else None
     if cancel_event is not None and cancel_event.is_set():
@@ -375,6 +429,16 @@ def _run_sandboxed(
         read_only_work=read_only_work,
     ) + limited_cmd
 
+    def _safe_wait_killed(target_proc: subprocess.Popen[bytes]) -> None:
+        try:
+            target_proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            try:
+                target_proc.kill()
+                target_proc.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
     proc: subprocess.Popen[bytes] | None = None
     try:
         with stdout_path.open("wb") as out, stderr_path.open("wb") as err:
@@ -394,14 +458,14 @@ def _run_sandboxed(
             w_fd = -1
             if cancel_event is not None and cancel_event.is_set():
                 _terminate_proc_group(proc)
-                proc.wait(timeout=5)
+                _safe_wait_killed(proc)
                 return None, False, "CANCELLED"
             deadline = time.monotonic() + float(timeout_seconds)
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0.0:
                     _terminate_proc_group(proc)
-                    proc.wait(timeout=5)
+                    _safe_wait_killed(proc)
                     return None, False, "TIMEOUT"
                 step = min(remaining, 0.2) if cancel_event is not None else remaining
                 try:
@@ -410,7 +474,7 @@ def _run_sandboxed(
                 except subprocess.TimeoutExpired:
                     if cancel_event is not None and cancel_event.is_set():
                         _terminate_proc_group(proc)
-                        proc.wait(timeout=5)
+                        _safe_wait_killed(proc)
                         return None, False, "CANCELLED"
                     continue
     except OSError as exc:
@@ -424,16 +488,25 @@ def _run_sandboxed(
                 os.close(w_fd)
             except OSError:
                 pass
+        chunks: list[bytes] = []
         try:
-            chunks: list[bytes] = []
-            while True:
-                part = os.read(r_fd, 4096)
+            import select
+            os.set_blocking(r_fd, False)
+            read_deadline = time.monotonic() + 0.25
+            while time.monotonic() < read_deadline:
+                ready, _, _ = select.select([r_fd], [], [], 0.05)
+                if not ready:
+                    break
+                try:
+                    part = os.read(r_fd, 4096)
+                except BlockingIOError:
+                    break
                 if not part:
                     break
                 chunks.append(part)
             info_text = b"".join(chunks).decode("utf-8", errors="replace")
-        except OSError:
-            info_text = ""
+        except (OSError, ValueError):
+            info_text = b"".join(chunks).decode("utf-8", errors="replace")
         try:
             os.close(r_fd)
         except OSError:
@@ -494,8 +567,235 @@ def _classify_infra_failure(
     return None
 
 
-def verify_cpp(source: str, *, timeout_seconds: int = 15, run_seconds: int = 3) -> dict:
-    """Compile in a private temp directory; run in isolated runtime dir inside Linux bubblewrap."""
+def _enforce_isolated_candidate_object(
+    candidate_obj: Path,
+    *,
+    started: float,
+    compiler: str,
+    compile_flags: list[str],
+    sanitizer: str | None = None,
+) -> dict | None:
+    """Block or neutralize any candidate that defines a colliding C `main` entrypoint (e.g., via #undef main)."""
+    nm_bin = shutil.which("nm")
+    if not nm_bin or not candidate_obj.is_file():
+        return None
+    try:
+        res = subprocess.run(
+            [nm_bin, "-P", "--defined-only", str(candidate_obj)],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            shell=False,
+            check=False,
+        )
+        defined = {
+            line.split()[0].lstrip("_")
+            for line in (res.stdout or "").splitlines()
+            if line.strip() and len(line.split()) >= 2 and line.split()[1] in {"T", "t", "D", "B"}
+        }
+        if "main" in defined:
+            objcopy_bin = shutil.which("objcopy")
+            if objcopy_bin:
+                redef = subprocess.run(
+                    [objcopy_bin, "--redefine-sym", "main=verispec_candidate_main", str(candidate_obj)],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    shell=False,
+                    check=False,
+                )
+                if redef.returncode == 0:
+                    return None
+            return asdict(RunResult(
+                "COMPILE_FAILED",
+                "Candidate source attempted to redefine or hijack the harness main entrypoint.",
+                1,
+                time.perf_counter() - started,
+                "",
+                "[candidate isolation] Defined colliding symbol 'main' in candidate object.",
+                compiler,
+                compile_flags,
+                sanitizer,
+            ))
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return None
+
+
+def _remaining_stage_seconds(
+    default_seconds: int,
+    deadline_monotonic: float | None,
+    *,
+    started: float,
+    compiler: str,
+    compile_flags: list[str],
+    sanitizer: str | None,
+    stage_label: str,
+    timed_out_stage: str,
+) -> tuple[int | None, dict | None]:
+    if deadline_monotonic is None:
+        return max(1, int(default_seconds)), None
+    rem = deadline_monotonic - time.monotonic()
+    if rem <= 0.5:
+        return None, asdict(RunResult(
+            "TIMEOUT",
+            f"{stage_label} exceeded its stage wall-clock deadline.",
+            elapsed_seconds=time.perf_counter() - started,
+            compiler=compiler,
+            compile_flags=compile_flags,
+            sanitizer=sanitizer,
+            timed_out_stage=timed_out_stage,
+        ))
+    return max(1, min(int(default_seconds), int(rem))), None
+
+
+def _compile_and_link_separate_tus(
+    *,
+    root: Path,
+    bwrap: str,
+    compiler: str,
+    candidate_source: str,
+    harness_source: str,
+    candidate_flags: list[str],
+    harness_flags: list[str],
+    link_flags: list[str],
+    compiler_fsize: int,
+    timeout_seconds: int,
+    started: float,
+    deadline_monotonic: float | None = None,
+    rapidcheck_root: Path | None = None,
+    sanitizer: str | None = None,
+    candidate_stage: str = "candidate compilation",
+    harness_stage: str = "oracle and harness compilation",
+    link_stage: str = "link",
+    fail_prefix: str = "task candidate",
+) -> tuple[Path | None, dict | None]:
+    """Compile candidate and harness in physically separate dirs, then link objects cleanly."""
+    cand_dir = root / "candidate_compile"
+    harness_dir = root / "harness_compile"
+    link_dir = root / "link"
+    cand_dir.mkdir()
+    harness_dir.mkdir()
+    link_dir.mkdir()
+    (cand_dir / "candidate.cpp").write_text(candidate_source, encoding="utf-8")
+    (harness_dir / "harness.cpp").write_text(harness_source, encoding="utf-8")
+
+    # Stage 1: candidate only — harness.cpp does not exist in cand_dir!
+    step1_sec, to1 = _remaining_stage_seconds(
+        timeout_seconds, deadline_monotonic, started=started, compiler=compiler,
+        compile_flags=candidate_flags, sanitizer=sanitizer,
+        stage_label=candidate_stage.capitalize(), timed_out_stage="compilation",
+    )
+    if to1 or step1_sec is None:
+        return None, to1
+    c_out, c_err = cand_dir / "compile.stdout", cand_dir / "compile.stderr"
+    rc, entered, err_kind = _run_sandboxed(
+        bwrap,
+        cand_dir,
+        [compiler, *candidate_flags, "-Dmain=verispec_candidate_main", "-c", "/work/candidate.cpp", "-o", "/work/candidate.o"],
+        stdout_path=c_out,
+        stderr_path=c_err,
+        timeout_seconds=step1_sec,
+        cpu_seconds=step1_sec,
+        file_size_bytes=compiler_fsize,
+    )
+    infra = _classify_infra_failure(
+        rc, entered, err_kind, c_out, c_err, started, compiler,
+        candidate_stage.capitalize(), candidate_flags, sanitizer, timed_out_stage="compilation",
+    )
+    if infra:
+        return None, infra
+    if rc:
+        return None, asdict(RunResult(
+            "COMPILE_FAILED", f"{candidate_stage.capitalize()} rejected the {fail_prefix}.",
+            rc, time.perf_counter() - started, _read_limited(c_out),
+            f"[{candidate_stage}]\n" + _read_limited(c_err), compiler, candidate_flags, sanitizer,
+        ))
+    sym_err = _enforce_isolated_candidate_object(
+        cand_dir / "candidate.o", started=started, compiler=compiler,
+        compile_flags=candidate_flags, sanitizer=sanitizer,
+    )
+    if sym_err:
+        return None, sym_err
+
+    # Stage 2: harness only — candidate.cpp does not exist in harness_dir!
+    step2_sec, to2 = _remaining_stage_seconds(
+        timeout_seconds, deadline_monotonic, started=started, compiler=compiler,
+        compile_flags=harness_flags, sanitizer=sanitizer,
+        stage_label=harness_stage.capitalize(), timed_out_stage="compilation",
+    )
+    if to2 or step2_sec is None:
+        return None, to2
+    h_out, h_err = harness_dir / "compile.stdout", harness_dir / "compile.stderr"
+    rc, entered, err_kind = _run_sandboxed(
+        bwrap,
+        harness_dir,
+        [compiler, *harness_flags, "-c", "/work/harness.cpp", "-o", "/work/harness.o"],
+        stdout_path=h_out,
+        stderr_path=h_err,
+        timeout_seconds=step2_sec,
+        cpu_seconds=step2_sec,
+        file_size_bytes=compiler_fsize,
+        rapidcheck_root=rapidcheck_root,
+    )
+    infra = _classify_infra_failure(
+        rc, entered, err_kind, h_out, h_err, started, compiler,
+        harness_stage.capitalize(), harness_flags, sanitizer, timed_out_stage="compilation",
+    )
+    if infra:
+        return None, infra
+    if rc:
+        return None, asdict(RunResult(
+            "COMPILE_FAILED", f"{harness_stage.capitalize()} rejected the {fail_prefix}.",
+            rc, time.perf_counter() - started, _read_limited(h_out),
+            f"[{harness_stage}]\n" + _read_limited(h_err), compiler, harness_flags, sanitizer,
+        ))
+
+    # Stage 3: link ONLY object files in link_dir (neither .cpp source exists in link_dir!)
+    shutil.copy2(cand_dir / "candidate.o", link_dir / "candidate.o")
+    shutil.copy2(harness_dir / "harness.o", link_dir / "harness.o")
+    step3_sec, to3 = _remaining_stage_seconds(
+        timeout_seconds, deadline_monotonic, started=started, compiler=compiler,
+        compile_flags=link_flags, sanitizer=sanitizer,
+        stage_label=link_stage.capitalize(), timed_out_stage="compilation",
+    )
+    if to3 or step3_sec is None:
+        return None, to3
+    l_out, l_err = link_dir / "link.stdout", link_dir / "link.stderr"
+    rc, entered, err_kind = _run_sandboxed(
+        bwrap,
+        link_dir,
+        [compiler, *link_flags],
+        stdout_path=l_out,
+        stderr_path=l_err,
+        timeout_seconds=step3_sec,
+        cpu_seconds=step3_sec,
+        file_size_bytes=compiler_fsize,
+        rapidcheck_root=rapidcheck_root,
+    )
+    infra = _classify_infra_failure(
+        rc, entered, err_kind, l_out, l_err, started, compiler,
+        link_stage.capitalize(), link_flags, sanitizer, timed_out_stage="compilation",
+    )
+    if infra:
+        return None, infra
+    if rc:
+        return None, asdict(RunResult(
+            "COMPILE_FAILED", f"{link_stage.capitalize()} rejected the {fail_prefix}.",
+            rc, time.perf_counter() - started, _read_limited(l_out),
+            f"[{link_stage}]\n" + _read_limited(l_err), compiler, link_flags, sanitizer,
+        ))
+    return link_dir / "program", None
+
+
+def verify_cpp(
+    source: str,
+    *,
+    timeout_seconds: int = 15,
+    run_seconds: int = 3,
+    deadline_monotonic: float | None = None,
+) -> dict:
+    """Compile in a private temp directory; run ONLY compiled binary in isolated /work scratch dir inside Linux bubblewrap."""
     compiler, bwrap, blocked = _preflight_sandbox(context_label="Execution")
     if blocked:
         return blocked
@@ -512,14 +812,20 @@ def verify_cpp(source: str, *, timeout_seconds: int = 15, run_seconds: int = 3) 
         (build_dir / "main.cpp").write_text(source, encoding="utf-8")
         compile_out, compile_err = build_dir / "compile.stdout", build_dir / "compile.stderr"
         compiler_fsize = _sandbox_settings()["compiler_file_size_limit_bytes"]
+        comp_sec, to_c = _remaining_stage_seconds(
+            timeout_seconds, deadline_monotonic, started=started, compiler=compiler,
+            compile_flags=compile_flags, sanitizer=None, stage_label="Compilation", timed_out_stage="compilation",
+        )
+        if to_c or comp_sec is None:
+            return to_c or asdict(RunResult("TIMEOUT", "Compilation timed out.", timed_out_stage="compilation"))
         rc, entered, err_kind = _run_sandboxed(
             bwrap,
             build_dir,
             [compiler, *compile_flags, "/work/main.cpp", "-o", "/work/program"],
             stdout_path=compile_out,
             stderr_path=compile_err,
-            timeout_seconds=timeout_seconds,
-            cpu_seconds=timeout_seconds,
+            timeout_seconds=comp_sec,
+            cpu_seconds=comp_sec,
             file_size_bytes=compiler_fsize,
         )
         infra = _classify_infra_failure(
@@ -535,8 +841,14 @@ def verify_cpp(source: str, *, timeout_seconds: int = 15, run_seconds: int = 3) 
                 compiler, compile_flags,
             ))
         shutil.copy2(build_dir / "program", run_dir / "program")
-        # Grant execute bit (0o755) solely inside private run_dir/program before bwrap --bind into /work.
+        # Grant execute bit (0o755) inside isolated run_dir (without source files) with RLIMIT_FSIZE cap on /work.
         os.chmod(run_dir / "program", 0o755)  # noqa: S103
+        run_sec, to_r = _remaining_stage_seconds(
+            run_seconds, deadline_monotonic, started=started, compiler=compiler,
+            compile_flags=compile_flags, sanitizer=None, stage_label="Sandboxed program", timed_out_stage="runtime",
+        )
+        if to_r or run_sec is None:
+            return to_r or asdict(RunResult("TIMEOUT", "Runtime timed out.", timed_out_stage="runtime"))
         out_path, err_path = root / "run.stdout", root / "run.stderr"
         rc, entered, err_kind = _run_sandboxed(
             bwrap,
@@ -544,8 +856,8 @@ def verify_cpp(source: str, *, timeout_seconds: int = 15, run_seconds: int = 3) 
             ["/work/program"],
             stdout_path=out_path,
             stderr_path=err_path,
-            timeout_seconds=run_seconds,
-            cpu_seconds=run_seconds,
+            timeout_seconds=run_sec,
+            cpu_seconds=run_sec,
         )
         infra = _classify_infra_failure(
             rc, entered, err_kind, out_path, err_path, started, compiler, "Sandboxed program", compile_flags,
@@ -567,8 +879,9 @@ def verify_cpp_translation_units(
     *,
     timeout_seconds: int = 30,
     run_seconds: int = 10,
+    deadline_monotonic: float | None = None,
 ) -> dict:
-    """Build candidate and oracle harness separately; run ONLY the linked binary in isolated read-only /work."""
+    """Build candidate and oracle harness in physically separate dirs; run ONLY linked binary in read-only /work."""
     compiler, bwrap, blocked = _preflight_sandbox(context_label="Execution")
     if blocked:
         return blocked
@@ -581,47 +894,37 @@ def verify_cpp_translation_units(
     compile_flags = ["-std=c++17", "-Wall", "-Wextra", "-Wpedantic", "-O0"]
     with tempfile.TemporaryDirectory(prefix="verispec-task-") as temporary:
         root = Path(temporary)
-        build_dir = root / "build"
         run_dir = root / "run"
-        build_dir.mkdir()
         run_dir.mkdir()
-        (build_dir / "candidate.cpp").write_text(candidate_source, encoding="utf-8")
-        (build_dir / "harness.cpp").write_text(harness_source, encoding="utf-8")
-        steps = [
-            ("candidate compilation", [compiler, *compile_flags, "-Dmain=verispec_candidate_main", "-c", "/work/candidate.cpp", "-o", "/work/candidate.o"]),
-            ("oracle and harness compilation", [compiler, *compile_flags, "-c", "/work/harness.cpp", "-o", "/work/harness.o"]),
-            ("link", [compiler, "-std=c++17", "/work/candidate.o", "/work/harness.o", "-o", "/work/program"]),
-        ]
         compiler_fsize = _sandbox_settings()["compiler_file_size_limit_bytes"]
-        for index, (stage, command) in enumerate(steps):
-            stdout_path, stderr_path = build_dir / f"step-{index}.stdout", build_dir / f"step-{index}.stderr"
-            rc, entered, err_kind = _run_sandboxed(
-                bwrap,
-                build_dir,
-                command,
-                stdout_path=stdout_path,
-                stderr_path=stderr_path,
-                timeout_seconds=timeout_seconds,
-                cpu_seconds=timeout_seconds,
-                file_size_bytes=compiler_fsize,
-            )
-            infra = _classify_infra_failure(
-                rc, entered, err_kind, stdout_path, stderr_path, started, compiler, stage.capitalize(), compile_flags,
-                timed_out_stage="compilation",
-            )
-            if infra:
-                return infra
-            if rc:
-                return asdict(RunResult(
-                    "COMPILE_FAILED", f"{stage.capitalize()} rejected the task candidate.",
-                    rc, time.perf_counter() - started, _read_limited(stdout_path),
-                    f"[{stage}]\n" + _read_limited(stderr_path), compiler, compile_flags,
-                ))
+        prog_path, err_res = _compile_and_link_separate_tus(
+            root=root,
+            bwrap=bwrap,
+            compiler=compiler,
+            candidate_source=candidate_source,
+            harness_source=harness_source,
+            candidate_flags=compile_flags,
+            harness_flags=compile_flags,
+            link_flags=["-std=c++17", "/work/candidate.o", "/work/harness.o", "-o", "/work/program"],
+            compiler_fsize=compiler_fsize,
+            timeout_seconds=timeout_seconds,
+            started=started,
+            deadline_monotonic=deadline_monotonic,
+            fail_prefix="task candidate",
+        )
+        if err_res is not None or prog_path is None:
+            return err_res or asdict(RunResult("COMPILE_FAILED", "Separate translation-unit build failed."))
 
-        # Copy ONLY the linked binary into a fresh read-only run dir so harness.cpp is completely invisible at runtime.
-        shutil.copy2(build_dir / "program", run_dir / "program")
-        # Execute permission (0o755) is required inside read-only /work so the kernel can exec the linked binary.
+        # Copy ONLY the linked binary into a fresh read-only run dir so neither source exists at runtime.
+        shutil.copy2(prog_path, run_dir / "program")
         os.chmod(run_dir / "program", 0o755)  # noqa: S103
+        run_sec, to_r = _remaining_stage_seconds(
+            run_seconds, deadline_monotonic, started=started, compiler=compiler,
+            compile_flags=compile_flags, sanitizer=None, stage_label="Sandboxed development-task candidate",
+            timed_out_stage="runtime",
+        )
+        if to_r or run_sec is None:
+            return to_r or asdict(RunResult("TIMEOUT", "Runtime timed out.", timed_out_stage="runtime"))
         stdout_path, stderr_path = root / "run.stdout", root / "run.stderr"
         rc, entered, err_kind = _run_sandboxed(
             bwrap,
@@ -629,8 +932,8 @@ def verify_cpp_translation_units(
             ["/work/program"],
             stdout_path=stdout_path,
             stderr_path=stderr_path,
-            timeout_seconds=run_seconds,
-            cpu_seconds=run_seconds,
+            timeout_seconds=run_sec,
+            cpu_seconds=run_sec,
             read_only_work=True,
         )
         infra = _classify_infra_failure(
@@ -654,6 +957,7 @@ def verify_cpp_sanitized(
     harness_source: str | None = None,
     timeout_seconds: int = 30,
     run_seconds: int = 10,
+    deadline_monotonic: float | None = None,
 ) -> dict:
     """Run the same fail-closed pipeline with one fixed compiler sanitizer."""
     if sanitizer not in {"address", "undefined", "thread"}:
@@ -673,17 +977,20 @@ def verify_cpp_sanitized(
         run_seconds,
         sanitizer,
         harness_source=harness_source,
+        deadline_monotonic=deadline_monotonic,
     )
 
 
-def run_cpp_static_analysis(source: str, *, timeout_seconds: int = 30) -> dict:
+def run_cpp_static_analysis(source: str, *, timeout_seconds: int = 30, deadline_monotonic: float | None = None) -> dict:
     compiler, bwrap, blocked = _preflight_sandbox(context_label="Static compiler diagnostics")
     if blocked:
         return blocked
     if not compiler or not bwrap:
         return asdict(RunResult("BLOCKED", "Static diagnostics preflight failed: missing compiler or bubblewrap."))
     flags = ["-fsyntax-only", "-Wconversion", "-Wshadow"]
-    return _verify_cpp_with_flags(source, flags, compiler, bwrap, timeout_seconds, 1, compile_only=True)
+    return _verify_cpp_with_flags(
+        source, flags, compiler, bwrap, timeout_seconds, 1, compile_only=True, deadline_monotonic=deadline_monotonic
+    )
 
 
 def verify_cpp_rapidcheck(
@@ -692,8 +999,9 @@ def verify_cpp_rapidcheck(
     harness_source: str | None = None,
     timeout_seconds: int = 30,
     run_seconds: int = 10,
+    deadline_monotonic: float | None = None,
 ) -> dict:
-    """Compile and run a C++17 RapidCheck property harness (separately when harness_source is provided) in read-only bwrap."""
+    """Compile candidate and RapidCheck harness in physically separate dirs; run ONLY linked binary in read-only /work."""
     compiler, bwrap, blocked = _preflight_sandbox(context_label="RapidCheck execution")
     if blocked:
         return blocked
@@ -718,51 +1026,74 @@ def verify_cpp_rapidcheck(
 
     with tempfile.TemporaryDirectory(prefix="verispec-rc-") as temp:
         root = Path(temp)
-        build_dir = root / "build"
         run_dir = root / "run"
-        build_dir.mkdir()
         run_dir.mkdir()
         if harness_source is not None:
-            (build_dir / "candidate.cpp").write_text(source, encoding="utf-8")
-            (build_dir / "harness.cpp").write_text(harness_source, encoding="utf-8")
-            steps = [
-                ("candidate compilation", [compiler, *compile_flags, "-Dmain=verispec_candidate_main", "-c", "/work/candidate.cpp", "-o", "/work/candidate.o"]),
-                ("rapidcheck harness compilation", [compiler, *compile_flags, *rc_inc, "-c", "/work/harness.cpp", "-o", "/work/harness.o"]),
-                ("rapidcheck link", [compiler, "-std=c++17", "/work/candidate.o", "/work/harness.o", *rc_lib, "-o", "/work/program"]),
-            ]
+            prog_path, err_res = _compile_and_link_separate_tus(
+                root=root,
+                bwrap=bwrap,
+                compiler=compiler,
+                candidate_source=source,
+                harness_source=harness_source,
+                candidate_flags=compile_flags,
+                harness_flags=[*compile_flags, *rc_inc],
+                link_flags=["-std=c++17", "/work/candidate.o", "/work/harness.o", *rc_lib, "-o", "/work/program"],
+                compiler_fsize=compiler_fsize,
+                timeout_seconds=timeout_seconds,
+                started=started,
+                deadline_monotonic=deadline_monotonic,
+                rapidcheck_root=mount_rc,
+                candidate_stage="candidate compilation",
+                harness_stage="rapidcheck harness compilation",
+                link_stage="rapidcheck link",
+                fail_prefix="source",
+            )
+            if err_res is not None or prog_path is None:
+                return err_res or asdict(RunResult("COMPILE_FAILED", "RapidCheck separate build failed."))
         else:
+            build_dir = root / "build"
+            build_dir.mkdir()
             (build_dir / "main.cpp").write_text(source, encoding="utf-8")
-            steps = [
-                ("rapidcheck compilation", [compiler, *compile_flags, *rc_inc, "/work/main.cpp", *rc_lib, "-o", "/work/program"]),
-            ]
-        for idx, (stage_name, cmd) in enumerate(steps):
-            compile_out, compile_err = build_dir / f"compile-{idx}.stdout", build_dir / f"compile-{idx}.stderr"
+            compile_out, compile_err = build_dir / "compile-0.stdout", build_dir / "compile-0.stderr"
+            comp_sec, to_c = _remaining_stage_seconds(
+                timeout_seconds, deadline_monotonic, started=started, compiler=compiler,
+                compile_flags=[*compile_flags, *rc_inc, *rc_lib], sanitizer=None,
+                stage_label="Rapidcheck compilation", timed_out_stage="compilation",
+            )
+            if to_c or comp_sec is None:
+                return to_c or asdict(RunResult("TIMEOUT", "RapidCheck compilation timed out.", timed_out_stage="compilation"))
             rc, entered, err_kind = _run_sandboxed(
                 bwrap,
                 build_dir,
-                cmd,
+                [compiler, *compile_flags, *rc_inc, "/work/main.cpp", *rc_lib, "-o", "/work/program"],
                 stdout_path=compile_out,
                 stderr_path=compile_err,
-                timeout_seconds=timeout_seconds,
-                cpu_seconds=timeout_seconds,
+                timeout_seconds=comp_sec,
+                cpu_seconds=comp_sec,
                 file_size_bytes=compiler_fsize,
                 rapidcheck_root=mount_rc,
             )
             infra = _classify_infra_failure(
                 rc, entered, err_kind, compile_out, compile_err, started, compiler,
-                stage_name.capitalize(), [*compile_flags, *rc_inc, *rc_lib], timed_out_stage="compilation",
+                "Rapidcheck compilation", [*compile_flags, *rc_inc, *rc_lib], timed_out_stage="compilation",
             )
             if infra:
                 return infra
             if rc:
                 return asdict(RunResult(
-                    "COMPILE_FAILED", f"{stage_name.capitalize()} rejected the source.", rc,
+                    "COMPILE_FAILED", "Rapidcheck compilation rejected the source.", rc,
                     time.perf_counter() - started, _read_limited(compile_out), _read_limited(compile_err),
                     compiler, [*compile_flags, *rc_inc, *rc_lib],
                 ))
-        shutil.copy2(build_dir / "program", run_dir / "program")
-        # Execute permission (0o755) is required inside private RapidCheck run_dir before bwrap --ro-bind into /work.
+            prog_path = build_dir / "program"
+        shutil.copy2(prog_path, run_dir / "program")
         os.chmod(run_dir / "program", 0o755)  # noqa: S103
+        run_sec, to_r = _remaining_stage_seconds(
+            run_seconds, deadline_monotonic, started=started, compiler=compiler,
+            compile_flags=compile_flags, sanitizer=None, stage_label="RapidCheck run", timed_out_stage="runtime",
+        )
+        if to_r or run_sec is None:
+            return to_r or asdict(RunResult("TIMEOUT", "RapidCheck run timed out.", timed_out_stage="runtime"))
         out_path, err_path = root / "run.stdout", root / "run.stderr"
         rc, entered, err_kind = _run_sandboxed(
             bwrap,
@@ -770,8 +1101,8 @@ def verify_cpp_rapidcheck(
             ["/work/program"],
             stdout_path=out_path,
             stderr_path=err_path,
-            timeout_seconds=run_seconds,
-            cpu_seconds=run_seconds,
+            timeout_seconds=run_sec,
+            cpu_seconds=run_sec,
             rapidcheck_root=mount_rc,
             read_only_work=True,
         )
@@ -799,80 +1130,106 @@ def _verify_cpp_with_flags(
     sanitizer: str | None = None,
     compile_only: bool = False,
     harness_source: str | None = None,
+    deadline_monotonic: float | None = None,
 ) -> dict:
     started = time.perf_counter()
     compile_flags = ["-std=c++17", "-Wall", "-Wextra", "-Wpedantic", *extra_flags]
     with tempfile.TemporaryDirectory(prefix="verispec-") as temp:
         root = Path(temp)
-        build_dir = root / "build"
         run_dir = root / "run"
-        build_dir.mkdir()
         run_dir.mkdir()
         compiler_fsize = _sandbox_settings()["compiler_file_size_limit_bytes"]
         if harness_source is not None and not compile_only:
-            (build_dir / "candidate.cpp").write_text(source, encoding="utf-8")
-            (build_dir / "harness.cpp").write_text(harness_source, encoding="utf-8")
-            compile_steps = [
-                ("sanitized candidate compilation", [compiler, *compile_flags, "-Dmain=verispec_candidate_main", "-c", "/work/candidate.cpp", "-o", "/work/candidate.o"]),
-                ("sanitized harness compilation", [compiler, *compile_flags, "-c", "/work/harness.cpp", "-o", "/work/harness.o"]),
-                ("sanitized link", [compiler, *compile_flags, "/work/candidate.o", "/work/harness.o", "-o", "/work/program"]),
-            ]
+            prog_path, err_res = _compile_and_link_separate_tus(
+                root=root,
+                bwrap=bwrap,
+                compiler=compiler,
+                candidate_source=source,
+                harness_source=harness_source,
+                candidate_flags=compile_flags,
+                harness_flags=compile_flags,
+                link_flags=[*compile_flags, "/work/candidate.o", "/work/harness.o", "-o", "/work/program"],
+                compiler_fsize=compiler_fsize,
+                timeout_seconds=timeout_seconds,
+                started=started,
+                deadline_monotonic=deadline_monotonic,
+                sanitizer=sanitizer,
+                candidate_stage="sanitized candidate compilation",
+                harness_stage="sanitized harness compilation",
+                link_stage="sanitized link",
+                fail_prefix="source",
+            )
+            if err_res is not None or prog_path is None:
+                return err_res or asdict(RunResult("COMPILE_FAILED", "Sanitized separate build failed.", sanitizer=sanitizer))
         else:
+            build_dir = root / "build"
+            build_dir.mkdir()
             (build_dir / "main.cpp").write_text(source, encoding="utf-8")
             one_args = [compiler, *compile_flags, "/work/main.cpp"]
             if not compile_only:
                 one_args += ["-o", "/work/program"]
-            compile_steps = [("sanitized compilation", one_args)]
-
-        compile_out, compile_err = build_dir / "compile.stdout", build_dir / "compile.stderr"
-        for idx, (stage_name, compile_args) in enumerate(compile_steps):
-            compile_out, compile_err = build_dir / f"compile-{idx}.stdout", build_dir / f"compile-{idx}.stderr"
+            compile_out, compile_err = build_dir / "compile-0.stdout", build_dir / "compile-0.stderr"
+            comp_sec, to_c = _remaining_stage_seconds(
+                timeout_seconds, deadline_monotonic, started=started, compiler=compiler,
+                compile_flags=compile_flags, sanitizer=sanitizer,
+                stage_label="Sanitized compilation", timed_out_stage="compilation",
+            )
+            if to_c or comp_sec is None:
+                return to_c or asdict(RunResult("TIMEOUT", "Sanitized compilation timed out.", sanitizer=sanitizer, timed_out_stage="compilation"))
             rc, entered, err_kind = _run_sandboxed(
                 bwrap,
                 build_dir,
-                compile_args,
+                one_args,
                 stdout_path=compile_out,
                 stderr_path=compile_err,
-                timeout_seconds=timeout_seconds,
-                cpu_seconds=timeout_seconds,
+                timeout_seconds=comp_sec,
+                cpu_seconds=comp_sec,
                 file_size_bytes=compiler_fsize,
             )
             infra = _classify_infra_failure(
                 rc, entered, err_kind, compile_out, compile_err, started, compiler,
-                stage_name.capitalize(), compile_flags, sanitizer, timed_out_stage="compilation",
+                "Sanitized compilation", compile_flags, sanitizer, timed_out_stage="compilation",
             )
             if infra:
                 return infra
             if rc:
                 return asdict(RunResult(
-                    "COMPILE_FAILED", f"{stage_name.capitalize()} rejected the source.", rc,
+                    "COMPILE_FAILED", "Sanitized compilation rejected the source.", rc,
                     time.perf_counter() - started, _read_limited(compile_out), _read_limited(compile_err),
                     compiler, compile_flags, sanitizer,
                 ))
-        if compile_only:
-            return asdict(RunResult(
-                "STATIC_PASS", "Configured compiler diagnostics completed; source was not executed.",
-                0, time.perf_counter() - started, _read_limited(compile_out), _read_limited(compile_err),
-                compiler, compile_flags, sanitizer,
-            ))
-        shutil.copy2(build_dir / "program", run_dir / "program")
-        # Execute permission (0o755) is required inside private sanitized run_dir before bwrap --bind into /work.
+            if compile_only:
+                return asdict(RunResult(
+                    "STATIC_PASS", "Configured compiler diagnostics completed; source was not executed.",
+                    0, time.perf_counter() - started, _read_limited(compile_out), _read_limited(compile_err),
+                    compiler, compile_flags, sanitizer,
+                ))
+            prog_path = build_dir / "program"
+        shutil.copy2(prog_path, run_dir / "program")
         os.chmod(run_dir / "program", 0o755)  # noqa: S103
         out_path, err_path = root / "run.stdout", root / "run.stderr"
         san_settings = _sandbox_settings()
         memory_scope = sanitizer is not None
         mem_limit = san_settings["memory_limit_bytes"]
         san_as = san_settings["sanitizer_address_space_bytes"]
+        run_sec, to_r = _remaining_stage_seconds(
+            run_seconds, deadline_monotonic, started=started, compiler=compiler,
+            compile_flags=compile_flags, sanitizer=sanitizer,
+            stage_label="Sanitized program", timed_out_stage="runtime",
+        )
+        if to_r or run_sec is None:
+            return to_r or asdict(RunResult("TIMEOUT", "Sanitized runtime timed out.", sanitizer=sanitizer, timed_out_stage="runtime"))
         rc, entered, err_kind = _run_sandboxed(
             bwrap,
             run_dir,
             ["/work/program"],
             stdout_path=out_path,
             stderr_path=err_path,
-            timeout_seconds=run_seconds,
-            cpu_seconds=run_seconds,
+            timeout_seconds=run_sec,
+            cpu_seconds=run_sec,
             address_space_bytes=san_as if memory_scope else mem_limit,
             memory_scope=memory_scope,
+            read_only_work=True,
         )
         infra = _classify_infra_failure(
             rc, entered, err_kind, out_path, err_path, started, compiler,
@@ -926,10 +1283,15 @@ def run_libfuzzer(
 
     started = time.perf_counter()
     compile_flags = ["-std=c++17", "-O1", "-g", "-fsanitize=fuzzer,address", "-fno-omit-frame-pointer"]
+    compiler_fsize = _sandbox_settings()["compiler_file_size_limit_bytes"]
     with tempfile.TemporaryDirectory(prefix="verispec-fuzz-") as temp:
-        work = Path(temp)
-        (work / "fuzz_target.cpp").write_text(source, encoding="utf-8")
-        corpus = work / "corpus"
+        root = Path(temp)
+        compile_dir = root / "compile"
+        fuzz_dir = root / "fuzz"
+        compile_dir.mkdir()
+        fuzz_dir.mkdir()
+        (compile_dir / "fuzz_target.cpp").write_text(source, encoding="utf-8")
+        corpus = fuzz_dir / "corpus"
         corpus.mkdir()
         for index, payload in enumerate(seed_inputs or []):
             if len(payload) > max_input_length:
@@ -939,20 +1301,20 @@ def run_libfuzzer(
         for seed_path in sorted(corpus.iterdir()):
             corpus_hash.update(seed_path.name.encode("utf-8"))
             corpus_hash.update(seed_path.read_bytes())
-        artifacts = work / "artifacts"
+        artifacts = fuzz_dir / "artifacts"
         artifacts.mkdir()
-        compile_out, compile_err = work / "compile.stdout", work / "compile.stderr"
-        out_path, err_path = work / "fuzz.stdout", work / "fuzz.stderr"
+        compile_out, compile_err = compile_dir / "compile.stdout", compile_dir / "compile.stderr"
+        out_path, err_path = root / "fuzz.stdout", root / "fuzz.stderr"
         compile_limit = min(timeout_seconds, 180)
         rc, entered, err_kind = _run_sandboxed(
             bwrap,
-            work,
+            compile_dir,
             [compiler, *compile_flags, "/work/fuzz_target.cpp", "-o", "/work/fuzz_target"],
             stdout_path=compile_out,
             stderr_path=compile_err,
             timeout_seconds=compile_limit,
             cpu_seconds=compile_limit,
-            file_size_bytes=COMPILER_FILE_SIZE_LIMIT,
+            file_size_bytes=compiler_fsize,
         )
         infra = _classify_infra_failure(
             rc, entered, err_kind, compile_out, compile_err, started, compiler,
@@ -966,6 +1328,8 @@ def run_libfuzzer(
                 time.perf_counter() - started, _read_limited(compile_out), _read_limited(compile_err),
                 compiler, compile_flags, "fuzzer,address",
             ))
+        shutil.copy2(compile_dir / "fuzz_target", fuzz_dir / "fuzz_target")
+        os.chmod(fuzz_dir / "fuzz_target", 0o755)  # noqa: S103
         args = [
             "/work/fuzz_target",
             f"-max_total_time={duration_seconds}",
@@ -979,7 +1343,7 @@ def run_libfuzzer(
         san_settings = _sandbox_settings()
         rc, entered, err_kind = _run_sandboxed(
             bwrap,
-            work,
+            fuzz_dir,
             args,
             stdout_path=out_path,
             stderr_path=err_path,
@@ -995,16 +1359,20 @@ def run_libfuzzer(
         if infra:
             return infra
         output = _read_limited(err_path)
-        crash_files = [path for path in artifacts.iterdir() if path.is_file() and not path.is_symlink()]
+        crash_files = [
+            path for path in sorted(artifacts.iterdir())
+            if path.is_file() and not path.is_symlink() and "/" not in path.name and "\\" not in path.name
+        ][:64]
         crash_records = []
         persistent = Path(artifact_dir).resolve() if artifact_dir is not None else None
         if persistent is not None:
             persistent.mkdir(parents=True, exist_ok=True)
         for path in crash_files:
-            record = {"name": path.name, "path": None, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+            raw_bytes = path.read_bytes()[:4_194_304]
+            record = {"name": path.name, "path": None, "sha256": hashlib.sha256(raw_bytes).hexdigest()}
             if persistent is not None:
                 destination = persistent / path.name
-                shutil.copyfile(path, destination)
+                destination.write_bytes(raw_bytes)
                 record["path"] = str(destination)
             crash_records.append(record)
         has_crashes = bool(crash_files)

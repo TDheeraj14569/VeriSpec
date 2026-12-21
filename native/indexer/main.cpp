@@ -1,4 +1,5 @@
 #include <cctype>
+#include <cstdio>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -15,7 +16,13 @@ std::string jsonEscape(const std::string &value) {
     else if (ch == '\n') out += "\\n";
     else if (ch == '\r') out += "\\r";
     else if (ch == '\t') out += "\\t";
-    else if (ch >= 0x20) out += static_cast<char>(ch);
+    else if (ch == '\b') out += "\\b";
+    else if (ch == '\f') out += "\\f";
+    else if (ch < 0x20) {
+      char buf[8];
+      std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(ch));
+      out += buf;
+    } else out += static_cast<char>(ch);
   }
   return out;
 }
@@ -23,35 +30,113 @@ std::string jsonEscape(const std::string &value) {
 bool isIdentifierStart(char ch) { return std::isalpha(static_cast<unsigned char>(ch)) || ch == '_'; }
 bool isIdentifierPart(char ch) { return std::isalnum(static_cast<unsigned char>(ch)) || ch == '_'; }
 
+bool isRawStringPrefix(const std::string &source, std::size_t idx, std::size_t &quotePos) {
+  auto isBoundary = [&](std::size_t pos) {
+    return pos == 0 || !isIdentifierPart(source[pos - 1]);
+  };
+  if (idx + 1 < source.size() && source[idx] == 'R' && source[idx + 1] == '"' && isBoundary(idx)) {
+    quotePos = idx + 1;
+    return true;
+  }
+  for (const char *pfx : {"u8R\"", "LR\"", "uR\"", "UR\""}) {
+    const std::string p(pfx);
+    if (idx + p.size() <= source.size() && source.compare(idx, p.size(), p) == 0 && isBoundary(idx)) {
+      quotePos = idx + p.size() - 1;
+      return true;
+    }
+  }
+  return false;
+}
+
 std::vector<Token> lex(const std::string &source) {
   std::vector<Token> result;
   unsigned line = 1;
+  bool atLineStart = true;
   for (std::size_t i = 0; i < source.size();) {
     const char ch = source[i];
-    if (ch == '\n') { ++line; ++i; continue; }
+    if (ch == '\n') { ++line; ++i; atLineStart = true; continue; }
     if (std::isspace(static_cast<unsigned char>(ch))) { ++i; continue; }
     if (ch == '/' && i + 1 < source.size() && source[i + 1] == '/') {
-      i += 2; while (i < source.size() && source[i] != '\n') ++i; continue;
+      i += 2;
+      while (i < source.size()) {
+        if (source[i] == '\n') {
+          std::size_t prev = i;
+          bool spliced = false;
+          if (prev > 0 && source[prev - 1] == '\r') --prev;
+          if (prev > 0 && source[prev - 1] == '\\') spliced = true;
+          ++line; ++i;
+          if (!spliced) break;
+          continue;
+        }
+        ++i;
+      }
+      atLineStart = true;
+      continue;
     }
     if (ch == '/' && i + 1 < source.size() && source[i + 1] == '*') {
       i += 2;
       while (i + 1 < source.size() && !(source[i] == '*' && source[i + 1] == '/')) {
-        if (source[i] == '\n') ++line;
+        if (source[i] == '\n') { ++line; atLineStart = true; }
         ++i;
       }
       i = i + 1 < source.size() ? i + 2 : source.size();
       continue;
     }
+    if (atLineStart && ch == '#') {
+      ++i;
+      while (i < source.size()) {
+        if (source[i] == '\n') {
+          std::size_t prev = i;
+          bool spliced = false;
+          if (prev > 0 && source[prev - 1] == '\r') --prev;
+          if (prev > 0 && source[prev - 1] == '\\') spliced = true;
+          ++line; ++i;
+          if (!spliced) break;
+          continue;
+        }
+        ++i;
+      }
+      atLineStart = true;
+      continue;
+    }
+    atLineStart = false;
+    std::size_t quotePos = 0;
+    if (isRawStringPrefix(source, i, quotePos)) {
+      std::size_t openParen = source.find('(', quotePos + 1);
+      if (openParen != std::string::npos && (openParen - (quotePos + 1)) <= 16) {
+        std::string delim = ")" + source.substr(quotePos + 1, openParen - (quotePos + 1)) + "\"";
+        std::size_t endPos = source.find(delim, openParen + 1);
+        std::size_t limit = (endPos == std::string::npos) ? source.size() : (endPos + delim.size());
+        for (std::size_t k = i; k < limit; ++k) if (source[k] == '\n') ++line;
+        i = limit;
+        continue;
+      }
+    }
     if (ch == '"' || ch == '\'') {
       const char quote = ch; ++i;
       while (i < source.size()) {
-        if (source[i] == '\\' && i + 1 < source.size()) { i += 2; continue; }
+        if (source[i] == '\\' && i + 1 < source.size()) {
+          if (source[i + 1] == '\n') ++line;
+          i += 2;
+          continue;
+        }
         if (source[i] == '\n') ++line;
         if (source[i++] == quote) break;
       }
       continue;
     }
     const unsigned tokenLine = line;
+    if (std::isdigit(static_cast<unsigned char>(ch))) {
+      const std::size_t start = i++;
+      while (i < source.size()) {
+        const char nc = source[i];
+        if (std::isalnum(static_cast<unsigned char>(nc)) || nc == '_') ++i;
+        else if (nc == '\'' && i + 1 < source.size() && std::isxdigit(static_cast<unsigned char>(source[i + 1]))) ++i;
+        else break;
+      }
+      result.push_back({source.substr(start, i - start), tokenLine, false});
+      continue;
+    }
     if (isIdentifierStart(ch)) {
       const std::size_t start = i++;
       while (i < source.size() && isIdentifierPart(source[i])) ++i;
@@ -68,7 +153,7 @@ std::vector<Token> lex(const std::string &source) {
 }
 
 bool excluded(const std::string &name) {
-  return name == "if" || name == "for" || name == "while" || name == "switch" ||
+  return name == "if" || name == "else" || name == "for" || name == "while" || name == "switch" ||
          name == "catch" || name == "sizeof" || name == "alignof" || name == "return" ||
          name == "static_cast" || name == "dynamic_cast" || name == "reinterpret_cast" ||
          name == "const_cast" || name == "decltype" || name == "new" || name == "delete";

@@ -64,13 +64,40 @@ def _walk(node: dict[str, Any]):
 
 
 def _normalize_cpp_type(spelling: str | None) -> str:
+    """Normalize C++ type spelling while strictly preserving references (&, &&), pointers (*), volatile, and const."""
     if not spelling:
         return ""
-    cleaned = re.sub(r"\b(?:const|volatile)\b|&&|[&]", "", spelling)
+    cleaned = str(spelling).strip()
     cleaned = re.sub(r"\bstd::__cxx11::basic_string<char[^>]*>", "std::string", cleaned)
     cleaned = re.sub(r"\bstd::basic_string<char[^>]*>", "std::string", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    # Canonicalize spacing around qualifiers, pointers, and references: e.g. 'std::string const &' -> 'const std::string&'
+    cleaned = re.sub(r"^(.*?)\s+\bconst\b\s*(&&|[&*])$", r"const \1\2", cleaned)
+    cleaned = re.sub(r"\s*(&&|[&*])\s*", r"\1", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    # Top-level by-value const (without pointer/reference modifiers) does not affect C++ parameter/return signature type.
+    if "&" not in cleaned and "*" not in cleaned:
+        cleaned = re.sub(r"\bconst\b", "", cleaned)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned
+
+
+def _param_type_compatible(actual_raw: str | None, expected_raw: str | None) -> bool:
+    """Compare normalized parameter types; allows by-value scalar/container param T to bind as const T&, rejecting T&/T&&."""
+    actual = _normalize_cpp_type(actual_raw)
+    expected = _normalize_cpp_type(expected_raw)
+    if actual == expected:
+        return True
+    # Only promote plain by-value non-pointer/non-ref spec type T -> const T& when neither is mutable ref or rvalue ref.
+    if (
+        expected
+        and "&" not in expected
+        and "*" not in expected
+        and "volatile" not in expected
+        and actual == f"const {expected}&"
+    ):
+        return True
+    return False
 
 
 logger = logging.getLogger(__name__)
@@ -260,7 +287,14 @@ def _run_bounded_ast_process(
                 _kill_ast_process_tree(process)
                 break
             time.sleep(0.05)
-        rc = process.wait(timeout=5)
+        try:
+            rc = process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            try:
+                rc = process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                rc = -9
     return rc, stdout_path, stderr_path, temp_dir, oversized, timed_out, (None if limits_enforced else limit_note)
 
 
@@ -502,7 +536,14 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
                     _kill_tree()
                     break
                 time.sleep(0.05)
-            return_code = process.wait(timeout=5)
+            try:
+                return_code = process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                try:
+                    return_code = process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    return_code = -9
             elapsed = time.perf_counter() - started
         diagnostics = error_path.read_text(encoding="utf-8", errors="replace")[:1_000_000]
         if oversized:
@@ -522,15 +563,21 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
                 seen_ids: set[str] = set()
                 decoder = json.JSONDecoder()
                 for sym in hint_names[:6]:
+                    rem_filter = deadline - time.monotonic()
+                    if rem_filter <= 1.0:
+                        return {"status": "TIMEOUT", "reason": "Clang AST extraction exceeded its shared timeout across filtered passes.",
+                                "diagnostics": diagnostics, "semantic_ast": False, "compiler": compiler,
+                                "elapsed_seconds": time.perf_counter() - started}
+                    pass_timeout = max(1, min(timeout_seconds, int(rem_filter)))
                     filtered_cmd = _with_ast_limits([
                         compiler, "-std=c++17", *extra_non_std, "-fsyntax-only", "-fno-color-diagnostics",
                         "-Xclang", "-ast-dump=json", "-Xclang", "-ast-dump-filter", "-Xclang", sym,
                         str(source_path),
-                    ], timeout_seconds=max(8, timeout_seconds // 2))
+                    ], timeout_seconds=pass_timeout)
                     try:
                         proc = subprocess.run(
                             filtered_cmd, cwd=source_path.parent, capture_output=True, text=True,
-                            timeout=max(8, timeout_seconds // 2), shell=False, check=False,
+                            timeout=pass_timeout, shell=False, check=False,
                         )
                     except (OSError, subprocess.TimeoutExpired):
                         continue
@@ -734,14 +781,18 @@ def validate_generated_against_index(
         if not matching:
             signature_mismatches.append(f"Expected function definition `{expected_fn}` was not found in the AST.")
         else:
-            expected_params = [_normalize_cpp_type(p) for p in (specification.get("parameter_types") or [])]
+            expected_params_raw = [str(p) for p in (specification.get("parameter_types") or [])]
+            expected_params = [_normalize_cpp_type(p) for p in expected_params_raw]
             expected_ret = _normalize_cpp_type(specification.get("return_type"))
             matched_any = False
             for fn in matching:
-                actual_params = [_normalize_cpp_type(p.get("type")) for p in fn.get("parameters", [])]
+                actual_params_raw = [p.get("type") for p in fn.get("parameters", [])]
                 actual_ret = _extract_return_type(fn.get("qualified_type"))
-                if len(actual_params) == len(expected_params):
-                    param_ok = all(a == e for a, e in zip(actual_params, expected_params))
+                if len(actual_params_raw) == len(expected_params_raw):
+                    param_ok = all(
+                        _param_type_compatible(a_raw, e_raw)
+                        for a_raw, e_raw in zip(actual_params_raw, expected_params_raw)
+                    )
                     ret_ok = (not expected_ret) or (actual_ret == expected_ret)
                     if param_ok and ret_ok:
                         matched_any = True

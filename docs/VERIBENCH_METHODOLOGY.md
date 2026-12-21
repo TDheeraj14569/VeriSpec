@@ -60,6 +60,9 @@ Evaluates 5 baselines (`existing_test_only`, `documentation_only`, `llm_only`, `
 
 ## 5. Observed Empirical Results (`Qwen2.5-Coder-7B-Instruct-Q4_K_M`, 20 Validation + Held-Out Tasks)
 
+> [!WARNING]
+> **Archived `pre-redesign` Run Notice:** The table below (`benchmarks/results/` and mirrored `artifacts/veribench/` consumed by `GET /api/v1/benchmarks/report`) was recorded **before** the contamination probes and Z3 helper in `src/verispec/veribench_experiments.py` were redesigned (`_build_contamination_probe()` now builds four hash-assigned public-example categories without fixed ID lists or hidden-case reuse, and `_task_formal_property()` returns `None` until source-linked formal encodings exist). Consequently, the `8/8` probe score and Z3 column below reflect archival behavior rather than current probe categories; re-run `scripts/run-veribench-experiments.py` with a local GGUF model to regenerate updated tables.
+
 Measured locally (`seed=42`, `temperature=0.0`, CPU `llama.cpp` inference directly in WSL2 Ubuntu at `3.38–5.18 tok/s` across configurations, zero leaked `probe["contaminated"]` ground-truth labels in selection, zero hidden-test leakage into StrataRoute planning, zero shared cross-config repair caching, real execution of StrataRoute verification plans including non-tautological Z3 bounds and strict allowlisted gating, and real WSL2 `bubblewrap` compilation/sanitizers/mutation):
 
 | Configuration | Compile | First-Attempt | Post-Repair (Wilson 95% CI) | Repairs (Ok/Need) | Fault Probes (Prec / Rec) | False-Accept | Med / P95 (s) | Verif (s) | Peak RSS |

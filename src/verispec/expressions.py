@@ -120,6 +120,14 @@ def to_z3_expression(expression: str, variables: Mapping[str, Any]) -> Any:
     parsed = parse_restricted_expression(expression, set(variables))
     import z3
 
+    def _as_bool(expr: Any) -> Any:
+        return expr if z3.is_bool(expr) else (expr != 0)
+
+    def _as_arith(expr: Any) -> Any:
+        if z3.is_bool(expr):
+            raise ExpressionError("Arithmetic operators require integer operands, not Boolean subexpressions.")
+        return expr
+
     def build(node: ast.AST) -> Any:
         if isinstance(node, ast.Expression):
             return build(node.body)
@@ -128,16 +136,23 @@ def to_z3_expression(expression: str, variables: Mapping[str, Any]) -> Any:
         if isinstance(node, ast.Constant):
             return z3.BoolVal(node.value) if isinstance(node.value, bool) else z3.IntVal(node.value)
         if isinstance(node, ast.BinOp):
-            left, right = build(node.left), build(node.right)
+            left, right = _as_arith(build(node.left)), _as_arith(build(node.right))
             return left + right if isinstance(node.op, ast.Add) else left - right if isinstance(node.op, ast.Sub) else left * right
         if isinstance(node, ast.UnaryOp):
             value = build(node.operand)
-            return z3.Not(value) if isinstance(node.op, ast.Not) else -value if isinstance(node.op, ast.USub) else value
+            if isinstance(node.op, ast.Not):
+                return z3.Not(_as_bool(value))
+            arith_val = _as_arith(value)
+            return -arith_val if isinstance(node.op, ast.USub) else arith_val
         if isinstance(node, ast.Compare):
             pairs = []
             left = node.left
             for op, right in zip(node.ops, node.comparators, strict=True):
                 lhs, rhs = build(left), build(right)
+                if z3.is_bool(lhs) != z3.is_bool(rhs):
+                    raise ExpressionError("Comparisons cannot mix Boolean and integer operands.")
+                if isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) and z3.is_bool(lhs):
+                    raise ExpressionError("Ordered comparisons require integer operands.")
                 pair = (lhs == rhs if isinstance(op, ast.Eq) else lhs != rhs if isinstance(op, ast.NotEq) else
                         lhs < rhs if isinstance(op, ast.Lt) else lhs <= rhs if isinstance(op, ast.LtE) else
                         lhs > rhs if isinstance(op, ast.Gt) else lhs >= rhs)
@@ -145,8 +160,11 @@ def to_z3_expression(expression: str, variables: Mapping[str, Any]) -> Any:
                 left = right
             return z3.And(*pairs)
         if isinstance(node, ast.BoolOp):
-            parts = [build(value) for value in node.values]
+            parts = [_as_bool(build(value)) for value in node.values]
             return z3.And(*parts) if isinstance(node.op, ast.And) else z3.Or(*parts)
         raise ExpressionError(f"Unsupported expression node: {type(node).__name__}.")
 
-    return build(parsed)
+    try:
+        return build(parsed)
+    except z3.Z3Exception as exc:
+        raise ExpressionError(f"Incompatible Z3 expression types: {type(exc).__name__}.") from exc

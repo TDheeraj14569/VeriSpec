@@ -642,7 +642,11 @@ def run_veribench_experiment_suite(
     if max_tasks is not None:
         selected_tasks = selected_tasks[:max_tasks]
 
-    export_info = export_benchmarks_directory()
+    export_info = (
+        export_benchmarks_directory(base_dir=(out_dir / "benchmarks_export"))
+        if out_dir is not None
+        else export_benchmarks_directory()
+    )
     ot_eval = run_oracletrust_baseline_comparison()
     sr_eval = compare_planner_strategies(budget_seconds=120.0, seed=seed)
 
@@ -1048,8 +1052,8 @@ def run_veribench_experiment_suite(
         }
 
         target_dir = (out_dir or (PROJECT_ROOT / "artifacts" / "veribench")).resolve()
-        results_dir = PROJECT_ROOT / "benchmarks" / "results"
-        for dest in (target_dir, results_dir):
+        destinations = [target_dir] if out_dir is not None else [target_dir, PROJECT_ROOT / "benchmarks" / "results"]
+        for dest in destinations:
             dest.mkdir(parents=True, exist_ok=True)
             (dest / "veribench_full_report.json").write_text(json.dumps(result, indent=2, default=str), encoding="utf-8")
             _write_csv(dest / "veribench_summary.csv", summary_rows)

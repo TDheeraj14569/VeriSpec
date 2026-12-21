@@ -308,4 +308,27 @@ describe('VeriSpec Frontend Audit & Bug Regressions', () => {
     expect(screen.queryByText(/STALE_JOB_ERROR/i)).not.toBeInTheDocument();
     expect(screen.getAllByText(/rcpt-2/i).length).toBeGreaterThan(0);
   });
+
+  it('defers protected API requests when operator_token_configured is true until token is applied', async () => {
+    const calledUrls: string[] = [];
+    const fetchMock = buildFetchMock((url) => {
+      calledUrls.push(url);
+      if (url.includes('/api/v1/health')) {
+        return new Response(JSON.stringify({ status: 'ok', version: '0.1.0', operator_token_configured: true }));
+      }
+      return null;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText(/Operator token required/i)).toBeInTheDocument());
+    expect(calledUrls.some((u) => u.includes('/api/v1/system-info') || u.includes('/api/v1/receipts'))).toBe(false);
+
+    const tokenInput = screen.getByLabelText('Operator Token') as HTMLInputElement;
+    fireEvent.change(tokenInput, { target: { value: 'fresh-op-secret' } });
+    fireEvent.click(screen.getByText('Save Token'));
+    await waitFor(() =>
+      expect(calledUrls.some((u) => u.includes('/api/v1/system-info'))).toBe(true),
+    );
+  });
 });

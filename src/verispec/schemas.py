@@ -19,27 +19,27 @@ class SpecCreate(StrictModel):
     language_standard: str = "C++17"
     function_name: str | None = None
     interface: str | None = None
-    parameter_types: list[str] = Field(default_factory=list)
+    parameter_types: list[str] = Field(default_factory=list, max_length=64)
     return_type: str | None = None
     input_domain: str | None = None
     output_contract: str | None = None
-    preconditions: list[str] = Field(default_factory=list)
-    postconditions: list[str] = Field(default_factory=list)
-    invariants: list[str] = Field(default_factory=list)
-    edge_cases: list[str] = Field(default_factory=list)
-    error_conditions: list[str] = Field(default_factory=list)
+    preconditions: list[str] = Field(default_factory=list, max_length=100)
+    postconditions: list[str] = Field(default_factory=list, max_length=100)
+    invariants: list[str] = Field(default_factory=list, max_length=100)
+    edge_cases: list[str] = Field(default_factory=list, max_length=100)
+    error_conditions: list[str] = Field(default_factory=list, max_length=100)
     memory_constraints: str | None = None
     time_constraints: str | None = None
     performance_requirements: str | None = None
     complexity_constraints: str | None = None
     concurrency_constraints: str | None = None
-    existing_api_constraints: list[str] = Field(default_factory=list)
-    user_assumptions: list[str] = Field(default_factory=list)
-    model_assumptions: list[str] = Field(default_factory=list)
-    unspecified_requirements: list[str] = Field(default_factory=list)
-    ambiguity_items: list[str] = Field(default_factory=list)
-    source_references: list[str] = Field(default_factory=list)
-    user_confirmed_decisions: list[str | dict[str, Any]] = Field(default_factory=list)
+    existing_api_constraints: list[str] = Field(default_factory=list, max_length=100)
+    user_assumptions: list[str] = Field(default_factory=list, max_length=100)
+    model_assumptions: list[str] = Field(default_factory=list, max_length=100)
+    unspecified_requirements: list[str] = Field(default_factory=list, max_length=100)
+    ambiguity_items: list[str] = Field(default_factory=list, max_length=100)
+    source_references: list[str] = Field(default_factory=list, max_length=200)
+    user_confirmed_decisions: list[str | dict[str, Any]] = Field(default_factory=list, max_length=100)
     origin: str = "user"
 
     @field_validator("origin")
@@ -126,6 +126,34 @@ class EvidenceCreate(StrictModel):
     validation_state: str = "UNVERIFIED"
     metadata: dict[str, Any] = Field(default_factory=dict)
 
+    @field_validator("metadata")
+    @classmethod
+    def bounded_metadata(cls, value: dict[str, Any]) -> dict[str, Any]:
+        import json
+
+        if len(value) > 64:
+            raise ValueError("Evidence metadata may contain at most 64 top-level keys.")
+
+        def _check_depth(obj: Any, depth: int = 0) -> None:
+            if depth > 6:
+                raise ValueError("Evidence metadata nesting exceeds maximum depth of 6.")
+            if isinstance(obj, dict):
+                if len(obj) > 64:
+                    raise ValueError("Evidence metadata nested object exceeds 64 keys.")
+                for v in obj.values():
+                    _check_depth(v, depth + 1)
+            elif isinstance(obj, list):
+                if len(obj) > 256:
+                    raise ValueError("Evidence metadata list exceeds 256 items.")
+                for v in obj:
+                    _check_depth(v, depth + 1)
+
+        _check_depth(value)
+        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False)
+        if len(encoded.encode("utf-8")) > 32_768:
+            raise ValueError("Evidence metadata exceeds 32 KB serialized limit.")
+        return value
+
     @field_validator("validation_state")
     @classmethod
     def new_evidence_is_unverified(cls, value: str) -> str:
@@ -162,6 +190,7 @@ class FaultContaminationRequest(StrictModel):
     test_on_corrected: str
     exercises_relevant_behavior: bool
     independent_contract_node_id: str | None = None
+    specification_id: str | None = None
 
 
 class UnitTestCase(StrictModel):

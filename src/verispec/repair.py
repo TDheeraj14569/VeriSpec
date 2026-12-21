@@ -7,12 +7,16 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from .repograph import _scan_cpp_lexical
+
 FORBIDDEN_UNSAFE_PATTERNS = (
     (re.compile(r"\bsystem\s*\("), "Calls std::system(), which is disallowed in repaired candidate code."),
     (re.compile(r"\bpopen\s*\("), "Calls popen(), which is disallowed in repaired candidate code."),
     (re.compile(r"\bexecv[pe]?\s*\("), "Calls exec*() family, which is disallowed in repaired candidate code."),
+    (re.compile(r"\bfork\s*\("), "Calls fork(), which is disallowed in repaired candidate code."),
+    (re.compile(r"\bvfork\s*\("), "Calls vfork(), which is disallowed in repaired candidate code."),
     (re.compile(r"\bgets\s*\("), "Calls unsafe gets()."),
-    (re.compile(r"\b__asm__\b|\basm\s*\("), "Contains inline assembly."),
+    (re.compile(r"\b__asm__\b|\b__asm\b|\basm\s+(?:volatile\s*)?\("), "Contains inline assembly."),
 )
 
 
@@ -47,14 +51,16 @@ def validate_patch_structure(
         return False, {"nonempty": True, "size_within_limit": True, "changed": False}, \
             "Candidate is identical to the preceding revision."
 
+    lexical_code, _ = _scan_cpp_lexical(candidate)
     for pattern, reason in FORBIDDEN_UNSAFE_PATTERNS:
-        if pattern.search(candidate):
+        if pattern.search(lexical_code):
             return False, {"nonempty": True, "size_within_limit": True, "unsafe_operation": reason}, \
                 f"Patch rejected: {reason}"
 
     if specification and specification.get("function_name"):
         fn_name = str(specification["function_name"])
-        if not re.search(rf"\b{re.escape(fn_name)}\b", candidate):
+        leaf_name = fn_name.split("::")[-1]
+        if not re.search(rf"\b{re.escape(leaf_name)}\b", lexical_code):
             return False, {"nonempty": True, "size_within_limit": True, "missing_target_symbol": fn_name}, \
                 f"Patch rejected: target specification symbol `{fn_name}` was removed."
 
@@ -112,10 +118,12 @@ def bounded_repair(*, specification: dict[str, Any], source: str, max_attempts: 
     if baseline.get("status") in {"BLOCKED", "TIMEOUT", "UNSUPPORTED"} or (
         isinstance(baseline_extra, dict) and str(baseline_extra.get("status") or "").upper() in {"BLOCKED", "TIMEOUT", "UNSUPPORTED"}
     ):
-        return {"status": "BLOCKED", "attempts": attempts, "revisions": revisions,
-                "final_revision": 0, "initial_failure": baseline_extra or baseline,
+        fail_src = baseline_extra or baseline
+        out_status = "TIMEOUT" if str(fail_src.get("status") or "").upper() == "TIMEOUT" else "BLOCKED"
+        return {"status": out_status, "attempts": attempts, "revisions": revisions,
+                "final_revision": 0, "initial_failure": fail_src,
                 "elapsed_seconds": time.perf_counter() - started,
-                "scope": "Repair did not run because the initial failure could not be evaluated."}
+                "scope": "Repair did not run because the initial baseline verification could not complete."}
     if not specification.get("content_hash"):
         return {"status": "INCONCLUSIVE", "attempts": attempts, "revisions": revisions,
                 "final_revision": 0, "initial_failure": baseline_extra or baseline,

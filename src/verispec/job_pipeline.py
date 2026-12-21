@@ -65,6 +65,7 @@ def _utc_now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+_CPP_COMMENT_RE = re.compile(r"//[^\n]*|/\*[\s\S]*?\*/")
 _CPP_EXPR_TOKEN_RE = re.compile(
     r'"(?:\\.|[^"\\])*"'
     r"|'(?:\\.|[^'\\])*'"
@@ -79,12 +80,41 @@ def _normalize_token(value: Any) -> str:
 
 
 def _normalize_expr(value: Any) -> str:
-    """Normalize whitespace outside tokens while preserving identifier case and string literal interiors."""
+    """Strip C++ comments outside string/char literals and normalize whitespace while preserving literal/identifier case."""
     raw = str(value or "").strip()
     if not raw:
         return ""
-    tokens = _CPP_EXPR_TOKEN_RE.findall(raw)
-    return " ".join(tokens) if tokens else _normalize_token(raw)
+    tokens: list[str] = []
+    pos = 0
+    n = len(raw)
+    while pos < n:
+        ch = raw[pos]
+        if ch.isspace():
+            pos += 1
+            continue
+        if ch in ('"', "'"):
+            # Consume complete string/char literal preserving its interior verbatim.
+            m = _CPP_EXPR_TOKEN_RE.match(raw, pos)
+            if m:
+                tokens.append(m.group(0))
+                pos = m.end()
+                continue
+        if raw.startswith("//", pos):
+            nl = raw.find("\n", pos)
+            pos = n if nl == -1 else nl + 1
+            continue
+        if raw.startswith("/*", pos):
+            end_c = raw.find("*/", pos + 2)
+            pos = n if end_c == -1 else end_c + 2
+            continue
+        m = _CPP_EXPR_TOKEN_RE.match(raw, pos)
+        if m:
+            tokens.append(m.group(0))
+            pos = m.end()
+        else:
+            tokens.append(raw[pos])
+            pos += 1
+    return " ".join(tokens) if tokens else ""
 
 
 def _call_ast_lock(
@@ -138,7 +168,7 @@ def enforce_configured_operator_token(request: Request) -> None:
 
 
 def enforce_local_review_boundary(request: Request) -> str:
-    """Enforce loopback isolation and operator-token authentication when configured or required."""
+    """Enforce loopback or operator-token-authenticated trust boundary on human review endpoints."""
     configured_token = os.getenv("VERISPEC_OPERATOR_TOKEN", "").strip()
     strict_mode = (
         os.getenv("VERISPEC_REQUIRE_OPERATOR_TOKEN", "").strip().lower() in {"1", "true", "yes"}
@@ -153,11 +183,7 @@ def enforce_local_review_boundary(request: Request) -> str:
     allowed_hosts = {"127.0.0.1", "::1", "localhost"}
     if os.getenv("VERISPEC_TESTING") == "1":
         allowed_hosts.add("testclient")
-    if client_host not in allowed_hosts:
-        raise HTTPException(
-            status_code=403,
-            detail="Human review endpoints accept local-operator loopback requests only.",
-        )
+    is_loopback = client_host in allowed_hosts
     if configured_token:
         supplied = request.headers.get("X-VeriSpec-Operator-Token", "").strip()
         if not hmac.compare_digest(supplied.encode("utf-8"), configured_token.encode("utf-8")):
@@ -165,7 +191,12 @@ def enforce_local_review_boundary(request: Request) -> str:
                 status_code=403,
                 detail="Human review endpoints require a valid X-VeriSpec-Operator-Token header.",
             )
-        return "local_operator_token_verified"
+        return "local_operator_token_verified" if is_loopback else "remote_operator_token_verified"
+    if not is_loopback:
+        raise HTTPException(
+            status_code=403,
+            detail="Human review endpoints require loopback access or a configured X-VeriSpec-Operator-Token.",
+        )
     return "local_operator_loopback_session"
 
 
@@ -363,6 +394,20 @@ def validate_proofcraft_contract_binding(
 
     if not base_trusted and contract_binding_error is None:
         contract_binding_error = "Contract evidence node lacks validated human review."
+
+    if base_trusted:
+        conflict_row = connection.execute(
+            "SELECT 1 FROM evidence_relationships "
+            "WHERE target_node=? AND relationship_type IN ('INVALIDATES', 'CONTRADICTS') "
+            "AND validation_state='VALIDATED' LIMIT 1",
+            (contract_id,),
+        ).fetchone()
+        if conflict_row is not None:
+            binding_ok = False
+            if contract_binding_error is None:
+                contract_binding_error = (
+                    "Contract evidence node has a validated INVALIDATES or CONTRADICTS relationship."
+                )
 
     assumptions_validated = base_trusted and binding_ok
     norm_assumptions = sorted({_normalize_token(a) for a in payload.assumptions if _normalize_token(a)})
@@ -1021,6 +1066,7 @@ def _execute_planned_extras(
     sanitizer_results = stage["sanitizer_results"]
     executed_checks = stage["executed_checks"]
     check_records = stage["check_records"]
+    ver_cfg = getattr(getattr(app_state, "config", None), "verification", None)
 
     if payload.execute_plan and isolated and stage["can_run_tests"]:
         if allow_escalation:
@@ -1097,7 +1143,6 @@ def _execute_planned_extras(
                 if stamped_san.get("status") not in {"TIMEOUT", "BLOCKED", "NOT_RUN", "SKIPPED"}:
                     executed_checks.append(f"sanitizer_{san_mode}")
 
-        ver_cfg = getattr(getattr(app_state, "config", None), "verification", None)
         if "mutation" in planned_names and supplied_cases and mutation_fn is not None:
             rem_mut = int(job_deadline - time.monotonic())
             if rem_mut > 15:
@@ -1455,7 +1500,9 @@ def execute_verification_pipeline(
                     else:
                         base_res = st_res
 
-            cand_ast = ast_lock_fn(candidate_src, specification=specification_json)
+            cand_ast = _call_ast_lock(
+                ast_lock_fn, candidate_src, specification=specification_json, timeout_seconds=ast_timeout
+            )
             cand_bnd = None
             if had_boundary and isolated and boundary_fn is not None:
                 rem_b = max(1, min(20, int(job_deadline - time.monotonic())))
@@ -1493,13 +1540,42 @@ def execute_verification_pipeline(
             if rem_extra <= 2:
                 return {"status": "TIMEOUT", "reason": "Deadline exceeded before extra repair verification."}
             extra_outcomes: dict[str, dict[str, Any]] = {}
+            san_harness: str | None = None
+            if checks.get("status") == "COMPILE_ONLY" and supplied_cases and (had_asan or had_ubsan):
+                try:
+                    san_harness, _ = build_unit_harness(specification_json, supplied_cases[:6], candidate_source=candidate_src)
+                except TestOracleError:
+                    san_harness = None
+            san_accepts_harness = False
+            if san_harness is not None:
+                try:
+                    sig_s = inspect.signature(sanitized_fn)
+                    san_accepts_harness = "harness_source" in sig_s.parameters or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_s.parameters.values()
+                    )
+                except (TypeError, ValueError):
+                    san_accepts_harness = False
             try:
                 if had_static:
                     extra_outcomes["static"] = static_fn(candidate_src, timeout_seconds=min(rem_extra, 20))
                 if isolated and had_asan:
-                    extra_outcomes["address"] = sanitized_fn(candidate_src, "address", timeout_seconds=min(25, rem_extra), run_seconds=8)
+                    if san_accepts_harness and san_harness is not None:
+                        extra_outcomes["address"] = sanitized_fn(
+                            candidate_src, "address", harness_source=san_harness, timeout_seconds=min(25, rem_extra), run_seconds=8
+                        )
+                    else:
+                        extra_outcomes["address"] = sanitized_fn(
+                            candidate_src, "address", timeout_seconds=min(25, rem_extra), run_seconds=8
+                        )
                 if isolated and had_ubsan:
-                    extra_outcomes["undefined"] = sanitized_fn(candidate_src, "undefined", timeout_seconds=min(25, rem_extra), run_seconds=8)
+                    if san_accepts_harness and san_harness is not None:
+                        extra_outcomes["undefined"] = sanitized_fn(
+                            candidate_src, "undefined", harness_source=san_harness, timeout_seconds=min(25, rem_extra), run_seconds=8
+                        )
+                    else:
+                        extra_outcomes["undefined"] = sanitized_fn(
+                            candidate_src, "undefined", timeout_seconds=min(25, rem_extra), run_seconds=8
+                        )
             except ResourceUnavailable as exc:
                 return {"status": "BLOCKED", "reason": str(exc)}
             if not extra_outcomes:
@@ -1670,6 +1746,8 @@ def execute_verification_pipeline(
         required_checks.add("unit")
     if payload.property_expression and payload.parameter_ranges:
         required_checks.add(prop_key)
+    if payload.formal_property is not None:
+        required_checks.add("z3")
     for act in planned_names:
         if act in {"static", "boundary", "asan", "ubsan", "mutation", "z3"}:
             if act == "mutation" and not supplied_cases:

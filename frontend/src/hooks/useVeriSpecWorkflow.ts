@@ -136,8 +136,15 @@ export function useVeriSpecWorkflow() {
     setBannerError(msg);
   }, []);
 
-  const refreshAll = useCallback(async () => {
+  const refreshAll = useCallback(async (opts?: { clearError?: boolean }) => {
     try {
+      const health = await api.health();
+      if (health?.operator_token_configured && !getOperatorToken()) {
+        setSystemInfo(null);
+        setTokenPopoverOpen(true);
+        setBannerError('Operator token required: configure X-VeriSpec-Operator-Token in Operator Token settings to load workspace data.');
+        return;
+      }
       const [sys, mod, ev, tasks, rpts, recList] = await Promise.all([
         api.systemInfo(),
         api.modelStatus(),
@@ -161,8 +168,15 @@ export function useVeriSpecWorkflow() {
         }
       }
       setRecentReceipts(recList.receipts || []);
+      if (opts?.clearError) {
+        setBannerError(null);
+      }
     } catch (err: any) {
-      setBannerError(err?.message || 'Failed to connect to local VeriSpec backend.');
+      const msg = err?.message || 'Failed to connect to local VeriSpec backend.';
+      if (/X-VeriSpec-Operator-Token|403/i.test(msg)) {
+        setTokenPopoverOpen(true);
+      }
+      setBannerError(msg);
     }
   }, []);
 
@@ -262,11 +276,15 @@ export function useVeriSpecWorkflow() {
     setOperatorTokenInput(nextToken.trim());
     setOperatorTokenActive(Boolean(nextToken.trim()));
     setTokenPopoverOpen(false);
+    setBannerError(null);
     setBannerInfo(
       nextToken.trim()
         ? 'Configured runtime X-VeriSpec-Operator-Token in sessionStorage.'
         : 'Cleared runtime operator token.',
     );
+    if (nextToken.trim()) {
+      void refreshAll({ clearError: true });
+    }
   }
 
   async function handleToggleModel() {

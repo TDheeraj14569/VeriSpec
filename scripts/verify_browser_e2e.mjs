@@ -144,7 +144,12 @@ async function waitExit(proc) {
 }
 
 async function configureTokenAndApproveSpec(cdp, operatorToken) {
-  await cdp.eval(`Array.from(document.querySelectorAll('button')).find((b) => b.textContent.includes('Operator Token')).click()`);
+  await cdp.eval(`(() => {
+    if (!document.querySelector('[aria-label="Operator Token Configuration"] input')) {
+      const btn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent.includes('Operator Token'));
+      if (btn) btn.click();
+    }
+  })()`);
   await cdp.waitFor(`Boolean(document.querySelector('[aria-label="Operator Token Configuration"] input'))`, 'Operator token popover');
   await cdp.eval(`(() => {
     const inp = document.querySelector('[aria-label="Operator Token Configuration"] input');
@@ -268,6 +273,19 @@ async function main() {
   });
   try {
     await waitForHttp(`http://127.0.0.1:${portA}/api/v1/health`, 20000);
+    // Confirm global operator auth enforces 403 on all sensitive routes before browser session sets token
+    const unauthJobs = await fetch(`http://127.0.0.1:${portA}/api/v1/jobs`);
+    if (unauthJobs.status !== 403) {
+      throw new Error(`Expected unauthenticated GET /api/v1/jobs to return 403, got ${unauthJobs.status}`);
+    }
+    const unauthReceipts = await fetch(`http://127.0.0.1:${portA}/api/v1/receipts`);
+    if (unauthReceipts.status !== 403) {
+      throw new Error(`Expected unauthenticated GET /api/v1/receipts to return 403, got ${unauthReceipts.status}`);
+    }
+    const unauthEvidence = await fetch(`http://127.0.0.1:${portA}/api/v1/oracletrust/evidence`);
+    if (unauthEvidence.status !== 403) {
+      throw new Error(`Expected unauthenticated GET /api/v1/oracletrust/evidence to return 403, got ${unauthEvidence.status}`);
+    }
     await runWithBrowser(browserBin, tmpDir, 'flowA', `http://127.0.0.1:${portA}/`, async (cdp) => {
       const initialTheme = await cdp.eval(`document.documentElement.getAttribute('data-theme')`);
       if (initialTheme !== 'dark') throw new Error(`Expected initial dark theme, got ${initialTheme}`);
@@ -349,7 +367,10 @@ async function main() {
         15000,
       );
       const flowBReceipt = await cdp.eval(`(async () => {
-        const res = await fetch('/api/v1/receipts?limit=1');
+        const res = await fetch('/api/v1/receipts?limit=1', {
+          headers: { 'X-VeriSpec-Operator-Token': ${JSON.stringify(operatorToken)} },
+        });
+        if (!res.ok) throw new Error('Flow B receipt fetch failed: HTTP ' + res.status);
         const body = await res.json();
         return body.receipts?.[0] || null;
       })()`);
@@ -389,7 +410,10 @@ async function main() {
         90000,
       );
       const flowCReceipt = await cdp.eval(`(async () => {
-        const res = await fetch('/api/v1/receipts?limit=1');
+        const res = await fetch('/api/v1/receipts?limit=1', {
+          headers: { 'X-VeriSpec-Operator-Token': ${JSON.stringify(operatorToken)} },
+        });
+        if (!res.ok) throw new Error('Flow C receipt fetch failed: HTTP ' + res.status);
         const body = await res.json();
         return body.receipts?.[0] || null;
       })()`);
@@ -403,7 +427,10 @@ async function main() {
         throw new Error('Flow C post-repair re-verification checks not bound to final_code_hash');
       }
       const receiptTail = await cdp.eval(`(async () => {
-        const res = await fetch('/api/v1/receipts?limit=1');
+        const res = await fetch('/api/v1/receipts?limit=1', {
+          headers: { 'X-VeriSpec-Operator-Token': ${JSON.stringify(operatorToken)} },
+        });
+        if (!res.ok) throw new Error('Receipt tail fetch failed: HTTP ' + res.status);
         return await res.json();
       })()`);
       if (!receiptTail?.receipts?.length) throw new Error('Expected persisted Flow C receipt');

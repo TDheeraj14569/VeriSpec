@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 
 from verispec.api import create_app
 from verispec.inference import GenerationCancelled
+from verispec.receipt import finalize_receipt_digest
 from verispec.sandbox import verify_cpp
 
 
@@ -261,10 +262,10 @@ class ApiTests(unittest.TestCase):
         receipt_id = str(uuid4())
         source = "int sum(int left, int right) { return left + right; }"
         saved_source = source + " " if corrupt_source else source
-        receipt = {"receipt_id": receipt_id, "task_id": job_id, "status": "PARTIALLY_VERIFIED",
+        receipt = finalize_receipt_digest({"receipt_id": receipt_id, "task_id": job_id, "status": "PARTIALLY_VERIFIED",
                    "specification_hash": specification["content_hash"],
                    "final_code_hash": hashlib.sha256(source.encode("utf-8")).hexdigest(),
-                   "compile_and_run": {"status": "PASS", "exit_code": 0}}
+                   "compile_and_run": {"status": "PASS", "exit_code": 0}})
         result = {"specification": specification, "source_code": saved_source,
                   "verification": {"status": "PASS", "exit_code": 0}, "receipt": receipt}
         request = {"request": "Return the sum.", "language": "C++", "language_standard": "C++17",
@@ -316,6 +317,19 @@ class ApiTests(unittest.TestCase):
             response = self.client.post(f"/api/v1/jobs/{job_id}/replay")
         self.assertEqual(response.status_code, 409)
         self.assertIn("specification content does not match", response.json()["detail"])
+        verifier.assert_not_called()
+
+    def test_job_replay_rejects_missing_or_tampered_receipt_digest(self):
+        job_id, _ = self._create_replayable_job()
+        with self.client.app.state.database.connect() as connection:
+            row = connection.execute("SELECT result_json FROM jobs WHERE id=?", (job_id,)).fetchone()
+            res = json.loads(row["result_json"])
+            res["receipt"].pop("receipt_sha256", None)
+            connection.execute("UPDATE jobs SET result_json=? WHERE id=?", (json.dumps(res), job_id))
+        with mock.patch("verispec.api.verify_cpp") as verifier:
+            response = self.client.post(f"/api/v1/jobs/{job_id}/replay")
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("integrity digest", response.json()["detail"])
         verifier.assert_not_called()
 
     def test_job_replay_reports_changed_compile_run_outcome(self):

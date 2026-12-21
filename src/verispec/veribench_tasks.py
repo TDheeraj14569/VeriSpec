@@ -215,6 +215,19 @@ from .veribench_validation_split import build_validation_tasks
 TASKS.extend(build_validation_tasks())
 
 
+_CORPUS_VALIDATED = False
+
+
+def ensure_valid_corpus(tasks: list[dict[str, Any]] = TASKS) -> None:
+    """Validate VeriBench corpus structure and test literal typing lazily on first use."""
+    global _CORPUS_VALIDATED
+    if _CORPUS_VALIDATED and tasks is TASKS:
+        return
+    _require_valid_corpus(tasks)
+    if tasks is TASKS:
+        _CORPUS_VALIDATED = True
+
+
 def _require_valid_corpus(tasks: list[dict[str, Any]] = TASKS) -> None:
     from .testoracle import TestOracleError, _literal
 
@@ -314,20 +327,29 @@ def public_task(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def development_catalog() -> dict[str, Any]:
+    ensure_valid_corpus()
     development = [task for task in TASKS if task["split"] == "development"]
-    return {"status": "candidate_corpus_review_pending", "total_candidate_tasks": len(TASKS),
-            "development_count": len(development), "held_out_count": len(TASKS) - len(development),
-            "review_state": "Agent-authored candidate corpus; independent expert review and sandbox runs remain required.",
-            "tasks": [public_task(task) for task in development]}
+    validation = [task for task in TASKS if task["split"] == "validation"]
+    held_out = [task for task in TASKS if task["split"] == "held_out"]
+    return {
+        "status": "candidate_corpus_review_pending",
+        "total_candidate_tasks": len(TASKS),
+        "development_count": len(development),
+        "validation_count": len(validation),
+        "held_out_count": len(held_out),
+        "review_state": "Agent-authored candidate corpus; independent expert review and sandbox runs remain required.",
+        "tasks": [public_task(task) for task in development],
+    }
 
 
 def get_development_task(task_id: str) -> dict[str, Any] | None:
+    ensure_valid_corpus()
     task = next((item for item in TASKS if item["task_id"] == task_id and item["split"] == "development"), None)
     return task
 
 
 def _differential_harness(task: dict[str, Any], candidate_source: str) -> tuple[str, str, int, int]:
-    from .testoracle import TestOracleError, _literal
+    from .testoracle import TestOracleError, _forward_declaration, _literal
 
     spec = task["specification"]
     function = spec["function_name"]
@@ -340,9 +362,7 @@ def _differential_harness(task: dict[str, Any], candidate_source: str) -> tuple[
     generated = generate_argument_sets(task)
     params = spec["parameter_types"]
     result_type = spec["return_type"]
-    parameter_declarations = ", ".join(f"{kind} verispec_arg_{index}"
-                                         for index, kind in enumerate(params)) or "void"
-    declaration = f"{result_type} {function}({parameter_declarations});"
+    declaration = _forward_declaration(spec, candidate_source)
     lines = ["#include <iostream>", reference_source, declaration, "int main(){", "int checked=0;"]
     for index, case in enumerate(cases):
         arguments = case["arguments"]
@@ -398,6 +418,7 @@ def _evaluate_task(task: dict[str, Any], candidate_source: str,
 
 def evaluate_development_task(task: dict[str, Any], candidate_source: str,
                               *, timeout_seconds: int = 30) -> dict[str, Any]:
+    ensure_valid_corpus()
     if task["split"] != "development":
         raise ValueError("Public candidate evaluation is restricted to the development split.")
     return _evaluate_task(task, candidate_source, timeout_seconds=timeout_seconds)
@@ -406,7 +427,5 @@ def evaluate_development_task(task: dict[str, Any], candidate_source: str,
 def evaluate_benchmark_task_offline(task: dict[str, Any], candidate_source: str,
                                     *, timeout_seconds: int = 30) -> dict[str, Any]:
     """Offline VeriBench runner entry point across development, validation, and held-out splits."""
+    ensure_valid_corpus()
     return _evaluate_task(task, candidate_source, timeout_seconds=timeout_seconds)
-
-
-_require_valid_corpus()
