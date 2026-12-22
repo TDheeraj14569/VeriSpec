@@ -3,10 +3,10 @@
     "audit_name":  "release_build_and_packaging",
     "status":  "PASSED",
     "metadata":  {
-                     "audit_timestamp":  "2026-12-22T20:53:59.5816376+05:30",
-                     "git_commit":  "91db11262be6f4735b3847ecdb16962890823c96",
+                     "audit_timestamp":  "2026-12-22T21:22:13.6195186+05:30",
+                     "git_commit":  "854b421665c4d11303146f78b0903847c33e86fd",
                      "git_dirty":  false,
-                     "source_hash":  "a7ded8c7b4034e951f5c78d1689dcccf3ac17441fda4fdaee9cf4744e75a9bbd",
+                     "source_hash":  "f287ed946ee77befcb688cc8fb2bdc9455049b32cc3c91b78cbe0f947fc69811",
                      "source_hash_scope":  "SHA-256 over sorted POSIX relative paths and raw bytes across src, native, tests, scripts, frontend source/config, config, benchmarks, .github, CMakeLists.txt, CMakePresets.json, pyproject.toml, requirements.lock, requirements-dev.txt, and .env.example.",
                      "file_count_hashed":  284,
                      "wsl_checks_executed":  true
@@ -16,64 +16,64 @@
                        "check":  "windows_python_unittest",
                        "exit_code":  0,
                        "status":  "PASSED",
-                       "duration_seconds":  33.513,
-                       "output_tail":  "}\n{\n  \"requirement\": \"Bounded successor\",\n  \"formal_property\": \"x + 1 \u003e x\",\n  \"assumptions\": [],\n  \"array_bounds\": {},\n  \"solver\": \"Z3\",\n  \"solver_version\": \"5.5.0\",\n  \"timeout_ms\": 1000,\n  \"counterexample\": null,\n  \"intermediate_representation\": {\n    \"kind\": \"RestrictedIntegerAndBoundsIR-v1\",\n    \"variables\": {\n      \"x\": \"Int\"\n    },\n    \"assumptions\": [],\n    \"array_index_bounds\": [],\n    \"property\": \"x + 1 \u003e x\",\n    \"smt2\": \"; benchmark generated from python API\\n(set-info :status unknown)\\n(declare-fun x () Int)\\n(assert\\n (let (($x24 (and (\u003e (+ x 1) x))))\\n(not $x24)))\\n(check-sat)\\n\"\n  },\n  \"scope\": \"Mathematical integer \u0026 abstract index-bounds formula only; this check does not execute or prove arbitrary C++ source code.\",\n  \"elapsed_seconds\": 0.003165300004184246,\n  \"status\": \"VERIFIED_FOR_SPECIFIED_PROPERTY\",\n  \"reason\": \"The negated property (and any specified index bounds) is unsatisfiable under the supplied assumptions.\"\n}"
+                       "duration_seconds":  37.888,
+                       "output_tail":  "}\n{\n  \"requirement\": \"Bounded successor\",\n  \"formal_property\": \"x + 1 \u003e x\",\n  \"assumptions\": [],\n  \"array_bounds\": {},\n  \"solver\": \"Z3\",\n  \"solver_version\": \"5.5.0\",\n  \"timeout_ms\": 1000,\n  \"counterexample\": null,\n  \"intermediate_representation\": {\n    \"kind\": \"RestrictedIntegerAndBoundsIR-v1\",\n    \"variables\": {\n      \"x\": \"Int\"\n    },\n    \"assumptions\": [],\n    \"array_index_bounds\": [],\n    \"property\": \"x + 1 \u003e x\",\n    \"smt2\": \"; benchmark generated from python API\\n(set-info :status unknown)\\n(declare-fun x () Int)\\n(assert\\n (let (($x24 (and (\u003e (+ x 1) x))))\\n(not $x24)))\\n(check-sat)\\n\"\n  },\n  \"scope\": \"Mathematical integer \u0026 abstract index-bounds formula only; this check does not execute or prove arbitrary C++ source code.\",\n  \"elapsed_seconds\": 0.003110000165179372,\n  \"status\": \"VERIFIED_FOR_SPECIFIED_PROPERTY\",\n  \"reason\": \"The negated property (and any specified index bounds) is unsatisfiable under the supplied assumptions.\"\n}"
                    },
                    {
                        "check":  "oracletrust_eval",
                        "exit_code":  0,
                        "status":  "PASSED",
-                       "duration_seconds":  1.285,
-                       "output_tail":  "    },\n    {\n      \"case\": 5,\n      \"expected\": \"UNVERIFIED\",\n      \"actual\": \"UNVERIFIED\",\n      \"passed\": true,\n      \"latency_seconds\": 2.700136974453926e-06\n    },\n    {\n      \"case\": 6,\n      \"expected\": \"UNVERIFIED\",\n      \"actual\": \"UNVERIFIED\",\n      \"passed\": true,\n      \"latency_seconds\": 2.9001384973526e-06\n    },\n    {\n      \"case\": 7,\n      \"expected\": \"NOT_DEMONSTRATED\",\n      \"actual\": \"NOT_DEMONSTRATED\",\n      \"passed\": true,\n      \"latency_seconds\": 2.499902620911598e-06\n    }\n  ]\n}\n{\"scenario_count\": 50, \"baselines\": [{\"baseline\": \"existing_test_only\", \"exact_accuracy\": 0.3, \"exact_matches\": 15, \"false_acceptance_rate\": 0.8333}, {\"baseline\": \"documentation_only\", \"exact_accuracy\": 0.46, \"exact_matches\": 23, \"false_acceptance_rate\": 0.4048}, {\"baseline\": \"llm_only\", \"exact_accuracy\": 0.16, \"exact_matches\": 8, \"false_acceptance_rate\": 0.9048}, {\"baseline\": \"evidence_rule_basic\", \"exact_accuracy\": 0.72, \"exact_matches\": 36, \"false_acceptance_rate\": 0.1667}, {\"baseline\": \"oracletrust_complete\", \"exact_accuracy\": 0.9, \"exact_matches\": 45, \"false_acceptance_rate\": 0.119}]}"
+                       "duration_seconds":  1.428,
+                       "output_tail":  "    },\n    {\n      \"case\": 5,\n      \"expected\": \"UNVERIFIED\",\n      \"actual\": \"UNVERIFIED\",\n      \"passed\": true,\n      \"latency_seconds\": 1.800013706088066e-06\n    },\n    {\n      \"case\": 6,\n      \"expected\": \"UNVERIFIED\",\n      \"actual\": \"UNVERIFIED\",\n      \"passed\": true,\n      \"latency_seconds\": 1.6998965293169022e-06\n    },\n    {\n      \"case\": 7,\n      \"expected\": \"NOT_DEMONSTRATED\",\n      \"actual\": \"NOT_DEMONSTRATED\",\n      \"passed\": true,\n      \"latency_seconds\": 1.6998965293169022e-06\n    }\n  ]\n}\n{\"scenario_count\": 50, \"baselines\": [{\"baseline\": \"existing_test_only\", \"exact_accuracy\": 0.3, \"exact_matches\": 15, \"false_acceptance_rate\": 0.8333}, {\"baseline\": \"documentation_only\", \"exact_accuracy\": 0.46, \"exact_matches\": 23, \"false_acceptance_rate\": 0.4048}, {\"baseline\": \"llm_only\", \"exact_accuracy\": 0.16, \"exact_matches\": 8, \"false_acceptance_rate\": 0.9048}, {\"baseline\": \"evidence_rule_basic\", \"exact_accuracy\": 0.72, \"exact_matches\": 36, \"false_acceptance_rate\": 0.1667}, {\"baseline\": \"oracletrust_complete\", \"exact_accuracy\": 0.9, \"exact_matches\": 45, \"false_acceptance_rate\": 0.119}]}"
                    },
                    {
                        "check":  "cli_config_and_hardware",
                        "exit_code":  0,
                        "status":  "PASSED",
-                       "duration_seconds":  4.257,
+                       "duration_seconds":  5.322,
                        "output_tail":  ""
                    },
                    {
                        "check":  "static_security_leak_and_palette_audit",
                        "exit_code":  0,
                        "status":  "PASSED",
-                       "duration_seconds":  0.153,
+                       "duration_seconds":  0.159,
                        "output_tail":  "Verified 31 Python modules, 0 leaks, 0 forbidden UI tokens."
                    },
                    {
                        "check":  "frontend_build_and_audit",
                        "exit_code":  0,
                        "status":  "PASSED",
-                       "duration_seconds":  12.737,
-                       "output_tail":  "\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m2 passed\u001b[39m\u001b[22m\u001b[90m (2)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m19 passed\u001b[39m\u001b[22m\u001b[90m (19)\u001b[39m\n\u001b[2m   Start at \u001b[22m 20:54:46\n\u001b[2m   Duration \u001b[22m 6.56s\u001b[2m (tests 57%, environment 30%, setup 6%, import 5%, transform 1%)\u001b[22m\n\n\n\u003e verispec-workspace@0.1.0 build\n\u003e tsc -b \u0026\u0026 vite build\n\n\u001b[36mvite v8.4.1 \u001b[32mbuilding client environment for production...\u001b[36m\u001b[39m\ntransforming...\n✓ 2226 modules transformed.\nrendering chunks...\ncomputing gzip size...\ndist/index.html                             0.63 kB │ gzip:   0.38 kB\ndist/assets/index-SpCsL01i.css             18.93 kB │ gzip:   4.52 kB\ndist/assets/rolldown-runtime-Dl_DZoUm.js    0.59 kB │ gzip:   0.35 kB\ndist/assets/EvidenceGraph-Bt9ZtANf.js       7.17 kB │ gzip:   2.69 kB\ndist/assets/index-BWUkeWO9.js             101.17 kB │ gzip:  27.87 kB\ndist/assets/vendor-react-AMYRZFjK.js      218.22 kB │ gzip:  68.14 kB\ndist/assets/vendor-cytoscape-uBNQdwF6.js  441.83 kB │ gzip: 139.73 kB\n\n\u001b[32m✓ built in 992ms\u001b[39m\nfound 0 vulnerabilities"
+                       "duration_seconds":  13.6,
+                       "output_tail":  "\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[32m2 passed\u001b[39m\u001b[22m\u001b[90m (2)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[32m19 passed\u001b[39m\u001b[22m\u001b[90m (19)\u001b[39m\n\u001b[2m   Start at \u001b[22m 21:23:04\n\u001b[2m   Duration \u001b[22m 6.93s\u001b[2m (tests 58%, environment 29%, setup 6%, import 5%, transform 2%)\u001b[22m\n\n\n\u003e verispec-workspace@0.1.0 build\n\u003e tsc -b \u0026\u0026 vite build\n\n\u001b[36mvite v8.4.1 \u001b[32mbuilding client environment for production...\u001b[36m\u001b[39m\ntransforming...\n✓ 2226 modules transformed.\nrendering chunks...\ncomputing gzip size...\ndist/index.html                             0.63 kB │ gzip:   0.38 kB\ndist/assets/index-SpCsL01i.css             18.93 kB │ gzip:   4.52 kB\ndist/assets/rolldown-runtime-Dl_DZoUm.js    0.59 kB │ gzip:   0.35 kB\ndist/assets/EvidenceGraph-Bt9ZtANf.js       7.17 kB │ gzip:   2.69 kB\ndist/assets/index-BWUkeWO9.js             101.17 kB │ gzip:  27.87 kB\ndist/assets/vendor-react-AMYRZFjK.js      218.22 kB │ gzip:  68.14 kB\ndist/assets/vendor-cytoscape-uBNQdwF6.js  441.83 kB │ gzip: 139.73 kB\n\n\u001b[32m✓ built in 1.07s\u001b[39m\nfound 0 vulnerabilities"
                    },
                    {
                        "check":  "frontend_offline_bundle_check",
                        "exit_code":  0,
                        "status":  "PASSED",
-                       "duration_seconds":  0.431,
+                       "duration_seconds":  0.433,
                        "output_tail":  "Verified 0 external CDN URLs in frontend/dist."
                    },
                    {
                        "check":  "wsl_cmake_ctest_native",
                        "exit_code":  0,
                        "status":  "PASSED",
-                       "duration_seconds":  30.719,
-                       "output_tail":  "-- Could NOT find LibEdit (missing: LibEdit_INCLUDE_DIRS LibEdit_LIBRARIES) \n-- Could NOT find zstd (missing: zstd_LIBRARY zstd_INCLUDE_DIR) \n-- Could NOT find CURL (missing: CURL_LIBRARY CURL_INCLUDE_DIR) \n-- Could NOT find LibEdit (missing: LibEdit_INCLUDE_DIRS LibEdit_LIBRARIES) \n-- Could NOT find zstd (missing: zstd_LIBRARY zstd_INCLUDE_DIR) \n-- Could NOT find CURL (missing: CURL_LIBRARY CURL_INCLUDE_DIR) \n-- Configuring done (15.5s)\n-- Generating done (4.6s)\n-- Build files have been written to: \u003cWORKSPACE_ROOT\u003e/build/linux\n[ 50%] Built target verispec-indexer\n[100%] Built target verispec-ast-lock\nTest project \u003cWORKSPACE_ROOT\u003e/build/linux\n    Start 1: native_indexer_detects_function_definition\n1/4 Test #1: native_indexer_detects_function_definition .................   Passed    0.02 sec\n    Start 2: native_indexer_handles_digits_raw_strings_and_namespaces\n2/4 Test #2: native_indexer_handles_digits_raw_strings_and_namespaces ...   Passed    0.01 sec\n    Start 3: native_indexer_rejects_missing_file\n3/4 Test #3: native_indexer_rejects_missing_file ........................   Passed    0.01 sec\n    Start 4: native_ast_lock_emits_semantic_function\n4/4 Test #4: native_ast_lock_emits_semantic_function ....................   Passed    0.59 sec\n\n100% tests passed, 0 tests failed out of 4\n\nTotal Test time (real) =   0.81 sec"
+                       "duration_seconds":  31.034,
+                       "output_tail":  "-- Could NOT find LibEdit (missing: LibEdit_INCLUDE_DIRS LibEdit_LIBRARIES) \n-- Could NOT find zstd (missing: zstd_LIBRARY zstd_INCLUDE_DIR) \n-- Could NOT find CURL (missing: CURL_LIBRARY CURL_INCLUDE_DIR) (found version \"8.23.0\")\n-- Could NOT find LibEdit (missing: LibEdit_INCLUDE_DIRS LibEdit_LIBRARIES) \n-- Could NOT find zstd (missing: zstd_LIBRARY zstd_INCLUDE_DIR) \n-- Could NOT find CURL (missing: CURL_LIBRARY CURL_INCLUDE_DIR) (found version \"8.23.0\")\n-- Configuring done (15.9s)\n-- Generating done (4.5s)\n-- Build files have been written to: \u003cWORKSPACE_ROOT\u003e/build/linux\n[ 50%] Built target verispec-indexer\n[100%] Built target verispec-ast-lock\nTest project \u003cWORKSPACE_ROOT\u003e/build/linux\n    Start 1: native_indexer_detects_function_definition\n1/4 Test #1: native_indexer_detects_function_definition .................   Passed    0.01 sec\n    Start 2: native_indexer_handles_digits_raw_strings_and_namespaces\n2/4 Test #2: native_indexer_handles_digits_raw_strings_and_namespaces ...   Passed    0.01 sec\n    Start 3: native_indexer_rejects_missing_file\n3/4 Test #3: native_indexer_rejects_missing_file ........................   Passed    0.01 sec\n    Start 4: native_ast_lock_emits_semantic_function\n4/4 Test #4: native_ast_lock_emits_semantic_function ....................   Passed    0.57 sec\n\n100% tests passed, 0 tests failed out of 4\n\nTotal Test time (real) =   0.75 sec"
                    },
                    {
                        "check":  "wsl_pytest_full_suite",
                        "exit_code":  0,
                        "status":  "PASSED",
-                       "duration_seconds":  378.697,
-                       "output_tail":  "........................................................................ [ 32%]\n.............................................................s.......... [ 65%]\n........................................................................ [ 98%]\n...                                                                      [100%]\n=========================== short test summary info ============================\nSKIPPED [1] tests/test_core.py:198: host MinGW compiler not present\n218 passed, 1 skipped in 375.59s (0:06:15)"
+                       "duration_seconds":  381.023,
+                       "output_tail":  "........................................................................ [ 32%]\n..............................................................s......... [ 65%]\n........................................................................ [ 98%]\n....                                                                     [100%]\n=========================== short test summary info ============================\nSKIPPED [1] tests/test_core.py:198: host MinGW compiler not present\n219 passed, 1 skipped in 378.11s (0:06:18)"
                    },
                    {
                        "check":  "wsl_veribench_40_task_validation",
                        "exit_code":  0,
                        "status":  "PASSED",
-                       "duration_seconds":  3.512,
-                       "output_tail":  "      \"/tmp/verispec-corpus-syntax-e_5rrlo7/veribench_corpus.cpp\"\n    ],\n    \"return_code\": 0,\n    \"stdout\": \"\",\n    \"stderr\": \"\",\n    \"translation_unit_count\": 1,\n    \"task_count\": 40,\n    \"variant_count\": 80,\n    \"execution_performed\": false\n  },\n  \"trusted_behavior\": {\n    \"status\": \"PASS\",\n    \"reason\": \"Trusted reference outputs matched authored expectations and every seeded fault was detected.\",\n    \"compiler\": \"/usr/bin/clang++\",\n    \"compile_return_code\": 0,\n    \"run_return_code\": 0,\n    \"stdout\": \"40 references passed; 40 seeded faults detected\\n\",\n    \"stderr\": \"\",\n    \"task_count\": 40,\n    \"references_passed\": 40,\n    \"seeded_faults_detected\": 40,\n    \"executed_untrusted_code\": false,\n    \"scope_note\": \"This is a native developer smoke check of fixed first-party benchmark code only; it is not a sandbox test and never accepts model/user source.\"\n  }\n}"
+                       "duration_seconds":  3.609,
+                       "output_tail":  "      \"/tmp/verispec-corpus-syntax-6h1qjyb_/veribench_corpus.cpp\"\n    ],\n    \"return_code\": 0,\n    \"stdout\": \"\",\n    \"stderr\": \"\",\n    \"translation_unit_count\": 1,\n    \"task_count\": 40,\n    \"variant_count\": 80,\n    \"execution_performed\": false\n  },\n  \"trusted_behavior\": {\n    \"status\": \"PASS\",\n    \"reason\": \"Trusted reference outputs matched authored expectations and every seeded fault was detected.\",\n    \"compiler\": \"/usr/bin/clang++\",\n    \"compile_return_code\": 0,\n    \"run_return_code\": 0,\n    \"stdout\": \"40 references passed; 40 seeded faults detected\\n\",\n    \"stderr\": \"\",\n    \"task_count\": 40,\n    \"references_passed\": 40,\n    \"seeded_faults_detected\": 40,\n    \"executed_untrusted_code\": false,\n    \"scope_note\": \"This is a native developer smoke check of fixed first-party benchmark code only; it is not a sandbox test and never accepts model/user source.\"\n  }\n}"
                    }
                ]
 }
