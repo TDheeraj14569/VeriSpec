@@ -744,6 +744,9 @@ class AuditV3HardeningAndCorrectnessTests(unittest.TestCase):
                 adapter.load_model()
 
     def test_inference_sse_delta_validation_and_token_validation(self) -> None:
+        import time as _time
+        from types import SimpleNamespace
+
         from verispec.inference import LlamaCppAdapter, ModelUnavailable
 
         self.assertIsNone(LlamaCppAdapter._validated_token_count(True))
@@ -752,37 +755,85 @@ class AuditV3HardeningAndCorrectnessTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             adapter = LlamaCppAdapter(model_path=str(Path(tmp) / "m.gguf"), server_path=str(Path(tmp) / "s"), log_dir=tmp)
+            adapter.process = SimpleNamespace(poll=lambda: None)
 
-            class _BadStreamResp:
-                def __init__(self) -> None:
-                    self._lines = [
-                        b'data: {"choices": [{"delta": "not-a-dict"}]}\n',
-                        b"data: [DONE]\n",
-                    ]
+            def _run_sse(raw_bytes: bytes) -> dict[str, Any]:
+                class _FakeResp:
+                    status = 200
 
-                def readline(self) -> bytes:
-                    return self._lines.pop(0) if self._lines else b""
+                    def __init__(self) -> None:
+                        self._data = raw_bytes
 
-                def close(self) -> None:
-                    pass
+                    def read(self, _n: int = -1) -> bytes:
+                        out, self._data = self._data, b""
+                        return out
 
-            class _FakeConn:
-                def request(self, *_a, **_kw) -> None:
-                    pass
+                    def close(self) -> None:
+                        pass
 
-                def getresponse(self) -> _BadStreamResp:
-                    return _BadStreamResp()
+                class _FakeConn:
+                    def connect(self) -> None:
+                        pass
 
-                def close(self) -> None:
-                    pass
+                    def request(self, *_a, **_kw) -> None:
+                        pass
+
+                    def getresponse(self) -> _FakeResp:
+                        return _FakeResp()
+
+                    def close(self) -> None:
+                        pass
+
+                with (
+                    mock.patch.object(adapter, "get_health", return_value={"status": "ok"}),
+                    mock.patch.object(
+                        adapter,
+                        "estimate_context_usage",
+                        return_value={
+                            "estimated_prompt_tokens": 5,
+                            "fits_configured_context": True,
+                            "available_generation_tokens": 512,
+                            "context_length": 2048,
+                        },
+                    ),
+                    mock.patch("verispec.inference.http.client.HTTPConnection", return_value=_FakeConn()),
+                ):
+                    return adapter.generate_stream("hello", request_id="sse-test", timeout_seconds=5)
+
+            for bad_payload, expected_msg in (
+                (b'data: {"choices": [{"delta": "not-a-dict"}]}\n\ndata: [DONE]\n\n', "Malformed SSE delta"),
+                (b'data: {"choices": [{"delta": []}]}\n\ndata: [DONE]\n\n', "Malformed SSE delta"),
+                (b'data: {"choices": [{"delta": {"content": 123}}]}\n\ndata: [DONE]\n\n', "Malformed SSE content"),
+                (b'data: {"choices": [{"delta": {"content": {}}}]}\n\ndata: [DONE]\n\n', "Malformed SSE content"),
+            ):
+                with self.assertRaises(ModelUnavailable) as ctx:
+                    _run_sse(bad_payload)
+                self.assertIn(expected_msg, str(ctx.exception))
+
+            ok_res = _run_sse(
+                b'data: {"choices": [{"delta": {"role": "assistant"}}]}\n\n'
+                b'data: {"choices": [{"delta": {"content": "ok"}}]}\n\n'
+                b'data: {"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": {"completion_tokens": "5", "prompt_tokens": true}}\n\n'
+                b'data: [DONE]\n\n'
+            )
+            self.assertEqual(ok_res["text"], "ok")
+            self.assertIsNone(ok_res["generated_tokens"])
+            self.assertIsNone(ok_res["prompt_tokens"])
+            self.assertIsNone(ok_res["tokens_per_second"])
+
+            # Tokenizer preflight consumes the entire budget -> fail before HTTP request starts
+            def _slow_tok(_prompt: str, *, timeout_seconds: float | None = None) -> int | None:
+                del timeout_seconds
+                _time.sleep(0.08)
+                return 4
 
             with (
-                mock.patch.object(adapter, "get_health", return_value={"status": "ok"}),
-                mock.patch.object(adapter, "estimate_context_usage", return_value={"estimated_prompt_tokens": 5, "fits_budget": True, "context_length": 2048}),
-                mock.patch("verispec.inference.http.client.HTTPConnection", return_value=_FakeConn()),
+                mock.patch.object(adapter, "count_tokens_exact", side_effect=_slow_tok),
+                mock.patch("verispec.inference.http.client.HTTPConnection", side_effect=AssertionError("should not connect")),
             ):
-                with self.assertRaises(ModelUnavailable):
-                    list(adapter.generate_stream("hello", request_id="sse-bad"))
+                with self.assertRaises(ModelUnavailable) as p_ctx:
+                    adapter.generate("hello", timeout_seconds=0.05)
+                self.assertIn("deadline", str(p_ctx.exception).lower())
 
     def test_ast_lock_filtered_fallback_and_output_size_guards(self) -> None:
         from verispec import ast_lock

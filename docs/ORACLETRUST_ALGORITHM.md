@@ -42,7 +42,7 @@ Given an unchanged test harness executed inside the Linux sandbox on a known bug
 - **SUSPECTED_FAULT_ENFORCING**: Passes $P_{\text{bug}}$ and fails $P_{\text{fix}}$ on relevant differing behaviour, but lacks an independently reviewed contract node.
 - **CONFLICTING**: Fails $P_{\text{bug}}$ and passes $P_{\text{fix}}$ without clean contract alignment, or assertions disagree without validated ground truth.
 - **UNVERIFIED**: Non-compiling variant, non-exercising harness, or sandbox blocked.
-- **NOT_FAULT_ENFORCING_IN_TESTED_CASE**: Fails buggy and passes independently corrected under a reviewed contract.
+- **NOT_DEMONSTRATED**: Fails buggy and passes independently corrected under a reviewed contract (no fault contamination demonstrated).
 
 ## 4. Counterfactual Contract Challenges (`generate_counterfactual_challenges`)
 
@@ -50,5 +50,5 @@ Identifies unresolved semantic axes from types and specification text (`empty_co
 
 ## 5. Complexity & Documented Limitations
 
-- **Complexity**: Cycle-safe BFS invalidation & support propagation run in $O(|V| + |E|)$; pairwise structural conflict detection runs in $O(|V|^2 \cdot L)$ where $|V| \le 1000$ per workspace query and $L$ is bounded claim text length.
+- **Complexity**: Cycle-safe BFS invalidation & support propagation run in $O(|V| + |E|)$; pairwise structural conflict detection runs in $O(|V|^2 \cdot L)$ where $|V| \le 500$ per workspace context query (`api.py`) and $L$ is bounded claim text length.
 - **Documented Failure Cases**: Verified via the 50-scenario empirical evaluation (`oracletrust_eval.py`, including scenarios `OT-HARD-01..OT-HARD-05`), regex/signature extraction catches formal polarity, interval, and assertion conflicts deterministically, while arbitrary unseen natural-language paraphrases remain outside rule-based syntactic extraction unless linked by explicit `CONTRADICTS` / `INVALIDATES` provenance edges.

@@ -102,8 +102,8 @@ class HostAndOriginHardeningTests(unittest.TestCase):
                 )
                 self.assertEqual(exp.status_code, 201, exp.text)
                 body = exp.json()
-                self.assertFalse(body.get("contract_scope_matched"))
-                self.assertIsNone(body.get("contract_evidence_id"))
+                self.assertFalse(body["contract_scope_matched"])
+                self.assertIsNone(body["independent_contract_node_id"])
 
 
 class CliBindTests(unittest.TestCase):
