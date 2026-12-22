@@ -23,7 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import Field, ValidationError, field_validator
 
 from . import __version__
 from .ast_lock import validate_generated_against_index
@@ -81,6 +81,7 @@ from .schemas import (
     RepairRollbackRequest,
     SpecCreate,
     Specification,
+    StrictModel,
     UnitSuiteRequest,
     UnitTestCase,
     validate_unique_case_ids,
@@ -127,27 +128,27 @@ def _is_missing_entrypoint_link_error(result: dict[str, Any]) -> bool:
     ))
 
 
-class RepoIndexRequest(BaseModel):
+class RepoIndexRequest(StrictModel):
     path: str = Field(default=".", min_length=1, max_length=4000)
 
 
-class OracleAnalyzeRequest(BaseModel):
+class OracleAnalyzeRequest(StrictModel):
     evidence_ids: list[str] = Field(default_factory=list, max_length=500)
 
 
-class VerifyCppRequest(BaseModel):
+class VerifyCppRequest(StrictModel):
     source: str = Field(min_length=1, max_length=100_000)
     timeout_seconds: int = Field(default=30, ge=1, le=120)
 
 
-class AstValidateRequest(BaseModel):
+class AstValidateRequest(StrictModel):
     source: str = Field(min_length=1, max_length=100_000)
     specification_id: str | None = Field(default=None, max_length=128)
     repository_id: str | None = Field(default=None, max_length=128)
     timeout_seconds: int = Field(default=10, ge=1, le=30)
 
 
-class RepoQueryRequest(BaseModel):
+class RepoQueryRequest(StrictModel):
     query: str = Field(default="", max_length=1000)
     symbols: list[str] = Field(default_factory=list, max_length=200)
 
@@ -159,7 +160,7 @@ class RepoQueryRequest(BaseModel):
         return value
 
 
-class RapidCheckSuiteRequest(BaseModel):
+class RapidCheckSuiteRequest(StrictModel):
     specification_id: str = Field(min_length=1, max_length=128)
     expected_specification_hash: str | None = Field(default=None, min_length=64, max_length=64)
     source: str = Field(min_length=1, max_length=100_000)
@@ -170,7 +171,7 @@ class RapidCheckSuiteRequest(BaseModel):
     timeout_seconds: int = Field(default=30, ge=1, le=120)
 
 
-class FaultExperimentRequest(BaseModel):
+class FaultExperimentRequest(StrictModel):
     specification_id: str = Field(min_length=1, max_length=128)
     buggy_source: str = Field(min_length=1, max_length=100_000)
     corrected_source: str = Field(min_length=1, max_length=100_000)
@@ -184,9 +185,78 @@ class FaultExperimentRequest(BaseModel):
         return validate_unique_case_ids(value)
 
 
-class StrataRouteCompareRequest(BaseModel):
+class StrataRouteCompareRequest(StrictModel):
     budget_seconds: float = Field(default=120.0, ge=1.0, le=600.0)
     seed: int = Field(default=42, ge=-(2**31), le=2**31 - 1)
+
+
+class _PayloadTooLargeError(HTTPException):
+    """Raised incrementally when an incoming HTTP body exceeds the hard streaming byte cap."""
+
+    def __init__(self) -> None:
+        super().__init__(status_code=413, detail="Request payload exceeds 2 MB limit.")
+
+
+class _BodySizeLimitASGIMiddleware:
+    """Pure-ASGI streaming request-body ceiling rejecting oversized headers or chunked payloads incrementally."""
+
+    def __init__(self, app: Any, max_body_bytes: int = 2_097_152) -> None:
+        self.app = app
+        self.max_body_bytes = max_body_bytes
+
+    async def _send_json(self, send: Any, status_code: int, detail: str) -> None:
+        payload = json.dumps({"detail": detail}).encode("utf-8")
+        await send({
+            "type": "http.response.start",
+            "status": status_code,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(payload)).encode("ascii")),
+            ],
+        })
+        await send({"type": "http.response.body", "body": payload, "more_body": False})
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        for name, value in scope.get("headers") or ():
+            if name.lower() == b"content-length":
+                try:
+                    parsed_len = int(value.decode("ascii"))
+                except (UnicodeDecodeError, ValueError):
+                    await self._send_json(send, 400, "Invalid Content-Length header.")
+                    return
+                if parsed_len < 0:
+                    await self._send_json(send, 400, "Invalid Content-Length header.")
+                    return
+                if parsed_len > self.max_body_bytes:
+                    await self._send_json(send, 413, "Request payload exceeds 2 MB limit.")
+                    return
+
+        seen_bytes = 0
+        response_started = False
+
+        async def guarded_receive() -> dict[str, Any]:
+            nonlocal seen_bytes
+            message = await receive()
+            if message.get("type") == "http.request":
+                seen_bytes += len(message.get("body") or b"")
+                if seen_bytes > self.max_body_bytes:
+                    raise _PayloadTooLargeError()
+            return message
+
+        async def tracked_send(message: dict[str, Any]) -> None:
+            nonlocal response_started
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, guarded_receive, tracked_send)
+        except _PayloadTooLargeError:
+            if not response_started:
+                await self._send_json(send, 413, "Request payload exceeds 2 MB limit.")
 
 
 class StructuredOutputInvalid(ValueError):
@@ -318,25 +388,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         r_port = req.url.port or (443 if scheme == "https" else 80)
         return scheme, r_host, r_port
 
-    @app.middleware("http")
-    async def limit_request_body_size(request: Request, call_next):
-        """Enforce a hard 2 MB HTTP body ceiling before JSON/Pydantic parsing."""
-        max_body_bytes = 2_097_152
-        raw_len = request.headers.get("content-length")
-        if raw_len is not None:
-            try:
-                parsed_len = int(raw_len)
-                if parsed_len < 0:
-                    return JSONResponse({"detail": "Invalid Content-Length header."}, status_code=400)
-                if parsed_len > max_body_bytes:
-                    return JSONResponse({"detail": "Request payload exceeds 2 MB limit."}, status_code=413)
-            except ValueError:
-                return JSONResponse({"detail": "Invalid Content-Length header."}, status_code=400)
-        if request.method in {"POST", "PUT", "PATCH"}:
-            body_bytes = await request.body()
-            if len(body_bytes) > max_body_bytes:
-                return JSONResponse({"detail": "Request payload exceeds 2 MB limit."}, status_code=413)
-        return await call_next(request)
+    app.add_middleware(_BodySizeLimitASGIMiddleware, max_body_bytes=2_097_152)
 
     @app.middleware("http")
     async def enforce_operator_auth_middleware(request: Request, call_next):

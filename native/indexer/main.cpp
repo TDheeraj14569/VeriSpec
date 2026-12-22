@@ -115,12 +115,12 @@ std::vector<Token> lex(const std::string &source) {
     if (ch == '"' || ch == '\'') {
       const char quote = ch; ++i;
       while (i < source.size()) {
+        if (source[i] == '\n') break;
         if (source[i] == '\\' && i + 1 < source.size()) {
           if (source[i + 1] == '\n') ++line;
           i += 2;
           continue;
         }
-        if (source[i] == '\n') ++line;
         if (source[i++] == quote) break;
       }
       continue;
@@ -130,9 +130,16 @@ std::vector<Token> lex(const std::string &source) {
       const std::size_t start = i++;
       while (i < source.size()) {
         const char nc = source[i];
-        if (std::isalnum(static_cast<unsigned char>(nc)) || nc == '_') ++i;
-        else if (nc == '\'' && i + 1 < source.size() && std::isxdigit(static_cast<unsigned char>(source[i + 1]))) ++i;
-        else break;
+        if ((nc == 'e' || nc == 'E' || nc == 'p' || nc == 'P') && i + 1 < source.size() &&
+            (source[i + 1] == '+' || source[i + 1] == '-')) {
+          i += 2;
+        } else if (std::isalnum(static_cast<unsigned char>(nc)) || nc == '_') {
+          ++i;
+        } else if (nc == '\'' && i + 1 < source.size() && std::isxdigit(static_cast<unsigned char>(source[i + 1]))) {
+          ++i;
+        } else {
+          break;
+        }
       }
       result.push_back({source.substr(start, i - start), tokenLine, false});
       continue;
@@ -154,7 +161,9 @@ std::vector<Token> lex(const std::string &source) {
 
 bool excluded(const std::string &name) {
   return name == "if" || name == "else" || name == "for" || name == "while" || name == "switch" ||
-         name == "catch" || name == "sizeof" || name == "alignof" || name == "return" ||
+         name == "case" || name == "do" || name == "catch" || name == "throw" || name == "sizeof" ||
+         name == "alignof" || name == "typeid" || name == "noexcept" || name == "return" ||
+         name == "co_return" || name == "co_await" || name == "co_yield" ||
          name == "static_cast" || name == "dynamic_cast" || name == "reinterpret_cast" ||
          name == "const_cast" || name == "decltype" || name == "new" || name == "delete";
 }
@@ -162,7 +171,8 @@ bool excluded(const std::string &name) {
 bool plausiblePrefix(const std::vector<Token> &tokens, std::size_t index) {
   if (index == 0) return false;
   const auto &previous = tokens[index - 1].text;
-  if (previous == "::") return index >= 2 && tokens[index - 2].identifier;
+  if (previous == "::") return index >= 2 && tokens[index - 2].identifier && !excluded(tokens[index - 2].text);
+  if (excluded(previous)) return false;
   return tokens[index - 1].identifier || previous == "*" || previous == "&" ||
          previous == ">" || previous == "]";
 }

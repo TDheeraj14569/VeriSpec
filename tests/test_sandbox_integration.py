@@ -512,6 +512,97 @@ extern "C" int LLVMFuzzerTestOneInput(const unsigned char *data, std::size_t siz
         str_u = run_unit_suite(str_spec, str_src, [{"case_id": "nul", "arguments": ["a\x00b"], "expected": 3}])
         self.assertEqual(str_u["status"], "PASS", str_u)
 
+        # 1. Candidate trying to write directly to VERISPEC_RESULT_FD or drain stdin fails because child closes/clears them
+        fd_tamper_src = (
+            "#include <cstdlib>\n"
+            "#include <string>\n"
+            "#include <unistd.h>\n"
+            "int dbl_fn(int x) {\n"
+            "  const char* env_fd = std::getenv(\"VERISPEC_RESULT_FD\");\n"
+            "  if (env_fd) {\n"
+            "    int fd = std::atoi(env_fd);\n"
+            "    const char* spoof = \"OK 0 i:777778\\n\";\n"
+            "    (void)::write(fd, spoof, 14);\n"
+            "    std::_Exit(0);\n"
+            "  }\n"
+            "  char buf[32] = {};\n"
+            "  if (::read(STDIN_FILENO, buf, sizeof(buf)) > 0) {\n"
+            "    return 9999;\n"
+            "  }\n"
+            "  return x + 123;\n"
+            "}\n"
+        )
+        tamper_res = run_unit_suite(
+            spec,
+            fd_tamper_src,
+            [{"case_id": "c1", "arguments": [1], "expected": 777778}, {"case_id": "c2", "arguments": [2], "expected": 4}],
+        )
+        self.assertNotEqual(tamper_res["status"], "PASS", tamper_res)
+        self.assertEqual(tamper_res["status"], "FAILED", tamper_res)
+
+        # 2. std::vector<bool> return type and zero-arg boundary suite work end-to-end
+        vbool_spec = {"function_name": "mk_flags", "parameter_types": ["int"], "return_type": "std::vector<bool>"}
+        vbool_src = "#include <vector>\nstd::vector<bool> mk_flags(int n) { return {n > 0, (n % 2) == 0}; }\n"
+        self.assertEqual(
+            run_unit_suite(vbool_spec, vbool_src, [{"case_id": "vb", "arguments": [4], "expected": [True, True]}])["status"],
+            "PASS",
+        )
+        z_spec = {"function_name": "answer_42", "parameter_types": [], "return_type": "int"}
+        self.assertEqual(run_boundary_suite(z_spec, "int answer_42() { return 42; }")["status"], "PASS")
+
+        # 3. inline and constexpr functions compile and link across separate TUs via anchoring; static linkage reports hint
+        self.assertEqual(
+            run_unit_suite(
+                spec,
+                "inline int dbl_fn(int x) { return x * 2; }\n",
+                [{"case_id": "inl", "arguments": [5], "expected": 10}],
+            )["status"],
+            "PASS",
+        )
+        self.assertEqual(
+            run_unit_suite(
+                spec,
+                "constexpr int dbl_fn(int x) { return x * 2; }\n",
+                [{"case_id": "cex", "arguments": [6], "expected": 12}],
+            )["status"],
+            "PASS",
+        )
+        static_res = run_unit_suite(
+            spec,
+            "static int dbl_fn(int x) { return x * 2; }\n",
+            [{"case_id": "sta", "arguments": [5], "expected": 10}],
+        )
+        self.assertEqual(static_res["status"], "COMPILE_FAILED")
+        self.assertIn("static", str((static_res.get("execution") or {}).get("stderr") or "").lower())
+
+        # 4. Linux AST-Lock never leaks /etc/passwd via #include in diagnostics
+        from verispec.ast_lock import validate_generated_against_index
+
+        passwd_src = '#include "/etc/passwd"\nint dbl_fn(int x) { return x * 2; }\n'
+        ast_pwd = validate_generated_against_index(passwd_src, specification=spec)
+        self.assertNotIn("root:x:0:0", str(ast_pwd.get("diagnostics") or ""))
+
+        # 5. Native C++17 indexer handles digit separators and skips return/throw false positives
+        native_bin = Path(__file__).parents[1] / "build" / "linux" / "native" / "indexer" / "verispec-indexer"
+        if native_bin.is_file():
+            with tempfile.TemporaryDirectory() as idir:
+                cpp_p = Path(idir) / "lex_edge.cpp"
+                cpp_p.write_text(
+                    "int helper(int v);\n"
+                    "int real_fn(int n) {\n"
+                    "  const int mod = 1'000'000'007;\n"
+                    "  if (n < 0) throw helper(1);\n"
+                    "  return helper(n % mod);\n"
+                    "}\n",
+                    encoding="utf-8",
+                )
+                idx_run = subprocess.run([str(native_bin), str(cpp_p)], capture_output=True, text=True, check=True)
+                names = [json.loads(ln).get("name") for ln in idx_run.stdout.splitlines() if ln.startswith("{") and "function" in ln]
+                self.assertIn("real_fn", names)
+                self.assertIn("helper", names)
+                # 'helper' appears once as declaration, NOT repeated from return/throw
+                self.assertEqual(names.count("helper"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

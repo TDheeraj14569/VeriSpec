@@ -26,6 +26,7 @@ def check_integer_property(
     assumptions_validated: bool = False,
     array_bounds: dict[str, dict[str, str]] | None = None,
     timeout_ms: int = 1000,
+    deadline_monotonic: float | None = None,
 ) -> dict[str, Any]:
     """Check scalar integer/Boolean properties and bounded array-index safety with Z3."""
     assumptions = assumptions or []
@@ -68,6 +69,13 @@ def check_integer_property(
                 "reason": "No proof was attempted because assumptions lack reviewed contract evidence."}
 
     started = time.perf_counter()
+    deadline = time.monotonic() + (timeout_ms / 1000.0)
+    if deadline_monotonic is not None:
+        deadline = min(deadline, deadline_monotonic)
+    rem_ms_before_assump = int((deadline - time.monotonic()) * 1000.0)
+    if rem_ms_before_assump <= 0:
+        return {**base, "status": "TIMEOUT", "elapsed_seconds": 0.0,
+                "reason": "ProofCraft timeout budget already exhausted."}
     try:
         import z3
     except ImportError:
@@ -102,8 +110,13 @@ def check_integer_property(
     except (z3.Z3Exception, TypeError) as exc:
         return {**base, "status": "INVALID_SPECIFICATION", "reason": f"Incompatible expression types: {type(exc).__name__}."}
 
+    assump_rem_ms = max(1, int((deadline - time.monotonic()) * 1000.0))
+    if deadline <= time.monotonic():
+        return {**base, "status": "TIMEOUT", "elapsed_seconds": time.perf_counter() - started,
+                "solver_version": z3.get_version_string(),
+                "reason": "ProofCraft timeout budget exhausted before assumption check."}
     assump_solver = z3.Solver()
-    assump_solver.set(timeout=timeout_ms)
+    assump_solver.set(timeout=assump_rem_ms)
     assump_solver.add(*constraints)
     try:
         assump_outcome = assump_solver.check()
@@ -138,8 +151,17 @@ def check_integer_property(
             "reason": f"Could not decide assumption satisfiability: {assump_reason}",
         }
 
+    rem_solver_ms = int((deadline - time.monotonic()) * 1000.0)
+    if rem_solver_ms <= 0:
+        return {
+            **base,
+            "status": "TIMEOUT",
+            "elapsed_seconds": time.perf_counter() - started,
+            "solver_version": z3.get_version_string(),
+            "reason": "Shared ProofCraft timeout budget exhausted after assumption check.",
+        }
     solver = z3.Solver()
-    solver.set(timeout=timeout_ms)
+    solver.set(timeout=max(1, rem_solver_ms))
     solver.add(*constraints)
     solver.add(z3.Not(full_goal))
     smt2 = solver.to_smt2()

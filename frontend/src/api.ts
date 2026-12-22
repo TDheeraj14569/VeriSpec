@@ -41,11 +41,11 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     parsed = { detail: text };
   }
   if (!response.ok) {
-    const detail = parsed?.detail;
+    const detail = typeof parsed === 'string' ? parsed : (parsed?.detail ?? parsed?.error ?? parsed?.message);
     const message = Array.isArray(detail)
       ? detail.map((d: any) => d?.msg || JSON.stringify(d)).join('; ')
       : typeof detail === 'string'
-        ? detail
+        ? (detail.trim() || `HTTP ${response.status}`)
         : detail
           ? JSON.stringify(detail)
           : `HTTP ${response.status}`;

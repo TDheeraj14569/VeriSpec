@@ -35,19 +35,25 @@ class ConfigGgufHardwareCliTests(unittest.TestCase):
             self.assertFalse(bad_res["compatible"])
 
             good = Path(tmp) / "tiny.gguf"
-            # Construct minimal valid GGUF v3 header with 1 KV entry: general.architecture = "qwen2"
+            # Construct minimal valid GGUF v3 with 1 KV entry + 1 F32 scalar tensor + 32-byte aligned 4-byte payload
             key = b"general.architecture"
             val = b"qwen2"
-            payload = (
+            tname = b"w.weight"
+            header_and_kv = (
                 b"GGUF"
                 + struct.pack("<IQQ", 3, 1, 1)
                 + struct.pack("<Q", len(key)) + key
                 + struct.pack("<I", 8)
                 + struct.pack("<Q", len(val)) + val
+                + struct.pack("<Q", len(tname)) + tname
+                + struct.pack("<IQ", 1, 1)
+                + struct.pack("<IQ", 0, 0)
             )
-            good.write_bytes(payload)
+            pad_len = (-len(header_and_kv)) % 32
+            good.write_bytes(header_and_kv + (b"\x00" * pad_len) + struct.pack("<f", 1.0))
             good_res = inspect_gguf_file(good)
             self.assertTrue(good_res["compatible"])
+            self.assertTrue(good_res["tensor_table_valid"])
             self.assertEqual(good_res["architecture"], "qwen2")
 
     def test_hardware_detection_and_cli_subcommands(self):

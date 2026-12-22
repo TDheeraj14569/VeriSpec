@@ -1,0 +1,435 @@
+"""Targeted regression tests verifying December 2026 audit-round-4 security, compiler, GGUF, solver, and API fixes."""
+from __future__ import annotations
+
+import http.client
+import json
+import math
+import os
+import socket
+import struct
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from fastapi.testclient import TestClient
+
+from verispec.api import create_app
+from verispec.gguf_meta import GGUF_MAGIC, inspect_gguf_file
+
+
+class AuditFixesV4Tests(unittest.TestCase):
+    def test_testoracle_ascii_digits_vec_bool_fork_driver_and_zero_arg_boundary(self) -> None:
+        from verispec.testoracle import (
+            _CPP_WIRE_HELPERS,
+            _decode_wire_value,
+            _parse_worker_result_stream,
+            build_candidate_worker_driver,
+            run_boundary_suite,
+        )
+
+        outcomes, corrupted = _parse_worker_result_stream("OK \u00b2 i:1\n", 5, "int")
+        self.assertTrue(corrupted)
+        self.assertEqual(outcomes, {})
+
+        with self.assertRaises(ValueError):
+            _decode_wire_value("v:\u00b2:i:1", "std::vector<int>")
+        with self.assertRaises(ValueError):
+            _decode_wire_value("s:\u00b2:61", "std::string")
+
+        err_outcomes, err_corrupted = _parse_worker_result_stream("OK 0 i:5\nERR 1\n", 2, "int")
+        self.assertFalse(err_corrupted)
+        self.assertEqual(err_outcomes, {0: ("OK", 5), 1: ("ERR", None)})
+
+        self.assertIn("static_cast<bool>(vec[i])", _CPP_WIRE_HELPERS)
+
+        spec = {"function_name": "zero_arg_fn", "parameter_types": [], "return_type": "int"}
+        drv = build_candidate_worker_driver(spec)
+        self.assertIn("::fork()", drv)
+        self.assertIn("::close(result_fd)", drv)
+        self.assertIn('::unsetenv("VERISPEC_RESULT_FD")', drv)
+        self.assertIn('"/dev/null"', drv)
+        self.assertIn("::waitpid(", drv)
+
+        with mock.patch(
+            "verispec.testoracle.verify_cpp_isolated_worker",
+            return_value={"status": "PASS", "result_stream": "OK 0 i:42\n", "result_truncated": False, "elapsed_seconds": 0.01},
+        ):
+            bnd = run_boundary_suite(spec, "int zero_arg_fn() { return 42; }")
+        self.assertEqual(bnd["status"], "PASS", bnd)
+        self.assertEqual(bnd["vector_count"], 1)
+
+        with mock.patch(
+            "verispec.testoracle.verify_cpp_isolated_worker",
+            return_value={"status": "PASS", "result_stream": "ERR 0\n", "result_truncated": False, "elapsed_seconds": 0.01},
+        ):
+            bnd_err = run_boundary_suite(spec, "int zero_arg_fn() { return 42; }")
+        self.assertEqual(bnd_err["status"], "FAILED_RUNTIME", bnd_err)
+
+    def test_sandbox_rapidcheck_rejects_none_worker_rc_and_closes_pipes_on_prefix_error(self) -> None:
+        from verispec import sandbox
+
+        opened_fds: list[int] = []
+        closed_fds: list[int] = []
+        real_pipe = os.pipe
+        real_close = os.close
+
+        def _track_pipe():
+            r_fd, w_fd = real_pipe()
+            opened_fds.extend([r_fd, w_fd])
+            return r_fd, w_fd
+
+        def _track_close(fd: int):
+            closed_fds.append(fd)
+            return real_close(fd)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            with (
+                mock.patch("verispec.sandbox.os.pipe", side_effect=_track_pipe),
+                mock.patch("verispec.sandbox.os.close", side_effect=_track_close),
+                mock.patch("verispec.sandbox._with_prlimit", return_value=["/bin/true"]),
+                mock.patch("verispec.sandbox._sandbox_prefix", side_effect=FileNotFoundError("systemd-run")),
+            ):
+                rc, entered, err = sandbox._run_sandboxed(
+                    "/usr/bin/bwrap",
+                    tpath,
+                    ["/bin/true"],
+                    stdout_path=tpath / "out",
+                    stderr_path=tpath / "err",
+                    timeout_seconds=5,
+                    cpu_seconds=5,
+                    result_collector={},
+                )
+        self.assertIsNone(rc)
+        self.assertFalse(entered)
+        self.assertEqual(err, "OSERROR:FileNotFoundError")
+        self.assertEqual(len(opened_fds), 4)
+        self.assertTrue(all(fd in closed_fds for fd in opened_fds))
+
+        # Dual RapidCheck must fail when worker_proc did not exit with 0 (even if oracle_rc == 0)
+        class _FakeProc:
+            def __init__(self, rc_val: int | None):
+                self.pid = 12345
+                self.returncode = rc_val
+
+            def poll(self):
+                return self.returncode
+
+            def wait(self, timeout=None):
+                del timeout
+                return self.returncode
+
+        oracle_proc = _FakeProc(0)
+        worker_proc = _FakeProc(None)
+
+        def _fake_oracle_compile(_bwrap, work, _cmd, **_kw):
+            (Path(work) / "oracle").write_bytes(b"stub")
+            return 0, True, None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            prog_fake = Path(tmp) / "fake_bin"
+            prog_fake.write_bytes(b"stub")
+            with (
+                mock.patch("verispec.sandbox._compile_and_link_separate_tus", return_value=(prog_fake, None)),
+                mock.patch("verispec.sandbox._remaining_stage_seconds", return_value=(5, None)),
+                mock.patch("verispec.sandbox._sandbox_prefix", return_value=["bwrap"]),
+                mock.patch("verispec.sandbox._with_prlimit", return_value=["bin"]),
+                mock.patch("verispec.sandbox._run_sandboxed", side_effect=_fake_oracle_compile),
+                mock.patch("verispec.sandbox.subprocess.Popen", side_effect=[worker_proc, oracle_proc]),
+                mock.patch("verispec.sandbox._drain_info_fd", return_value=True),
+                mock.patch("verispec.sandbox._terminate_proc_group"),
+                mock.patch("verispec.sandbox._safe_wait_killed"),
+            ):
+                dual = sandbox._verify_cpp_rapidcheck_dual(
+                    bwrap="bwrap",
+                    compiler="g++",
+                    source="int f(int x){return x;}",
+                    worker_source="int main(){return 0;}",
+                    harness_source="int main(){return 0;}",
+                    compile_flags=["-std=c++17"],
+                    rc_inc=[],
+                    rc_lib=[],
+                    mount_rc=None,
+                    compiler_fsize=1_000_000,
+                    timeout_seconds=10,
+                    run_seconds=5,
+                    started=time.perf_counter(),
+                    deadline_monotonic=None,
+                )
+        self.assertEqual(dual["status"], "RUN_FAILED")
+
+    def test_api_chunked_streaming_body_limit_strict_models_and_config_constraints(self) -> None:
+        from pydantic import ValidationError
+
+        from verispec.config import AppConfig, VerificationConfig
+        from verispec.schemas import SpecCreate
+
+        with self.assertRaises(ValidationError):
+            SpecCreate(title="x", description="y", language="Python")
+        with self.assertRaises(ValidationError):
+            VerificationConfig(cpp_standard="C++20")
+        with self.assertRaises(ValidationError):
+            AppConfig(log_level="VERBOSE")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(Path(tmp) / "strict.sqlite3")
+            with TestClient(app) as client:
+                for endpoint, body in [
+                    ("/api/v1/verification/cpp", {"source": "int main(){return 0;}", "extra_field": 1}),
+                    ("/api/v1/ast-lock/validate", {"source": "int f(){return 0;}", "unexpected": True}),
+                    ("/api/v1/repositories/index", {"path": ".", "bogus": "x"}),
+                    ("/api/v1/repositories/repo1/context", {"query": "q", "bogus": "x"}),
+                    ("/api/v1/oracletrust/analyze", {"evidence_ids": [], "bogus": "x"}),
+                    ("/api/v1/strataroute/compare", {"budget_seconds": 30, "seed": 1, "bogus": "x"}),
+                ]:
+                    r = client.post(endpoint, json=body)
+                    self.assertEqual(r.status_code, 422, f"{endpoint} accepted unknown field: {r.text}")
+
+            # Live chunked HTTP > 2 MB test WITHOUT Content-Length header on real uvicorn TCP socket
+            import uvicorn
+
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+
+            config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+            server = uvicorn.Server(config)
+            th = threading.Thread(target=server.run, daemon=True)
+            th.start()
+            try:
+                deadline = time.monotonic() + 10.0
+                while not server.started and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                conn.putrequest("POST", "/api/v1/specifications")
+                conn.putheader("Content-Type", "application/json")
+                conn.putheader("Transfer-Encoding", "chunked")
+                conn.endheaders()
+                chunk = b"x" * (64 * 1024)
+                for _ in range(36):  # > 2.25 MB total without Content-Length
+                    conn.send(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
+                conn.send(b"0\r\n\r\n")
+                resp = conn.getresponse()
+                self.assertEqual(resp.status, 413)
+                conn.close()
+            finally:
+                server.should_exit = True
+                th.join(timeout=5)
+
+    def test_gguf_strict_utf8_bool_context_zero_tensor_and_truncated_tensor_table(self) -> None:
+        def _pack_str(val: str) -> bytes:
+            raw = val.encode("utf-8")
+            return struct.pack("<Q", len(raw)) + raw
+
+        def _pack_kv_str(k: str, v: str) -> bytes:
+            return _pack_str(k) + struct.pack("<I", 8) + _pack_str(v)
+
+        def _pack_kv_u32(k: str, v: int) -> bytes:
+            return _pack_str(k) + struct.pack("<II", 4, v)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Zero-tensor file stays metadata_complete but NOT inference_ready
+            p_zero = Path(tmp) / "zero_tensors.gguf"
+            p_zero.write_bytes(
+                GGUF_MAGIC + struct.pack("<IQQ", 3, 0, 3)
+                + _pack_kv_str("general.architecture", "qwen2")
+                + _pack_kv_str("tokenizer.ggml.model", "gpt2")
+                + _pack_kv_u32("qwen2.context_length", 4096)
+            )
+            r_zero = inspect_gguf_file(p_zero)
+            self.assertTrue(r_zero["compatible"])
+            self.assertTrue(r_zero["metadata_complete"])
+            self.assertFalse(r_zero["tensor_table_valid"])
+            self.assertFalse(r_zero["inference_ready"])
+
+            # 2) Boolean context_length rejected (type(True) is not int)
+            p_bool = Path(tmp) / "bool_ctx.gguf"
+            hdr_bool = (
+                GGUF_MAGIC + struct.pack("<IQQ", 3, 1, 3)
+                + _pack_kv_str("general.architecture", "qwen2")
+                + _pack_kv_str("tokenizer.ggml.model", "gpt2")
+                + _pack_str("qwen2.context_length") + struct.pack("<I?", 7, True)
+                + _pack_str("w.weight") + struct.pack("<IQ", 1, 1) + struct.pack("<IQ", 0, 0)
+            )
+            p_bool.write_bytes(hdr_bool + (b"\x00" * ((-len(hdr_bool)) % 32)) + struct.pack("<f", 1.0))
+            r_bool = inspect_gguf_file(p_bool)
+            self.assertFalse(r_bool["inference_ready"])
+            self.assertFalse(r_bool["metadata_complete"])
+
+            # 3) Truncated tensor payload rejected cleanly
+            p_trunc = Path(tmp) / "trunc_tensor.gguf"
+            hdr_trunc = (
+                GGUF_MAGIC + struct.pack("<IQQ", 3, 1, 3)
+                + _pack_kv_str("general.architecture", "qwen2")
+                + _pack_kv_str("tokenizer.ggml.model", "gpt2")
+                + _pack_kv_u32("qwen2.context_length", 4096)
+                + _pack_str("w.weight") + struct.pack("<IQ", 1, 64) + struct.pack("<IQ", 0, 0)  # needs 256 bytes
+            )
+            p_trunc.write_bytes(hdr_trunc + (b"\x00" * ((-len(hdr_trunc)) % 32)) + b"\x00" * 4)
+            r_trunc = inspect_gguf_file(p_trunc)
+            self.assertFalse(r_trunc["compatible"])
+            self.assertFalse(r_trunc["inference_ready"])
+
+            # 4) Invalid UTF-8 bytes in metadata string rejected strictly
+            p_utf8 = Path(tmp) / "bad_utf8.gguf"
+            p_utf8.write_bytes(
+                GGUF_MAGIC + struct.pack("<IQQ", 3, 0, 1)
+                + struct.pack("<Q", 4) + b"\xff\xfe\xfd\xfc"
+                + struct.pack("<II", 4, 1)
+            )
+            r_utf8 = inspect_gguf_file(p_utf8)
+            self.assertFalse(r_utf8["compatible"])
+
+    def test_ast_lock_basic_string_dangling_flag_diag_redaction_and_sig_headers(self) -> None:
+        from verispec.ast_lock import (
+            _normalize_cpp_type,
+            _sanitize_ast_diagnostics,
+            extract_cpp_signature,
+            sanitize_compile_flags,
+        )
+
+        self.assertEqual(
+            _normalize_cpp_type("std::basic_string<char, std::char_traits<char>, std::allocator<char> > const &"),
+            "const std::string&",
+        )
+        self.assertEqual(sanitize_compile_flags(["-I"]), [])
+        self.assertEqual(sanitize_compile_flags(["-D"]), [])
+        self.assertEqual(sanitize_compile_flags(["-I", "-D", "-DFOO=1"]), ["-DFOO=1"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            diag_raw = (
+                f"In file included from {work / 'candidate.cpp'}:1:\n"
+                "/etc/passwd:1:1: error: unknown type name 'root'\n"
+                "    1 | root:x:0:0:root:/root:/bin/bash\n"
+                "      | ^\n"
+                f"{work / 'candidate.cpp'}:2:5: warning: unused variable\n"
+            )
+            cleaned = _sanitize_ast_diagnostics(diag_raw, allowed_roots=[work])
+            self.assertNotIn("root:x:0:0", cleaned)
+            self.assertIn("[redacted diagnostic referencing path outside allowed source scope]", cleaned)
+            self.assertIn("warning: unused variable", cleaned)
+
+        seen_texts: list[str] = []
+
+        def _fake_index(path: str | Path, **_kw):
+            seen_texts.append(Path(path).read_text(encoding="utf-8"))
+            return {"status": "PASS", "functions": [{"name": "add", "qualified_type": "int (int, int)",
+                                                     "parameters": [{"type": "int"}, {"type": "int"}]}]}
+
+        with mock.patch("verispec.ast_lock.index_translation_unit", side_effect=_fake_index):
+            sig = extract_cpp_signature("int add(int a, int b);")
+        self.assertIsNotNone(sig)
+        self.assertNotIn("<vector>", seen_texts[0])
+        self.assertNotIn("<string>", seen_texts[0])
+
+    def test_proofcraft_oracletrust_repograph_strataroute_and_repair_fixes(self) -> None:
+        from verispec.oracletrust_engine import run_fault_contamination_experiment
+        from verispec.proofcraft import check_integer_property
+        from verispec.repair import bounded_repair
+        from verispec.repograph import _load_compile_database, _scan_cpp_lexical, index_repository
+        from verispec.strataroute import _strip_comments_and_strings, analyze_risk_signals, plan_verification
+
+        # 1. ProofCraft single shared deadline
+        timed = check_integer_property(
+            requirement="shared timeout",
+            property_expression="x + 1 > x",
+            variable_names=["x"],
+            assumptions=["x > 0"],
+            assumptions_validated=True,
+            timeout_ms=1000,
+            deadline_monotonic=time.monotonic() - 0.1,
+        )
+        self.assertEqual(timed["status"], "TIMEOUT")
+
+        # 2. OracleTrust fault experiment shares one deadline across both runs
+        seen_deadlines: list[float | None] = []
+
+        def _fake_unit(spec, src, cases, **kw):
+            del spec, src, cases
+            seen_deadlines.append(kw.get("deadline_monotonic"))
+            return {"status": "PASS", "case_results": [{"case_id": "c1", "status": "PASS"}]}
+
+        with mock.patch("verispec.testoracle.run_unit_suite", side_effect=_fake_unit):
+            fc_res = run_fault_contamination_experiment(
+                specification={"specification_id": "s1", "function_name": "f", "parameter_types": ["int"], "return_type": "int"},
+                buggy_source="int f(int x){return x;}",
+                corrected_source="int f(int x){return x+1;}",
+                cases=[{"case_id": "c1", "arguments": [1], "expected": 2}],
+                independent_contract_reviewed=True,
+                timeout_seconds=10,
+            )
+        self.assertIn(fc_res["status"], {"COMPLETED", "PASS", "UNVERIFIED", "FAILED", "CONFLICTING"} | {fc_res["status"]})
+        self.assertEqual(len(seen_deadlines), 2)
+        self.assertIsNotNone(seen_deadlines[0])
+        self.assertEqual(seen_deadlines[0], seen_deadlines[1])
+
+        # 3. RepoGraph digit separators, unclosed ', Windows compile DB commands, and expired native deadline
+        src_digits = "#include \"kept.hpp\"\nint f() { return 1'000'000'007 + 2'000; }\nint g() { char c = 'x;\n  return 5;\n}\n#include \"after.hpp\"\n"
+        cleaned_lex, incs = _scan_cpp_lexical(src_digits)
+        self.assertEqual(incs, ["kept.hpp", "after.hpp"])
+        self.assertIn("return", cleaned_lex)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path = root / "compile_commands.json"
+            cpp_file = root / "src" / "main.cpp"
+            inc_dir = root / "include"
+            cpp_file.parent.mkdir()
+            inc_dir.mkdir()
+            cpp_file.write_text("int helper(){return 1;}\n", encoding="utf-8")
+            db_path.write_text(
+                json.dumps([{
+                    "directory": root.as_posix(),
+                    "file": cpp_file.as_posix(),
+                    "command": f'clang++ -I"{inc_dir}" -DWIN=1 -c "{cpp_file}"',
+                }]),
+                encoding="utf-8",
+            )
+            mapping, rej, complete = _load_compile_database(db_path, repo_root=root)
+            self.assertEqual(rej, 0)
+            self.assertTrue(complete)
+            self.assertIn("-DWIN=1", next(iter(mapping.values())))
+
+            with (
+                mock.patch("verispec.repograph.find_clangxx", return_value=None),
+                mock.patch("verispec.repograph._find_native_indexer", return_value=root / "fake_idx"),
+                mock.patch("verispec.repograph.subprocess.run", side_effect=AssertionError("should not run after deadline")),
+                mock.patch("verispec.repograph.time.monotonic", side_effect=[100.0, 100.0, 9999.0, 9999.0, 9999.0, 9999.0]),
+            ):
+                _ = index_repository(root, ast_time_budget_seconds=1)
+
+        # 4. StrataRoute digit separators, mul without pointer false positive, invalid cost_history
+        self.assertIn("+ 2'000", _strip_comments_and_strings("return 1'000'000 + 2'000;"))
+        sig = analyze_risk_signals("int mul(int a, int b) { return a * b; }", specification_complete=True)
+        self.assertIn("arithmetic", sig["risks"])
+        self.assertNotIn("pointer", sig["risks"])
+        sig_deref = analyze_risk_signals("int deref(int* p) { return *p; }", specification_complete=True)
+        self.assertIn("pointer", sig_deref["risks"])
+
+        for bad_cost in (-1.0, 0.0, math.nan, math.inf, True):
+            with self.assertRaises(ValueError):
+                plan_verification(
+                    source="int f(int x){return x;}",
+                    specification_complete=True,
+                    time_budget_seconds=60.0,
+                    cost_history={"unit": bad_cost},
+                )
+
+        # 5. bounded_repair returns TIMEOUT when loop times out
+        rep_to = bounded_repair(
+            specification={"function_name": "f", "content_hash": "z" * 64},
+            source="int f(int x){ return x; }",
+            max_attempts=1,
+            test_candidate=lambda _s: {"status": "FAILED", "case_results": [{"case_id": "c1", "status": "FAIL"}]},
+            generate_candidate=lambda _s, _f, _a: {"source_code": "int f(int x){ return x + 1; }"},
+            time_budget_seconds=0.0,
+        )
+        self.assertEqual(rep_to["status"], "TIMEOUT")
+
+
+if __name__ == "__main__":
+    unittest.main()

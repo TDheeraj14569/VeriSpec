@@ -465,10 +465,10 @@ def _run_sandboxed(
     cancel_event = ctx.get("cancel_event") if ctx else None
     if cancel_event is not None and cancel_event.is_set():
         return None, False, "CANCELLED"
+    merged_env = dict(extra_env) if extra_env else {}
     r_fd, w_fd = os.pipe()
     os.set_inheritable(w_fd, True)
     r_res = w_res = -1
-    merged_env = dict(extra_env) if extra_env else {}
     if result_collector is not None:
         r_res, w_res = os.pipe()
         os.set_inheritable(w_res, True)
@@ -482,21 +482,21 @@ def _run_sandboxed(
             file_size_bytes=resolved_fsize,
             address_space_bytes=resolved_as,
         )
-    except FileNotFoundError:
+        full_cmd = _sandbox_prefix(
+            bwrap,
+            work,
+            memory_scope=memory_scope,
+            rapidcheck_root=rapidcheck_root,
+            info_fd=w_fd,
+            read_only_work=read_only_work,
+            extra_env=merged_env or None,
+        ) + limited_cmd
+    except (OSError, FileNotFoundError) as exc:
         _close_fd_quiet(w_fd)
         _close_fd_quiet(r_fd)
         _close_fd_quiet(w_res)
         _close_fd_quiet(r_res)
-        return None, False, "OSERROR:FileNotFoundError"
-    full_cmd = _sandbox_prefix(
-        bwrap,
-        work,
-        memory_scope=memory_scope,
-        rapidcheck_root=rapidcheck_root,
-        info_fd=w_fd,
-        read_only_work=read_only_work,
-        extra_env=merged_env or None,
-    ) + limited_cmd
+        return None, False, f"OSERROR:{type(exc).__name__}"
 
     pass_fds: tuple[int, ...] = (w_fd, w_res) if w_res >= 0 else (w_fd,)
     res_buf = bytearray()
@@ -743,6 +743,8 @@ def _compile_and_link_separate_tus(
     harness_stage: str = "oracle and harness compilation",
     link_stage: str = "link",
     fail_prefix: str = "task candidate",
+    inline_anchor_code: str | None = None,
+    linkage_hint: str | None = None,
 ) -> tuple[Path | None, dict | None]:
     """Compile candidate and harness in physically separate dirs, then link objects cleanly."""
     cand_dir = root / "candidate_compile"
@@ -754,43 +756,47 @@ def _compile_and_link_separate_tus(
     (cand_dir / "candidate.cpp").write_text(candidate_source, encoding="utf-8")
     (harness_dir / "harness.cpp").write_text(harness_source, encoding="utf-8")
 
+    def _compile_candidate(src_text: str) -> dict | None:
+        (cand_dir / "candidate.cpp").write_text(src_text, encoding="utf-8")
+        step1_sec, to1 = _remaining_stage_seconds(
+            timeout_seconds, deadline_monotonic, started=started, compiler=compiler,
+            compile_flags=candidate_flags, sanitizer=sanitizer,
+            stage_label=candidate_stage.capitalize(), timed_out_stage="compilation",
+        )
+        if to1 or step1_sec is None:
+            return to1
+        c_out, c_err = cand_dir / "compile.stdout", cand_dir / "compile.stderr"
+        rc_s1, entered_s1, err_kind_s1 = _run_sandboxed(
+            bwrap,
+            cand_dir,
+            [compiler, *candidate_flags, "-Dmain=verispec_candidate_main", "-c", "/work/candidate.cpp", "-o", "/work/candidate.o"],
+            stdout_path=c_out,
+            stderr_path=c_err,
+            timeout_seconds=step1_sec,
+            cpu_seconds=step1_sec,
+            file_size_bytes=compiler_fsize,
+        )
+        infra_s1 = _classify_infra_failure(
+            rc_s1, entered_s1, err_kind_s1, c_out, c_err, started, compiler,
+            candidate_stage.capitalize(), candidate_flags, sanitizer, timed_out_stage="compilation",
+        )
+        if infra_s1:
+            return infra_s1
+        if rc_s1:
+            return asdict(RunResult(
+                "COMPILE_FAILED", f"{candidate_stage.capitalize()} rejected the {fail_prefix}.",
+                rc_s1, time.perf_counter() - started, _read_limited(c_out),
+                f"[{candidate_stage}]\n" + _read_limited(c_err), compiler, candidate_flags, sanitizer,
+            ))
+        return _enforce_isolated_candidate_object(
+            cand_dir / "candidate.o", started=started, compiler=compiler,
+            compile_flags=candidate_flags, sanitizer=sanitizer,
+        )
+
     # Stage 1: candidate only — harness.cpp does not exist in cand_dir!
-    step1_sec, to1 = _remaining_stage_seconds(
-        timeout_seconds, deadline_monotonic, started=started, compiler=compiler,
-        compile_flags=candidate_flags, sanitizer=sanitizer,
-        stage_label=candidate_stage.capitalize(), timed_out_stage="compilation",
-    )
-    if to1 or step1_sec is None:
-        return None, to1
-    c_out, c_err = cand_dir / "compile.stdout", cand_dir / "compile.stderr"
-    rc, entered, err_kind = _run_sandboxed(
-        bwrap,
-        cand_dir,
-        [compiler, *candidate_flags, "-Dmain=verispec_candidate_main", "-c", "/work/candidate.cpp", "-o", "/work/candidate.o"],
-        stdout_path=c_out,
-        stderr_path=c_err,
-        timeout_seconds=step1_sec,
-        cpu_seconds=step1_sec,
-        file_size_bytes=compiler_fsize,
-    )
-    infra = _classify_infra_failure(
-        rc, entered, err_kind, c_out, c_err, started, compiler,
-        candidate_stage.capitalize(), candidate_flags, sanitizer, timed_out_stage="compilation",
-    )
-    if infra:
-        return None, infra
-    if rc:
-        return None, asdict(RunResult(
-            "COMPILE_FAILED", f"{candidate_stage.capitalize()} rejected the {fail_prefix}.",
-            rc, time.perf_counter() - started, _read_limited(c_out),
-            f"[{candidate_stage}]\n" + _read_limited(c_err), compiler, candidate_flags, sanitizer,
-        ))
-    sym_err = _enforce_isolated_candidate_object(
-        cand_dir / "candidate.o", started=started, compiler=compiler,
-        compile_flags=candidate_flags, sanitizer=sanitizer,
-    )
-    if sym_err:
-        return None, sym_err
+    cand_err = _compile_candidate(candidate_source)
+    if cand_err:
+        return None, cand_err
 
     # Stage 2: harness only — candidate.cpp does not exist in harness_dir!
     step2_sec, to2 = _remaining_stage_seconds(
@@ -826,39 +832,59 @@ def _compile_and_link_separate_tus(
         ))
 
     # Stage 3: link ONLY object files in link_dir (neither .cpp source exists in link_dir!)
-    shutil.copy2(cand_dir / "candidate.o", link_dir / "candidate.o")
-    shutil.copy2(harness_dir / "harness.o", link_dir / "harness.o")
-    step3_sec, to3 = _remaining_stage_seconds(
-        timeout_seconds, deadline_monotonic, started=started, compiler=compiler,
-        compile_flags=link_flags, sanitizer=sanitizer,
-        stage_label=link_stage.capitalize(), timed_out_stage="compilation",
-    )
-    if to3 or step3_sec is None:
-        return None, to3
-    l_out, l_err = link_dir / "link.stdout", link_dir / "link.stderr"
-    rc, entered, err_kind = _run_sandboxed(
-        bwrap,
-        link_dir,
-        [compiler, *link_flags],
-        stdout_path=l_out,
-        stderr_path=l_err,
-        timeout_seconds=step3_sec,
-        cpu_seconds=step3_sec,
-        file_size_bytes=compiler_fsize,
-        rapidcheck_root=rapidcheck_root,
-    )
-    infra = _classify_infra_failure(
-        rc, entered, err_kind, l_out, l_err, started, compiler,
-        link_stage.capitalize(), link_flags, sanitizer, timed_out_stage="compilation",
-    )
-    if infra:
-        return None, infra
-    if rc:
-        return None, asdict(RunResult(
-            "COMPILE_FAILED", f"{link_stage.capitalize()} rejected the {fail_prefix}.",
-            rc, time.perf_counter() - started, _read_limited(l_out),
-            f"[{link_stage}]\n" + _read_limited(l_err), compiler, link_flags, sanitizer,
-        ))
+    def _run_link() -> tuple[int | None, dict | None, str]:
+        shutil.copy2(cand_dir / "candidate.o", link_dir / "candidate.o")
+        shutil.copy2(harness_dir / "harness.o", link_dir / "harness.o")
+        step3_sec, to3 = _remaining_stage_seconds(
+            timeout_seconds, deadline_monotonic, started=started, compiler=compiler,
+            compile_flags=link_flags, sanitizer=sanitizer,
+            stage_label=link_stage.capitalize(), timed_out_stage="compilation",
+        )
+        if to3 or step3_sec is None:
+            return None, to3, ""
+        l_out, l_err = link_dir / "link.stdout", link_dir / "link.stderr"
+        l_rc, l_entered, l_err_kind = _run_sandboxed(
+            bwrap,
+            link_dir,
+            [compiler, *link_flags],
+            stdout_path=l_out,
+            stderr_path=l_err,
+            timeout_seconds=step3_sec,
+            cpu_seconds=step3_sec,
+            file_size_bytes=compiler_fsize,
+            rapidcheck_root=rapidcheck_root,
+        )
+        l_infra = _classify_infra_failure(
+            l_rc, l_entered, l_err_kind, l_out, l_err, started, compiler,
+            link_stage.capitalize(), link_flags, sanitizer, timed_out_stage="compilation",
+        )
+        if l_infra:
+            return l_rc, l_infra, ""
+        err_txt = _read_limited(l_err)
+        if l_rc:
+            return l_rc, asdict(RunResult(
+                "COMPILE_FAILED", f"{link_stage.capitalize()} rejected the {fail_prefix}.",
+                l_rc, time.perf_counter() - started, _read_limited(l_out),
+                f"[{link_stage}]\n" + err_txt, compiler, link_flags, sanitizer,
+            )), err_txt
+        return 0, None, err_txt
+
+    _, link_err, link_err_txt = _run_link()
+    if link_err is not None:
+        if (
+            inline_anchor_code
+            and link_err.get("status") == "COMPILE_FAILED"
+            and "undefined reference" in link_err_txt.lower()
+        ):
+            anchored_source = candidate_source.rstrip() + "\n#undef main\n" + inline_anchor_code.strip() + "\n"
+            anchor_compile_err = _compile_candidate(anchored_source)
+            if anchor_compile_err is None:
+                _, retry_err, _ = _run_link()
+                if retry_err is None:
+                    return link_dir / "program", None
+        if linkage_hint and link_err.get("status") == "COMPILE_FAILED" and "undefined reference" in link_err_txt.lower():
+            link_err["stderr"] = f"{link_err.get('stderr', '')}\n{linkage_hint}".strip()
+        return None, link_err
     return link_dir / "program", None
 
 
@@ -1032,6 +1058,8 @@ def verify_cpp_isolated_worker(
     timeout_seconds: int = 30,
     run_seconds: int = 10,
     deadline_monotonic: float | None = None,
+    inline_anchor_code: str | None = None,
+    linkage_hint: str | None = None,
 ) -> dict:
     """Compile candidate and thin worker stub separately; execute worker with host-controlled stdin/result pipe."""
     compiler, bwrap, blocked = _preflight_sandbox(context_label="Isolated worker execution")
@@ -1066,6 +1094,8 @@ def verify_cpp_isolated_worker(
             harness_stage="worker driver compilation",
             link_stage="worker link",
             fail_prefix="candidate",
+            inline_anchor_code=inline_anchor_code,
+            linkage_hint=linkage_hint,
         )
         if err_res is not None or prog_path is None:
             return err_res or asdict(RunResult("COMPILE_FAILED", "Isolated worker build failed."))
@@ -1170,6 +1200,8 @@ def _verify_cpp_rapidcheck_dual(
     run_seconds: int,
     started: float,
     deadline_monotonic: float | None,
+    inline_anchor_code: str | None = None,
+    linkage_hint: str | None = None,
 ) -> dict:
     """Execute RapidCheck oracle and candidate worker in two separate bubblewrap namespaces over pipes."""
     with tempfile.TemporaryDirectory(prefix="verispec-rc-dual-") as temp:
@@ -1198,6 +1230,8 @@ def _verify_cpp_rapidcheck_dual(
             harness_stage="rapidcheck worker compilation",
             link_stage="rapidcheck worker link",
             fail_prefix="source",
+            inline_anchor_code=inline_anchor_code,
+            linkage_hint=linkage_hint,
         )
         if err_res is not None or worker_prog is None:
             return err_res or asdict(RunResult("COMPILE_FAILED", "RapidCheck worker build failed."))
@@ -1376,7 +1410,7 @@ def _verify_cpp_rapidcheck_dual(
         combined_err = oracle_stderr if not worker_stderr else (
             f"{oracle_stderr}\n[worker stderr]\n{worker_stderr}" if oracle_stderr else f"[worker stderr]\n{worker_stderr}"
         )
-        passed = (oracle_rc == 0) and (worker_rc in (0, None))
+        passed = (oracle_rc == 0) and (worker_rc == 0)
         return asdict(RunResult(
             "PASS" if passed else "RUN_FAILED",
             "RapidCheck C++17 properties passed." if passed else "RapidCheck found a property counterexample or exited nonzero.",
@@ -1393,6 +1427,8 @@ def verify_cpp_rapidcheck(
     timeout_seconds: int = 30,
     run_seconds: int = 10,
     deadline_monotonic: float | None = None,
+    inline_anchor_code: str | None = None,
+    linkage_hint: str | None = None,
 ) -> dict:
     """Compile candidate and RapidCheck harness in physically separate dirs; execute in dual or isolated bwrap."""
     compiler, bwrap, blocked = _preflight_sandbox(context_label="RapidCheck execution")
@@ -1433,6 +1469,8 @@ def verify_cpp_rapidcheck(
             run_seconds=run_seconds,
             started=started,
             deadline_monotonic=deadline_monotonic,
+            inline_anchor_code=inline_anchor_code,
+            linkage_hint=linkage_hint,
         )
 
     with tempfile.TemporaryDirectory(prefix="verispec-rc-") as temp:

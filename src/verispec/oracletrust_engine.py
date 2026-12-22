@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import time
 from collections import deque
@@ -862,10 +863,16 @@ def run_fault_contamination_experiment(
     test_hash = hashlib.sha256(json.dumps(cases, sort_keys=True).encode("utf-8")).hexdigest()
 
     deadline = time.monotonic() + float(timeout_seconds)
-    buggy_run = run_unit_suite(specification, buggy_source, cases, timeout_seconds=max(1, int(timeout_seconds)))
+    buggy_run = run_unit_suite(
+        specification,
+        buggy_source,
+        cases,
+        timeout_seconds=max(1, math.ceil(timeout_seconds)),
+        deadline_monotonic=deadline,
+    )
     remaining_corr = deadline - time.monotonic()
     corrected_run: dict[str, Any]
-    if remaining_corr <= 0.5:
+    if remaining_corr <= 0.0:
         corrected_run = {
             "mode": "unit",
             "status": "TIMEOUT",
@@ -873,7 +880,13 @@ def run_fault_contamination_experiment(
             "case_results": [],
         }
     else:
-        corrected_run = run_unit_suite(specification, corrected_source, cases, timeout_seconds=max(1, int(remaining_corr)))
+        corrected_run = run_unit_suite(
+            specification,
+            corrected_source,
+            cases,
+            timeout_seconds=max(1, math.ceil(remaining_corr)),
+            deadline_monotonic=deadline,
+        )
 
     def _compile_ok(res: dict[str, Any]) -> bool:
         return res.get("status") not in {"COMPILE_FAILED", "BLOCKED"}

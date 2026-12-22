@@ -1,6 +1,7 @@
 """StrataRoute deterministic resource-aware adaptive verification planner."""
 from __future__ import annotations
 
+import math
 import random
 import re
 import time
@@ -61,7 +62,15 @@ ALL_TOOLS_ORDER: tuple[str, ...] = (
 )
 
 _COMMENT_OR_STRING_RE = re.compile(
-    r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'",
+    r"//[^\n]*|/\*.*?\*/"
+    r"|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'",
+    re.DOTALL,
+)
+_CPP_LITERAL_OR_TRIVIA_RE = re.compile(
+    r"//[^\n]*|/\*.*?\*/"
+    r"|(?<![A-Za-z0-9_])'(?:\\.|[^'\\\n])*'"
+    r"|\"(?:\\.|[^\"\\\n])*\""
+    r"|(?:0[xXbB][0-9A-Fa-f']+|(?:\d[\d']*(?:\.[\d']*)?|\.\d[\d']*)(?:[eEpP][+-]?\d[\d']*)?[uUlLfF]*)",
     re.DOTALL,
 )
 _POINTER_DECL_OR_ALLOC_RE = re.compile(
@@ -69,7 +78,10 @@ _POINTER_DECL_OR_ALLOC_RE = re.compile(
     r"|(?:^|[(\s,;])(?:int|char|double|float|void|size_t|uint\d+_t|int\d+_t|auto)\s*\*",
     re.MULTILINE,
 )
-_DEREF_RE = re.compile(r"(?<![\w\)\]])\*\s*[A-Za-z_]\w*")
+_DEREF_RE = re.compile(
+    r"(?:^|[(=,;?:!~+\-*/%&|^<>{\[}]|\b(?:return|case|throw))\s*\*\s*(?:[A-Za-z_]\w*|\()",
+    re.MULTILINE,
+)
 _ARRAY_SUBSCRIPT_RE = re.compile(r"\b[A-Za-z_]\w*\s*\[[^\]]+\]")
 _ARRAY_METHOD_RE = re.compile(r"\b(?:vector|array|span)\s*<|\.(?:at|data|push_back|resize|size)\s*\(")
 _DIV_MOD_SHIFT_RE = re.compile(r"(?<![/])/(?![/*])|%|<<|>>")
@@ -88,7 +100,12 @@ _CONCURRENCY_RE = re.compile(
 
 
 def _strip_comments_and_strings(source: str) -> str:
-    return _COMMENT_OR_STRING_RE.sub(" ", source or "")
+    def _repl(match: re.Match[str]) -> str:
+        tok = match.group(0)
+        if tok.startswith(("//", "/*", '"', "'")):
+            return " "
+        return tok
+    return _CPP_LITERAL_OR_TRIVIA_RE.sub(_repl, source or "")
 
 
 def analyze_risk_signals(
@@ -219,10 +236,15 @@ def plan_verification(
     cost_map: dict[str, float] = {}
     if isinstance(historical_costs, dict):
         for tool_name, entry in historical_costs.items():
-            if isinstance(entry, dict) and isinstance(entry.get("median_seconds"), (int, float)) and (entry.get("sample_count") or 0) > 0:
-                cost_map[tool_name] = float(entry["median_seconds"])
+            if isinstance(entry, dict) and (entry.get("sample_count") or 0) > 0:
+                med = entry.get("median_seconds")
+                if isinstance(med, (int, float)) and not isinstance(med, bool) and math.isfinite(med) and med > 0.0:
+                    cost_map[tool_name] = float(med)
     if cost_history:
-        cost_map.update(cost_history)
+        for tool_name, raw_cost in cost_history.items():
+            if not isinstance(raw_cost, (int, float)) or isinstance(raw_cost, bool) or not math.isfinite(raw_cost) or raw_cost <= 0.0:
+                raise ValueError(f"StrataRoute cost_history entry for {tool_name!r} must be a finite positive number.")
+            cost_map[tool_name] = float(raw_cost)
     min_memory_by_tool = {"asan": 1_500_000_000, "tsan": 1_500_000_000, "fuzz": 1_500_000_000, "mutation": 1_000_000_000}
     budget = max(0.0, float(time_budget_seconds))
     remaining = budget

@@ -104,13 +104,41 @@ def _walk(node: dict[str, Any]):
         pending.extend(child for child in reversed(current.get("inner", [])) if isinstance(child, dict))
 
 
+def _collapse_basic_string(spelling: str) -> str:
+    """Collapse nested std::basic_string<char, ...> / std::__cxx11::basic_string<char, ...> cleanly."""
+    for prefix in ("std::__cxx11::basic_string<", "std::basic_string<"):
+        while True:
+            idx = spelling.find(prefix)
+            if idx == -1:
+                break
+            open_pos = idx + len(prefix) - 1
+            depth = 0
+            end_pos = -1
+            for cur in range(open_pos, len(spelling)):
+                ch = spelling[cur]
+                if ch == "<":
+                    depth += 1
+                elif ch == ">":
+                    depth -= 1
+                    if depth == 0:
+                        end_pos = cur
+                        break
+            if end_pos == -1:
+                break
+            inner = spelling[open_pos + 1:end_pos].strip()
+            first_arg = inner.split(",", 1)[0].strip()
+            if first_arg == "char":
+                spelling = spelling[:idx] + "std::string" + spelling[end_pos + 1:]
+            else:
+                break
+    return spelling
+
+
 def _normalize_cpp_type(spelling: str | None) -> str:
     """Normalize C++ type spelling while strictly preserving references (&, &&), pointers (*), volatile, and const."""
     if not spelling:
         return ""
-    cleaned = str(spelling).strip()
-    cleaned = re.sub(r"\bstd::__cxx11::basic_string<char[^>]*>", "std::string", cleaned)
-    cleaned = re.sub(r"\bstd::basic_string<char[^>]*>", "std::string", cleaned)
+    cleaned = _collapse_basic_string(str(spelling).strip())
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     # Canonicalize spacing around qualifiers, pointers, and references: e.g. 'std::string const &' -> 'const std::string&'
     cleaned = re.sub(r"^(.*?)\s+\bconst\b\s*(&&|[&*])$", r"const \1\2", cleaned)
@@ -202,8 +230,13 @@ def sanitize_compile_flags(
             logger.warning("Dropping unsafe compile flag token: %r", flag)
             i += 1
             continue
-        if flag in {"-I", "-isystem", "-D", "-U"} and i + 1 < len(flags):
-            arg = str(flags[i + 1]).strip()
+        if flag in {"-I", "-isystem", "-D", "-U"}:
+            next_arg = str(flags[i + 1]).strip() if i + 1 < len(flags) else ""
+            if i + 1 >= len(flags) or not next_arg or next_arg.startswith("-"):
+                logger.warning("Dropping dangling compile flag without argument: %r", flag)
+                i += 1
+                continue
+            arg = next_arg
             if not _is_safe_flag_token(arg):
                 logger.warning("Dropping unsafe compile flag pair: %r %r", flag, arg)
                 i += 2
@@ -252,6 +285,135 @@ def sanitize_compile_flags(
             logger.warning("Dropping disallowed compile flag: %r", flag)
         i += 1
     return safe
+
+
+_DIAG_FILE_HEADER_RE = re.compile(r"^(?:In file included from\s+)?((?:[A-Za-z]:[/\\]|/)[^\n:]+?)(?::\d+(?::\d+)?:|:)")
+
+
+def _path_within_roots(candidate: Path, roots: list[Path]) -> bool:
+    for root in roots:
+        try:
+            if candidate == root or candidate.is_relative_to(root):
+                return True
+        except AttributeError:
+            if os.path.commonpath([str(candidate), str(root)]) == str(root):
+                return True
+    return False
+
+
+def _sanitize_ast_diagnostics(raw_diag: str, *, allowed_roots: list[Path]) -> str:
+    """Redact compiler diagnostics or source quotes originating outside allowed workspace/stdlib paths."""
+    if not raw_diag:
+        return ""
+    resolved_roots: list[Path] = []
+    for root in allowed_roots:
+        try:
+            resolved_roots.append(root.resolve())
+        except OSError:
+            continue
+    system_prefixes = ("/usr/include/c++", "/usr/include/x86_64-linux-gnu", "/usr/lib/llvm-", "/usr/lib/gcc")
+    out_lines: list[str] = []
+    suppressing_block = False
+    redacted_emitted = False
+    for line in raw_diag.splitlines():
+        m = _DIAG_FILE_HEADER_RE.match(line)
+        if m:
+            raw_path = m.group(1).strip()
+            try:
+                resolved = Path(raw_path).resolve()
+                is_allowed = _path_within_roots(resolved, resolved_roots)
+                resolved_posix = resolved.as_posix()
+                if not is_allowed and any(resolved_posix.startswith(pfx) for pfx in system_prefixes):
+                    is_allowed = True
+            except OSError:
+                is_allowed = False
+            if is_allowed:
+                suppressing_block = False
+                redacted_emitted = False
+                out_lines.append(line)
+            else:
+                suppressing_block = True
+                if not redacted_emitted:
+                    out_lines.append("[redacted diagnostic referencing path outside allowed source scope]")
+                    redacted_emitted = True
+            continue
+        if suppressing_block:
+            if re.match(r"^\s*(?:\d*\s*\|.*|\^.*|~.*)?$", line):
+                continue
+            if line.strip().startswith(("note:", "error:", "warning:", "fatal error:")):
+                continue
+            suppressing_block = False
+            redacted_emitted = False
+        out_lines.append(line)
+    return "\n".join(out_lines)
+
+
+def _bwrap_ast_available() -> str | None:
+    geteuid = getattr(os, "geteuid", None)
+    if os.name != "posix" or geteuid is None or geteuid() == 0:
+        return None
+    bwrap_bin = shutil.which("bwrap")
+    if not bwrap_bin or not os.access("/proc/self/ns/user", os.R_OK):
+        return None
+    try:
+        userns_clone = Path("/proc/sys/kernel/unprivileged_userns_clone")
+        if userns_clone.is_file() and userns_clone.read_text(encoding="utf-8").strip() == "0":
+            return None
+        apparmor_restrict = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+        if (
+            apparmor_restrict.is_file()
+            and apparmor_restrict.read_text(encoding="utf-8").strip() == "1"
+            and not Path("/etc/apparmor.d/bwrap").is_file()
+        ):
+            return None
+    except OSError:
+        pass
+    return bwrap_bin
+
+
+def _confine_ast_command(
+    command: list[str],
+    *,
+    cwd: Path,
+    allowed_roots: list[Path],
+) -> list[str]:
+    """Wrap Linux AST execution in non-root bubblewrap so host files (/etc/passwd, /home) cannot be opened."""
+    bwrap_bin = _bwrap_ast_available()
+    if not bwrap_bin:
+        return command
+    args = [
+        bwrap_bin, "--die-with-parent", "--unshare-all", "--cap-drop", "ALL", "--new-session",
+        "--ro-bind", "/usr", "/usr",
+    ]
+    for sp in ("/bin", "/lib", "/lib64"):
+        if Path(sp).exists():
+            args += ["--ro-bind", sp, sp]
+    for etc_path in ("/etc/alternatives", "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d"):
+        if Path(etc_path).exists():
+            args += ["--ro-bind", etc_path, etc_path]
+    args += ["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
+    bind_dirs: list[Path] = []
+    for cand in [cwd, *allowed_roots]:
+        try:
+            rcand = Path(cand).resolve()
+            if rcand.is_dir() and rcand not in bind_dirs:
+                bind_dirs.append(rcand)
+        except OSError:
+            continue
+    # Expose binary parent dir read-only even when preceded by prlimit (never bind /etc or arbitrary host trees).
+    for tok in command:
+        if isinstance(tok, str) and tok.startswith("/"):
+            p = Path(tok)
+            if p.is_file():
+                ep = p.resolve().parent
+                if not any(ep == Path(root) or ep.is_relative_to(Path(root)) for root in ("/usr", "/bin", "/lib", "/etc")):
+                    if ep not in bind_dirs and ep.is_dir():
+                        bind_dirs.append(ep)
+    bind_dirs.sort(key=lambda p: len(p.parts))
+    for d in bind_dirs:
+        args += ["--ro-bind", str(d), str(d)]
+    args += ["--chdir", str(cwd.resolve()), "--", *command]
+    return args
 
 
 def _prepare_ast_limits(command: list[str], *, timeout_seconds: int) -> tuple[list[str], bool, str | None]:
@@ -305,6 +467,8 @@ def _run_bounded_ast_process(
     max_stdout_bytes: int,
     max_stderr_bytes: int = 2_000_000,
     deadline_monotonic: float | None = None,
+    allowed_roots: list[Path] | None = None,
+    confine_bwrap: bool = False,
 ) -> tuple[int, Path, Path, tempfile.TemporaryDirectory[str], bool, bool, str | None]:
     """Execute an AST subprocess spooling stdout/stderr to bounded temporary files."""
     eff_deadline = deadline_monotonic if deadline_monotonic is not None else (time.monotonic() + timeout_seconds)
@@ -318,6 +482,12 @@ def _run_bounded_ast_process(
         command,
         timeout_seconds=max(1, min(int(timeout_seconds), int(math.ceil(rem_now)))),
     )
+    if confine_bwrap:
+        limited_cmd = _confine_ast_command(
+            limited_cmd,
+            cwd=cwd,
+            allowed_roots=allowed_roots or [cwd],
+        )
     with stdout_path.open("wb") as out, stderr_path.open("wb") as err:
         popen_kwargs: dict[str, Any] = {
             "cwd": cwd, "stdin": subprocess.DEVNULL,
@@ -370,10 +540,14 @@ def _index_with_libtooling(
     timeout_seconds: int,
     started: float,
     compile_flags: list[str] | None = None,
+    allowed_roots: list[Path] | None = None,
 ) -> dict[str, Any] | None:
     """Use compiled Clang LibTooling binary so standard library headers do not bloat AST JSON."""
     source_size = source_path.stat().st_size
     extra_flags = [f for f in (compile_flags or []) if not f.startswith("-std=")]
+    diag_roots = list(allowed_roots or [source_path.parent])
+    if source_path.parent not in diag_roots:
+        diag_roots.append(source_path.parent)
     base_cmd = [tool_path, str(source_path), "--", "-std=c++17", *extra_flags, "-fsyntax-only"]
     temp_dir: tempfile.TemporaryDirectory[str] | None = None
     try:
@@ -382,6 +556,8 @@ def _index_with_libtooling(
             cwd=source_path.parent,
             timeout_seconds=timeout_seconds,
             max_stdout_bytes=MAX_AST_BYTES,
+            allowed_roots=diag_roots,
+            confine_bwrap=True,
         )
     except RuntimeError as exc:
         return {"status": "UNAVAILABLE", "reason": str(exc), "diagnostics": "", "semantic_ast": False,
@@ -390,7 +566,8 @@ def _index_with_libtooling(
         return None
     try:
         elapsed = time.perf_counter() - started
-        diagnostics = stderr_path.read_text(encoding="utf-8", errors="replace")[:1_000_000] if stderr_path.is_file() else ""
+        raw_diag = stderr_path.read_text(encoding="utf-8", errors="replace")[:1_000_000] if stderr_path.is_file() else ""
+        diagnostics = _sanitize_ast_diagnostics(raw_diag, allowed_roots=diag_roots)
         if timed_out:
             return {"status": "TIMEOUT", "reason": "LibTooling AST extraction exceeded its time limit.",
                     "diagnostics": diagnostics, "semantic_ast": False, "compiler": tool_path,
@@ -528,11 +705,15 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
     extra_non_std = [f for f in clean_flags if not f.startswith("-std=")]
     started = time.perf_counter()
 
+    diag_roots = list(allowed_roots or [source_path.parent])
+    if source_path.parent not in diag_roots:
+        diag_roots.append(source_path.parent)
     libtooling_bin = find_libtooling_binary()
     if libtooling_bin and not os.getenv("VERISPEC_DISABLE_LIBTOOLING"):
         lt_result = _index_with_libtooling(
             libtooling_bin, source_path, includes,
             timeout_seconds=timeout_seconds, started=started, compile_flags=clean_flags,
+            allowed_roots=diag_roots,
         )
         if lt_result is not None:
             lt_result["compile_flags"] = clean_flags
@@ -550,6 +731,7 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
                 compiler, "-std=c++17", *extra_non_std, "-fsyntax-only", "-fno-color-diagnostics",
                 "-Xclang", "-ast-dump=json", str(source_path),
             ], timeout_seconds=timeout_seconds)
+            command = _confine_ast_command(command, cwd=source_path.parent, allowed_roots=diag_roots)
         except RuntimeError as exc:
             return {"status": "UNAVAILABLE", "reason": str(exc), "semantic_ast": False,
                     "compiler": compiler, "resource_limits_enforced": False}
@@ -589,7 +771,7 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
             timed_out = False
             while process.poll() is None:
                 try:
-                    if output_path.stat().st_size > max_ast_bytes:
+                    if output_path.stat().st_size > max_ast_bytes or error_path.stat().st_size > 2_000_000:
                         oversized = True
                         _kill_tree()
                         break
@@ -616,7 +798,8 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
             except OSError:
                 oversized = True
             elapsed = time.perf_counter() - started
-        diagnostics = error_path.read_text(encoding="utf-8", errors="replace")[:1_000_000] if error_path.is_file() else ""
+        raw_diag = error_path.read_text(encoding="utf-8", errors="replace")[:1_000_000] if error_path.is_file() else ""
+        diagnostics = _sanitize_ast_diagnostics(raw_diag, allowed_roots=diag_roots)
         if oversized:
             # When standard headers (e.g., <vector>) bloat full AST JSON, extract user-declared AST subtrees via -ast-dump-filter.
             hint_names: list[str] = []
@@ -654,6 +837,8 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
                             max_stdout_bytes=max_ast_bytes,
                             max_stderr_bytes=1_000_000,
                             deadline_monotonic=deadline,
+                            allowed_roots=diag_roots,
+                            confine_bwrap=True,
                         )
                     except RuntimeError as exc:
                         return {"status": "UNAVAILABLE", "reason": str(exc), "diagnostics": diagnostics,
@@ -664,7 +849,8 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
                                 "diagnostics": diagnostics, "semantic_ast": False, "partial_ast": True,
                                 "compiler": compiler, "elapsed_seconds": time.perf_counter() - started}
                     try:
-                        filt_diag = f_err.read_text(encoding="utf-8", errors="replace")[:1_000_000] if f_err.is_file() else diagnostics
+                        raw_filt_diag = f_err.read_text(encoding="utf-8", errors="replace")[:1_000_000] if f_err.is_file() else ""
+                        filt_diag = _sanitize_ast_diagnostics(raw_filt_diag, allowed_roots=diag_roots) if raw_filt_diag else diagnostics
                         if f_note is not None:
                             clang_limits_enforced = False
                             clang_limit_note = f_note
@@ -863,9 +1049,10 @@ def validate_generated_against_index(
     if not source.strip():
         return {"status": "PARSE_FAILED", "reason": "Empty source file.", "semantic_ast": False}
     with tempfile.TemporaryDirectory(prefix="verispec-ast-val-") as temporary:
-        path = Path(temporary) / "candidate.cpp"
+        temp_dir = Path(temporary)
+        path = temp_dir / "candidate.cpp"
         path.write_text(source, encoding="utf-8")
-        ast_result = index_translation_unit(path, timeout_seconds=timeout_seconds)
+        ast_result = index_translation_unit(path, timeout_seconds=timeout_seconds, allowed_roots=[temp_dir])
 
     if ast_result.get("status") != "PASS":
         return {
@@ -880,7 +1067,11 @@ def validate_generated_against_index(
     signature_mismatches: list[str] = []
     if specification and specification.get("function_name"):
         expected_fn = specification["function_name"]
-        matching = [fn for fn in ast_result["functions"] if fn.get("name") == expected_fn and fn.get("definition")]
+        matching = [
+            fn for fn in ast_result["functions"]
+            if (fn.get("qualified_name") == expected_fn if "::" in expected_fn else fn.get("name") == expected_fn)
+            and fn.get("definition")
+        ]
         if not matching:
             signature_mismatches.append(f"Expected function definition `{expected_fn}` was not found in the AST.")
         else:
@@ -947,10 +1138,22 @@ def extract_cpp_signature(declaration: str) -> dict[str, Any] | None:
         return None
     if not decl.endswith(";") and "{" not in decl:
         decl = decl + ";"
+    includes_needed: list[str] = []
+    if re.search(r"\b(?:std::)?(?:size_t|ptrdiff_t|nullptr_t)\b", decl):
+        includes_needed.append("#include <cstddef>")
+    if re.search(r"\bu?int(?:8|16|32|64)_t\b", decl):
+        includes_needed.append("#include <cstdint>")
+    if re.search(r"\b(?:std::)?string\b", decl):
+        includes_needed.append("#include <string>")
+    if re.search(r"\b(?:std::)?pair\b", decl):
+        includes_needed.append("#include <utility>")
+    if re.search(r"\b(?:std::)?vector\b", decl):
+        includes_needed.append("#include <vector>")
+    prologue = ("\n".join(includes_needed) + "\n") if includes_needed else ""
     with tempfile.TemporaryDirectory(prefix="verispec-sig-") as temporary:
         path = Path(temporary) / "decl.cpp"
-        path.write_text("#include <cstddef>\n#include <cstdint>\n#include <string>\n#include <utility>\n#include <vector>\n" + decl + "\n", encoding="utf-8")
-        res = index_translation_unit(path, timeout_seconds=10)
+        path.write_text(prologue + decl + "\n", encoding="utf-8")
+        res = index_translation_unit(path, timeout_seconds=10, allowed_roots=[Path(temporary)])
     if res.get("status") == "PASS" and res.get("functions"):
         fn = res["functions"][0]
         return {

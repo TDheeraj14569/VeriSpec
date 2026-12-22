@@ -283,11 +283,16 @@ def bounded_repair(*, specification: dict[str, Any], source: str, max_attempts: 
                 "previous_failure": failure.get("status"),
             }
 
-    return {"status": "FAILED", "attempts": attempts, "revisions": revisions,
+    timed_out = bool(attempts and attempts[-1].get("status") == "TIMEOUT")
+    return {"status": "TIMEOUT" if timed_out else "FAILED", "attempts": attempts, "revisions": revisions,
             "final_revision": current_revision, "final_source_code": current,
             "initial_code_hash": revisions[0]["sha256"], "final_code_hash": source_hash(current),
             "elapsed_seconds": time.perf_counter() - started,
-            "scope": "The configured repair budget was exhausted without satisfying all acceptance criteria."}
+            "scope": (
+                "Repair time budget was exhausted before satisfying all acceptance criteria."
+                if timed_out
+                else "The configured repair budget was exhausted without satisfying all acceptance criteria."
+            )}
 
 
 def rollback_revision(result: dict[str, Any], revision_number: int) -> dict[str, Any]:

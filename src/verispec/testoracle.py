@@ -29,6 +29,7 @@ _FLT_MAX = 3.4028234663852886e+38
 _MAX_STRING_BYTES = 65_536
 _MAX_VECTOR_ELEMENTS = 4096
 _MAX_HARNESS_BYTES = 2_000_000
+_ASCII_DIGITS_RE = re.compile(r"^[0-9]+$")
 
 
 class TestOracleError(ValueError):
@@ -656,7 +657,11 @@ void append_value(std::string& out, const std::vector<T>& vec) {
   out.push_back(':');
   for (size_t i = 0; i < vec.size(); ++i) {
     if (i > 0) out.push_back('|');
-    append_scalar(out, vec[i]);
+    if constexpr (std::is_same_v<T, bool>) {
+      append_scalar(out, static_cast<bool>(vec[i]));
+    } else {
+      append_scalar(out, vec[i]);
+    }
   }
 }
 
@@ -800,7 +805,7 @@ def _decode_wire_value(token: str, type_name: str, *, target_abi: str = "LP64") 
         if not token.startswith("v:"):
             raise ValueError(f"Malformed vector token for {type_name}.")
         parts = token.split(":", 2)
-        if len(parts) != 3 or not parts[1].isdigit():
+        if len(parts) != 3 or not _ASCII_DIGITS_RE.fullmatch(parts[1]):
             raise ValueError("Malformed vector header.")
         count = int(parts[1])
         if count > _MAX_VECTOR_ELEMENTS:
@@ -841,7 +846,7 @@ def _decode_wire_value(token: str, type_name: str, *, target_abi: str = "LP64") 
         return struct.unpack(">d", bytes.fromhex(token[2:]))[0]
     if norm in _STRING_TYPES:
         parts = token.split(":", 2)
-        if len(parts) != 3 or parts[0] != "s" or not parts[1].isdigit():
+        if len(parts) != 3 or parts[0] != "s" or not _ASCII_DIGITS_RE.fullmatch(parts[1]):
             raise ValueError("Malformed string token.")
         nbytes = int(parts[1])
         if nbytes > _MAX_STRING_BYTES or len(parts[2]) != nbytes * 2:
@@ -896,13 +901,19 @@ def _parse_worker_result_stream(
         if not line:
             continue
         parts = line.split(" ")
-        if parts[0] == "EXC" and len(parts) == 2 and parts[1].isdigit():
+        if parts[0] == "EXC" and len(parts) == 2 and _ASCII_DIGITS_RE.fullmatch(parts[1]):
             idx = int(parts[1])
             if not (0 <= idx < expected_count) or idx in outcomes:
                 corrupted = True
                 break
             outcomes[idx] = ("EXC", None)
-        elif parts[0] == "OK" and len(parts) == 3 and parts[1].isdigit():
+        elif parts[0] == "ERR" and len(parts) == 2 and _ASCII_DIGITS_RE.fullmatch(parts[1]):
+            idx = int(parts[1])
+            if not (0 <= idx < expected_count) or idx in outcomes:
+                corrupted = True
+                break
+            outcomes[idx] = ("ERR", None)
+        elif parts[0] == "OK" and len(parts) == 3 and _ASCII_DIGITS_RE.fullmatch(parts[1]):
             idx = int(parts[1])
             if not (0 <= idx < expected_count) or idx in outcomes:
                 corrupted = True
@@ -919,55 +930,7 @@ def _parse_worker_result_stream(
     return outcomes, corrupted
 
 
-def build_candidate_worker_driver(spec: dict[str, Any], *, candidate_source: str | None = None) -> str:
-    """Build a static, assertion-free worker C++ driver encoding return values onto VERISPEC_RESULT_FD."""
-    function, parameter_types, _ = _specification_fields(spec)
-    forward_decl = _forward_declaration(spec, candidate_source)
-    decode_lines: list[str] = []
-    call_args: list[str] = []
-    for pos, ptype in enumerate(parameter_types):
-        cpp_t = _canonical_cpp_type(ptype)
-        arg_name = f"arg_{pos}"
-        decode_lines.append(f"    {cpp_t} {arg_name}{{}};")
-        decode_lines.append(
-            f"    if (!vs_ipc::Codec<{cpp_t}>::decode(parts[{2 + pos}], {arg_name})) return 75;"
-        )
-        call_args.append(arg_name)
-    driver = "\n".join([
-        _CPP_WIRE_HELPERS,
-        forward_decl,
-        "int main() {",
-        "  int result_fd = -1;",
-        "  if (!vs_ipc::parse_fd_env(\"VERISPEC_RESULT_FD\", result_fd)) return 77;",
-        "  vs_ipc::PipeLineReader reader{0, {}}; ",
-        "  std::string line;",
-        "  while (reader.read_line(line)) {",
-        "    if (line == \"QUIT\") return 0;",
-        "    if (line.empty()) continue;",
-        "    const std::vector<std::string> parts = vs_ipc::split_spaces(line);",
-        f"    if (parts.size() != {2 + len(parameter_types)}u || parts[0] != \"CALL\") return 74;",
-        "    unsigned long long seq = 0;",
-        "    if (!vs_ipc::parse_ull(parts[1], seq)) return 74;",
-        *decode_lines,
-        "    std::string msg;",
-        "    try {",
-        f"      const auto out = {function}({', '.join(call_args)});",
-        "      msg = \"OK \" + parts[1] + \" \";",
-        "      vs_ipc::append_value(msg, out);",
-        "      msg.push_back('\\n');",
-        "    } catch (...) {",
-        "      msg = \"EXC \" + parts[1] + \"\\n\";",
-        "    }",
-        "    if (!vs_ipc::write_all(result_fd, msg)) return 76;",
-        "  }",
-        "  return 0;",
-        "}",
-    ])
-    return _check_harness_size(driver)
-
-
-def _forward_declaration(spec: dict[str, Any], candidate_source: str | None = None) -> str:
-    """Emit a C++17 forward declaration from the approved spec for separate-translation-unit linking."""
+def _resolved_signature_parts(spec: dict[str, Any], candidate_source: str | None = None) -> tuple[str, list[str], str]:
     function, parameter_types, result_type = _specification_fields(spec)
     raw_params = list(spec.get("parameter_types") or [])
     cand_params = (
@@ -994,9 +957,183 @@ def _forward_declaration(spec: dict[str, Any], candidate_source: str | None = No
             ):
                 cand_const_ref = True
         param_decls.append(f"const {base}&" if (spec_const_ref or cand_const_ref) else base)
+    return function, param_decls, _canonical_cpp_type(result_type)
 
+
+def _candidate_linkage_anchor(spec: dict[str, Any], candidate_source: str | None) -> tuple[str | None, str | None]:
+    """Detect inline/constexpr vs internal static linkage on candidate function defs cleanly."""
+    if not candidate_source:
+        return None, None
+    try:
+        function, param_decls, ret_cpp = _resolved_signature_parts(spec, candidate_source)
+    except TestOracleError:
+        return None, None
+    cleaned = _strip_comments_strings_and_macros(candidate_source)
+    leaf = function.split("::")[-1]
+    pattern = re.compile(rf"(?<![\w:~]){re.escape(leaf)}\s*\(")
+    expected_arity = len(param_decls)
+    qualifiers: set[str] = set()
+    for match in pattern.finditer(cleaned):
+        idx = match.end()
+        depth = 1
+        while idx < len(cleaned) and depth > 0:
+            if cleaned[idx] == "(":
+                depth += 1
+            elif cleaned[idx] == ")":
+                depth -= 1
+            idx += 1
+        if depth != 0 or len(_split_top_level_params(cleaned[match.end():idx - 1])) != expected_arity:
+            continue
+        tail = re.sub(r"^(?:const|volatile|final|override)\b\s*", "", cleaned[idx:].lstrip()).lstrip()
+        if tail.startswith("noexcept"):
+            tail = tail[len("noexcept"):].lstrip()
+            if tail.startswith("("):
+                ndepth, nidx = 1, 1
+                while nidx < len(tail) and ndepth > 0:
+                    if tail[nidx] == "(":
+                        ndepth += 1
+                    elif tail[nidx] == ")":
+                        ndepth -= 1
+                    nidx += 1
+                tail = tail[nidx:].lstrip()
+        if tail.startswith("->"):
+            brace_pos = tail.find("{")
+            semi_pos = tail.find(";")
+            if brace_pos == -1 or (semi_pos != -1 and semi_pos < brace_pos):
+                continue
+            tail = tail[brace_pos:]
+        if not tail.startswith("{"):
+            continue
+        stmt_start = max(
+            cleaned.rfind(";", 0, match.start()),
+            cleaned.rfind("{", 0, match.start()),
+            cleaned.rfind("}", 0, match.start()),
+        ) + 1
+        hdr = cleaned[stmt_start:match.start()]
+        qualifiers.update(re.findall(r"\b(?:static|inline|constexpr)\b", hdr))
+        break
+    if "static" in qualifiers:
+        return None, (
+            f"[VeriSpec linkage hint] Function `{function}` uses internal linkage (`static`) "
+            "and cannot link across separate translation units."
+        )
+    if qualifiers & {"inline", "constexpr"}:
+        nonce = secrets.token_hex(8)
+        target_sym = "::" + function.lstrip(":")
+        anchor = (
+            f"namespace verispec_anchor_{nonce} {{\n"
+            f"  {ret_cpp} (*volatile keep_{nonce})({', '.join(param_decls)}) = &{target_sym};\n"
+            f"}}"
+        )
+        return anchor, None
+    return None, None
+
+
+def build_candidate_worker_driver(spec: dict[str, Any], *, candidate_source: str | None = None) -> str:
+    """Build a static, assertion-free worker C++ driver running each call in a forked child with VERISPEC_RESULT_FD closed."""
+    function, parameter_types, _ = _specification_fields(spec)
+    forward_decl = _forward_declaration(spec, candidate_source)
+    decode_lines: list[str] = []
+    call_args: list[str] = []
+    for pos, ptype in enumerate(parameter_types):
+        cpp_t = _canonical_cpp_type(ptype)
+        arg_name = f"arg_{pos}"
+        decode_lines.append(f"    {cpp_t} {arg_name}{{}};")
+        decode_lines.append(
+            f"    if (!vs_ipc::Codec<{cpp_t}>::decode(parts[{2 + pos}], {arg_name})) return 75;"
+        )
+        call_args.append(arg_name)
+    driver = "\n".join([
+        "#include <fcntl.h>",
+        "#include <sys/types.h>",
+        "#include <sys/wait.h>",
+        _CPP_WIRE_HELPERS,
+        forward_decl,
+        "int main() {",
+        "  int result_fd = -1;",
+        "  if (!vs_ipc::parse_fd_env(\"VERISPEC_RESULT_FD\", result_fd)) return 77;",
+        "  (void)::unsetenv(\"VERISPEC_RESULT_FD\");",
+        "  vs_ipc::PipeLineReader reader{0, {}}; ",
+        "  bool saw_child_crash = false;",
+        "  std::string line;",
+        "  while (reader.read_line(line)) {",
+        "    if (line == \"QUIT\") return saw_child_crash ? 1 : 0;",
+        "    if (line.empty()) continue;",
+        "    const std::vector<std::string> parts = vs_ipc::split_spaces(line);",
+        f"    if (parts.size() != {2 + len(parameter_types)}u || parts[0] != \"CALL\") return 74;",
+        "    unsigned long long seq = 0;",
+        "    if (!vs_ipc::parse_ull(parts[1], seq)) return 74;",
+        *decode_lines,
+        "    int cp[2] = {-1, -1};",
+        "    if (::pipe(cp) != 0) return 76;",
+        "    const pid_t pid = ::fork();",
+        "    if (pid < 0) {",
+        "      ::close(cp[0]); ::close(cp[1]);",
+        "      saw_child_crash = true;",
+        "      if (!vs_ipc::write_all(result_fd, \"ERR \" + parts[1] + \"\\n\")) return 76;",
+        "      continue;",
+        "    }",
+        "    if (pid == 0) {",
+        "      ::close(cp[0]);",
+        "      ::close(result_fd);",
+        "      (void)::unsetenv(\"VERISPEC_RESULT_FD\");",
+        "      const int dn = ::open(\"/dev/null\", O_RDONLY);",
+        "      if (dn >= 0) { (void)::dup2(dn, STDIN_FILENO); if (dn != STDIN_FILENO) ::close(dn); } else { ::close(STDIN_FILENO); }",
+        "      std::string rep;",
+        "      try {",
+        f"        const auto out = {function}({', '.join(call_args)});",
+        "        rep = \"V \";",
+        "        vs_ipc::append_value(rep, out);",
+        "        rep.push_back('\\n');",
+        "      } catch (...) {",
+        "        rep = \"E\\n\";",
+        "      }",
+        "      (void)vs_ipc::write_all(cp[1], rep);",
+        "      ::close(cp[1]);",
+        "      std::_Exit(0);",
+        "    }",
+        "    ::close(cp[1]);",
+        "    std::string reply;",
+        "    bool oversized_reply = false;",
+        "    char rbuf[4096];",
+        "    while (true) {",
+        "      const ssize_t nread = ::read(cp[0], rbuf, sizeof(rbuf));",
+        "      if (nread < 0) { if (errno == EINTR) continue; break; }",
+        "      if (nread == 0) break;",
+        "      if (reply.size() + static_cast<size_t>(nread) > 2097152u) { oversized_reply = true; break; }",
+        "      reply.append(rbuf, static_cast<size_t>(nread));",
+        "    }",
+        "    ::close(cp[0]);",
+        "    int status = 0;",
+        "    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}",
+        "    const bool child_ok = !oversized_reply && WIFEXITED(status) && (WEXITSTATUS(status) == 0);",
+        "    std::string msg;",
+        "    if (child_ok && reply == \"E\\n\") {",
+        "      msg = \"EXC \" + parts[1] + \"\\n\";",
+        "    } else if (child_ok && reply.rfind(\"V \", 0) == 0 && !reply.empty() && reply.back() == '\\n') {",
+        "      const std::string tok = reply.substr(2, reply.size() - 3);",
+        "      if (!tok.empty() && tok.find('\\n') == std::string::npos && tok.find('\\r') == std::string::npos) {",
+        "        msg = \"OK \" + parts[1] + \" \" + tok + \"\\n\";",
+        "      } else {",
+        "        saw_child_crash = true;",
+        "        msg = \"ERR \" + parts[1] + \"\\n\";",
+        "      }",
+        "    } else {",
+        "      saw_child_crash = true;",
+        "      msg = \"ERR \" + parts[1] + \"\\n\";",
+        "    }",
+        "    if (!vs_ipc::write_all(result_fd, msg)) return 76;",
+        "  }",
+        "  return saw_child_crash ? 1 : 0;",
+        "}",
+    ])
+    return _check_harness_size(driver)
+
+
+def _forward_declaration(spec: dict[str, Any], candidate_source: str | None = None) -> str:
+    """Emit a C++17 forward declaration from the approved spec for separate-translation-unit linking."""
+    function, param_decls, ret_cpp = _resolved_signature_parts(spec, candidate_source)
     parts = function.split("::")
-    ret_cpp = _canonical_cpp_type(result_type)
     decl = f"{ret_cpp} {parts[-1]}({', '.join(param_decls)});"
     for ns in reversed(parts[:-1]):
         decl = f"namespace {ns} {{ {decl} }}"
@@ -1186,6 +1323,7 @@ def run_unit_suite(spec: dict[str, Any], source: str, cases: Sequence[dict[str, 
         encoded_lines.append("CALL " + str(index) + ("" if not encoded_args else " " + " ".join(encoded_args)))
     encoded_lines.append("QUIT")
     worker_src = build_candidate_worker_driver(spec, candidate_source=source)
+    inline_anchor, linkage_hint = _candidate_linkage_anchor(spec, source)
     run = verify_cpp_isolated_worker(
         source,
         worker_src,
@@ -1193,6 +1331,8 @@ def run_unit_suite(spec: dict[str, Any], source: str, cases: Sequence[dict[str, 
         timeout_seconds=timeout_seconds,
         run_seconds=min(timeout_seconds, 10),
         deadline_monotonic=deadline_monotonic,
+        inline_anchor_code=inline_anchor,
+        linkage_hint=linkage_hint,
     )
     run_status = str(run.get("status") or "")
     outcomes, corrupted = _parse_worker_result_stream(str(run.get("result_stream") or ""), len(cases), result_type)
@@ -1202,10 +1342,14 @@ def run_unit_suite(spec: dict[str, Any], source: str, cases: Sequence[dict[str, 
     results: list[dict[str, Any]] = []
     passed_count = 0
     failed_count = 0
+    runtime_err_count = 0
     for index, case in enumerate(cases):
         outcome = outcomes.get(index)
         if outcome is None or corrupted:
             case_status = "NOT_RUN"
+        elif outcome[0] == "ERR":
+            case_status = "FAIL"
+            runtime_err_count += 1
         elif outcome[0] == "EXC":
             case_status = "FAIL"
             failed_count += 1
@@ -1220,7 +1364,7 @@ def run_unit_suite(spec: dict[str, Any], source: str, cases: Sequence[dict[str, 
         results.append({"case_id": str(case.get("case_id", index + 1)), "status": case_status})
 
     if run_status == "PASS":
-        if corrupted or len(outcomes) != len(cases):
+        if corrupted or len(outcomes) != len(cases) or runtime_err_count > 0:
             status = "FAILED_RUNTIME"
         elif failed_count > 0:
             status = "FAILED"
@@ -1229,7 +1373,10 @@ def run_unit_suite(spec: dict[str, Any], source: str, cases: Sequence[dict[str, 
         else:
             status = "INCONCLUSIVE"
     elif run_status == "RUN_FAILED":
-        status = "FAILED" if failed_count > 0 else "FAILED_RUNTIME"
+        if runtime_err_count > 0 and failed_count == 0:
+            status = "FAILED_RUNTIME"
+        else:
+            status = "FAILED" if failed_count > 0 else "FAILED_RUNTIME"
     elif run_status == "COMPILE_FAILED":
         status = "COMPILE_FAILED"
     else:
@@ -1425,6 +1572,7 @@ def run_generated_property_suite(spec: dict[str, Any], source: str, bounds: Sequ
     encoded_lines.append("QUIT")
 
     worker_src = build_candidate_worker_driver(spec, candidate_source=source)
+    inline_anchor, linkage_hint = _candidate_linkage_anchor(spec, source)
     run = verify_cpp_isolated_worker(
         source,
         worker_src,
@@ -1432,6 +1580,8 @@ def run_generated_property_suite(spec: dict[str, Any], source: str, bounds: Sequ
         timeout_seconds=timeout_seconds,
         run_seconds=min(timeout_seconds, 10),
         deadline_monotonic=deadline_monotonic,
+        inline_anchor_code=inline_anchor,
+        linkage_hint=linkage_hint,
     )
     run_status = str(run.get("status") or "")
     outcomes, corrupted = _parse_worker_result_stream(str(run.get("result_stream") or ""), total_calls, result_type)
@@ -1440,15 +1590,22 @@ def run_generated_property_suite(spec: dict[str, Any], source: str, bounds: Sequ
 
     passed = 0
     failed_index: int | None = None
+    saw_runtime_err = False
     counterexample: dict[str, Any] | None = None
     if run_status in {"PASS", "RUN_FAILED"} and not corrupted:
         for idx, args in enumerate(generated):
             out = outcomes.get(idx)
             if out is None:
                 break
-            if out[0] == "EXC":
+            if out[0] in {"EXC", "ERR"}:
                 failed_index = idx
-                counterexample = {"index": idx, "arguments": list(args), "exception": True}
+                saw_runtime_err = (out[0] == "ERR")
+                counterexample = {
+                    "index": idx,
+                    "arguments": list(args),
+                    "runtime_error": saw_runtime_err,
+                    "exception": out[0] == "EXC",
+                }
                 break
             env: dict[str, int | bool] = {f"arg{pos}": val for pos, val in enumerate(args)}
             env["result"] = out[1]
@@ -1459,9 +1616,15 @@ def run_generated_property_suite(spec: dict[str, Any], source: str, bounds: Sequ
                 tout = outcomes.get(len(generated) + idx)
                 if tout is None:
                     break
-                if tout[0] == "EXC":
+                if tout[0] in {"EXC", "ERR"}:
                     failed_index = idx
-                    counterexample = {"index": idx, "arguments": list(args), "transformed_exception": True}
+                    saw_runtime_err = (tout[0] == "ERR")
+                    counterexample = {
+                        "index": idx,
+                        "arguments": list(args),
+                        "runtime_error": saw_runtime_err,
+                        "transformed_exception": tout[0] == "EXC",
+                    }
                     break
                 env["transformed_result"] = tout[1]
             try:
@@ -1477,12 +1640,16 @@ def run_generated_property_suite(spec: dict[str, Any], source: str, bounds: Sequ
     if run_status == "PASS":
         if corrupted or len(outcomes) != total_calls:
             status = "INCONCLUSIVE"
+        elif saw_runtime_err:
+            status = "FAILED_RUNTIME"
         elif failed_index is not None:
             status = "FAILED"
         elif passed == len(generated):
             status = "PASS"
         else:
             status = "INCONCLUSIVE"
+    elif saw_runtime_err:
+        status = "FAILED_RUNTIME"
     elif failed_index is not None or run_status == "RUN_FAILED":
         status = "FAILED"
     else:
@@ -1792,6 +1959,7 @@ def run_rapidcheck_suite(spec: dict[str, Any], source: str, property_expression:
         "  return ok ? 0 : 1;",
         "}",
     ])
+    inline_anchor, linkage_hint = _candidate_linkage_anchor(spec, source)
     run = verify_cpp_rapidcheck(
         source,
         harness_source=oracle_harness,
@@ -1799,6 +1967,8 @@ def run_rapidcheck_suite(spec: dict[str, Any], source: str, property_expression:
         timeout_seconds=timeout_seconds,
         run_seconds=min(timeout_seconds, 15),
         deadline_monotonic=deadline_monotonic,
+        inline_anchor_code=inline_anchor,
+        linkage_hint=linkage_hint,
     )
     stdout_text = run.get("stdout") or ""
     status = (
@@ -1880,11 +2050,11 @@ def run_boundary_suite(
     deadline_monotonic: float | None = None,
 ) -> dict[str, Any]:
     """Generate and run deterministic boundary inputs inside an isolated worker to catch crashes or hangs."""
-    if not spec.get("function_name") or not spec.get("parameter_types"):
+    if not spec.get("function_name") or not isinstance(spec.get("parameter_types"), list):
         return {
             "mode": "boundary",
             "status": "UNSUPPORTED",
-            "reason": "Boundary execution requires an explicit function_name and non-empty parameter_types.",
+            "reason": "Boundary execution requires an explicit function_name and parameter_types list.",
             "vector_count": 0,
             "elapsed_seconds": 0.0,
         }
@@ -1913,6 +2083,7 @@ def run_boundary_suite(
             "vector_count": 0,
             "elapsed_seconds": 0.0,
         }
+    inline_anchor, linkage_hint = _candidate_linkage_anchor(spec, source)
     run = verify_cpp_isolated_worker(
         source,
         worker_src,
@@ -1920,13 +2091,21 @@ def run_boundary_suite(
         timeout_seconds=timeout_seconds,
         run_seconds=min(timeout_seconds, 8),
         deadline_monotonic=deadline_monotonic,
+        inline_anchor_code=inline_anchor,
+        linkage_hint=linkage_hint,
     )
     outcomes, corrupted = _parse_worker_result_stream(str(run.get("result_stream") or ""), len(arg_sets), result_type)
     if run.get("result_truncated"):
         corrupted = True
     exception_indices = [idx for idx in range(len(arg_sets)) if (outcomes.get(idx) or (None,))[0] == "EXC"]
+    err_indices = [idx for idx in range(len(arg_sets)) if (outcomes.get(idx) or (None,))[0] == "ERR"]
     if run.get("status") == "PASS":
-        status = "PASS" if (not corrupted and len(outcomes) == len(arg_sets)) else "INCONCLUSIVE"
+        if err_indices:
+            status = "FAILED_RUNTIME"
+        elif not corrupted and len(outcomes) == len(arg_sets):
+            status = "PASS"
+        else:
+            status = "INCONCLUSIVE"
     elif run.get("status") == "RUN_FAILED":
         status = "FAILED_RUNTIME"
     else:

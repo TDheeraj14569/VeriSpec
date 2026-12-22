@@ -270,6 +270,23 @@ def _scan_cpp_lexical(
                 i = stop
                 at_line_start = False
                 continue
+        # C++17 numeric literal (consuming optional ' digit separators & exponents so 1'000'007 never starts a char literal)
+        if ch.isdigit() or (ch == "." and i + 1 < n and text[i + 1].isdigit()):
+            out.append(" ")
+            i += 1
+            while i < n:
+                cur = text[i]
+                if cur in {"e", "E", "p", "P"} and i + 1 < n and text[i + 1] in {"+", "-"}:
+                    out.append("  ")
+                    i += 2
+                    continue
+                if cur.isalnum() or cur in {"_", ".", "'"}:
+                    out.append(" ")
+                    i += 1
+                    continue
+                break
+            at_line_start = False
+            continue
         # Double-quoted string literal or single-quoted char literal
         if ch in {'"', "'"}:
             quote = ch
@@ -277,6 +294,9 @@ def _scan_cpp_lexical(
             i += 1
             while i < n:
                 cur = text[i]
+                if cur == "\n":
+                    # Stop cleanly on unescaped newline so unclosed char literals cannot swallow code lines.
+                    break
                 _emit_ws(cur)
                 if cur == "\\" and i + 1 < n:
                     _emit_ws(text[i + 1])
@@ -471,8 +491,9 @@ def _load_compile_database(
                     rejected_count += 1
                     compile_db_complete = False
                     continue
+                win_cmd = os.name == "nt" or bool(re.search(r"[A-Za-z]:\\|\\\\", cmd_field))
                 try:
-                    raw_args = shlex.split(cmd_field)
+                    raw_args = [tok.strip('"') if win_cmd else tok for tok in shlex.split(cmd_field, posix=not win_cmd)]
                 except ValueError:
                     raw_args = cmd_field.split()
         except (OSError, TypeError, ValueError):
@@ -939,9 +960,10 @@ def index_repository(
                 ast_result = None
 
         native_records = []
-        if native_tool and ast_result is None and native_attempts < max_native_files and time.monotonic() < native_deadline:
+        rem_native_budget = native_deadline - time.monotonic()
+        if native_tool and ast_result is None and native_attempts < max_native_files and rem_native_budget > 0.0:
             native_attempts += 1
-            rem_native = max(0.2, min(5.0, native_deadline - time.monotonic()))
+            rem_native = min(5.0, rem_native_budget)
             try:
                 completed = subprocess.run([str(native_tool), str(path)], capture_output=True, text=True,
                                            timeout=rem_native, check=False, shell=False)

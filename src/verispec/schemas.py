@@ -15,7 +15,7 @@ class StrictModel(BaseModel):
 class SpecCreate(StrictModel):
     title: str = Field(min_length=1, max_length=200)
     description: str = Field(min_length=1, max_length=20_000)
-    language: str = Field(default="C++", max_length=64)
+    language: Literal["C++"] = "C++"
     language_standard: str = Field(default="C++17", max_length=64)
     function_name: str | None = Field(default=None, max_length=200)
     interface: str | None = Field(default=None, max_length=500)

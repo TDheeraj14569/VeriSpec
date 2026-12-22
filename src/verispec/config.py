@@ -17,8 +17,12 @@ def configure_logging(app_cfg: AppConfig) -> logging.Logger:
     """Wire configured app.log_level and app.log_dir with bounded rotation (non-fatal on read-only paths)."""
     logger = logging.getLogger("verispec")
     level_name = str(app_cfg.log_level or "INFO").strip().upper()
+    if level_name not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+        raise ValueError(f"Unsupported app.log_level: {app_cfg.log_level!r}")
     level = getattr(logging, level_name, logging.INFO)
     logger.setLevel(level)
+    for handler in logger.handlers:
+        handler.setLevel(level)
     logging.getLogger().setLevel(level)
     if app_cfg.log_dir:
         try:
@@ -85,7 +89,7 @@ class ModelConfig(BaseModel):
 
 class VerificationConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    cpp_standard: str = "C++17"
+    cpp_standard: Literal["C++17"] = "C++17"
     default_time_budget_seconds: int = Field(default=600, ge=1, le=3600)
     max_repair_attempts: int = Field(default=3, ge=1, le=3)
     ast_lock_timeout_seconds: int = Field(default=10, ge=1, le=30)
@@ -118,7 +122,7 @@ class AppConfig(BaseModel):
     host: str = "127.0.0.1"
     port: int = Field(default=8000, ge=1024, le=65535)
     db_path: str = "./data/verispec.sqlite3"
-    log_level: str = "INFO"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     log_dir: str = "./artifacts/logs"
 
 
@@ -163,8 +167,9 @@ def load_config(config_dir: str | Path | None = None) -> VeriSpecConfig:
 
     if os.getenv("VERISPEC_DB_PATH"):
         app["db_path"] = os.getenv("VERISPEC_DB_PATH")
-    if os.getenv("VERISPEC_LOG_LEVEL"):
-        app["log_level"] = os.getenv("VERISPEC_LOG_LEVEL")
+    raw_log_lvl = os.getenv("VERISPEC_LOG_LEVEL")
+    if raw_log_lvl:
+        app["log_level"] = raw_log_lvl.strip().upper()
     if os.getenv("VERISPEC_LOG_DIR"):
         app["log_dir"] = os.getenv("VERISPEC_LOG_DIR")
     if os.getenv("VERISPEC_MAX_VERIFICATION_JOBS"):

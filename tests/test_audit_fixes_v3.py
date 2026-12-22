@@ -719,16 +719,23 @@ class AuditV3HardeningAndCorrectnessTests(unittest.TestCase):
             self.assertFalse(info_inc["inference_ready"])
 
             g_ready = Path(tmp) / "ready.gguf"
-            g_ready.write_bytes(
+            tname = b"blk.0.weight"
+            ready_hdr = (
                 GGUF_MAGIC
-                + struct.pack("<IQQ", 3, 0, 4)
+                + struct.pack("<IQQ", 3, 1, 4)
                 + _pack_kv_str("general.name", "demo")
                 + _pack_kv_str("general.architecture", "qwen2")
                 + _pack_kv_str("tokenizer.ggml.model", "gpt2")
                 + _pack_kv_u32("qwen2.context_length", 8192)
+                + struct.pack("<Q", len(tname)) + tname
+                + struct.pack("<IQ", 1, 1)
+                + struct.pack("<IQ", 0, 0)
             )
+            pad_len = (-len(ready_hdr)) % 32
+            g_ready.write_bytes(ready_hdr + (b"\x00" * pad_len) + struct.pack("<f", 0.5))
             info_ready = inspect_gguf_file(g_ready)
             self.assertTrue(info_ready["metadata_complete"])
+            self.assertTrue(info_ready["tensor_table_valid"])
             self.assertTrue(info_ready["inference_ready"])
 
             srv = Path(tmp) / ("llama-server.exe" if os.name == "nt" else "llama-server")
