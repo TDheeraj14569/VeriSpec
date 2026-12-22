@@ -5,11 +5,11 @@ import math
 import re
 import secrets
 import shutil
+import struct
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
-from uuid import uuid4
 
 from hypothesis import HealthCheck, given, settings
 from hypothesis import errors as hypothesis_errors
@@ -18,13 +18,17 @@ from hypothesis import strategies as st
 
 from .expressions import (
     ExpressionError,
+    eval_restricted_expression,
     parse_restricted_expression,
     to_cpp_expression,
     to_z3_expression,
 )
-from .sandbox import verify_cpp_rapidcheck, verify_cpp_translation_units
+from .sandbox import verify_cpp_isolated_worker, verify_cpp_rapidcheck
 
 _FLT_MAX = 3.4028234663852886e+38
+_MAX_STRING_BYTES = 65_536
+_MAX_VECTOR_ELEMENTS = 4096
+_MAX_HARNESS_BYTES = 2_000_000
 
 
 class TestOracleError(ValueError):
@@ -77,10 +81,16 @@ _TOKEN_RE = re.compile(
 
 
 def _int_limits_for_abi(target_abi: str | None = None) -> dict[str, tuple[int, int]]:
-    """Return C++17 integer type bounds for target ABI ('LP64' Linux sandbox default, or 'LLP64' Windows)."""
+    """Return C++17 integer type bounds for target ABI ('LP64' Linux sandbox default, 'LLP64' Windows, or 'host')."""
     import platform as _plat
 
-    abi = target_abi or ("LLP64" if _plat.system() == "Windows" and target_abi == "host" else "LP64")
+    raw_abi = "LP64" if target_abi is None else target_abi
+    if raw_abi == "host":
+        abi = "LLP64" if _plat.system() == "Windows" else "LP64"
+    elif raw_abi in {"LP64", "LLP64"}:
+        abi = raw_abi
+    else:
+        raise TestOracleError(f"Unsupported target ABI {target_abi!r}; expected 'LP64', 'LLP64', or 'host'.")
     long_limits = (-(2**31), 2**31 - 1) if abi == "LLP64" else (-(2**63), 2**63 - 1)
     ulong_limits = (0, 2**32 - 1) if abi == "LLP64" else (0, 2**64 - 1)
     return {
@@ -145,8 +155,16 @@ def _valid_type(type_name: str, *, allow_vector: bool = True, check_ref: bool = 
 
 def _string_literal(value: str) -> str:
     encoded = value.encode("utf-8")
+    if len(encoded) > _MAX_STRING_BYTES:
+        raise TestOracleError(f"String test value exceeds the {_MAX_STRING_BYTES}-byte harness limit.")
     escaped = "".join(f"\\{byte:03o}" for byte in encoded)
     return f'std::string("{escaped}", {len(encoded)}ULL)'
+
+
+def _check_harness_size(harness: str) -> str:
+    if len(harness.encode("utf-8")) > _MAX_HARNESS_BYTES:
+        raise TestOracleError(f"Generated C++ harness exceeds the {_MAX_HARNESS_BYTES}-byte size cap.")
+    return harness
 
 
 def _literal(value: Any, type_name: str, *, target_abi: str = "LP64") -> str:
@@ -156,6 +174,8 @@ def _literal(value: Any, type_name: str, *, target_abi: str = "LP64") -> str:
     if element:
         if not isinstance(value, list):
             raise TestOracleError(f"Expected a JSON array for {type_name}.")
+        if len(value) > _MAX_VECTOR_ELEMENTS:
+            raise TestOracleError(f"Vector test value exceeds the {_MAX_VECTOR_ELEMENTS}-element limit.")
         cpp_elem = _canonical_cpp_type(element)
         return f"std::vector<{cpp_elem}>{{" + ", ".join(_literal(item, element, target_abi=target_abi) for item in value) + "}"
     if type_name in _BOOL_TYPES:
@@ -451,6 +471,501 @@ def _cand_param_matches_base(cand_param: str, base_cpp_type: str) -> bool:
     return False
 
 
+_CPP_WIRE_HELPERS = r"""
+#include <cerrno>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <string>
+#include <type_traits>
+#include <unistd.h>
+#include <utility>
+#include <vector>
+
+namespace vs_ipc {
+
+struct PipeLineReader {
+  int fd;
+  std::string buf;
+
+  bool read_line(std::string& line) {
+    while (true) {
+      const size_t pos = buf.find('\n');
+      if (pos != std::string::npos) {
+        line = buf.substr(0, pos);
+        if (!line.empty() && line.back() == '\r') {
+          line.pop_back();
+        }
+        buf.erase(0, pos + 1);
+        return true;
+      }
+      char chunk[4096];
+      const ssize_t got = ::read(fd, chunk, sizeof(chunk));
+      if (got < 0) {
+        if (errno == EINTR) continue;
+        return false;
+      }
+      if (got == 0) {
+        if (buf.empty()) return false;
+        line = std::move(buf);
+        buf.clear();
+        if (!line.empty() && line.back() == '\r') {
+          line.pop_back();
+        }
+        return true;
+      }
+      buf.append(chunk, static_cast<size_t>(got));
+    }
+  }
+};
+
+inline bool write_all(int fd, const std::string& data) {
+  size_t off = 0;
+  while (off < data.size()) {
+    const ssize_t wrote = ::write(fd, data.data() + off, data.size() - off);
+    if (wrote < 0) {
+      if (errno == EINTR) continue;
+      return false;
+    }
+    if (wrote == 0) return false;
+    off += static_cast<size_t>(wrote);
+  }
+  return true;
+}
+
+inline std::vector<std::string> split_spaces(const std::string& line) {
+  std::vector<std::string> out;
+  size_t start = 0;
+  while (start <= line.size()) {
+    const size_t sp = line.find(' ', start);
+    if (sp == std::string::npos) {
+      out.push_back(line.substr(start));
+      break;
+    }
+    out.push_back(line.substr(start, sp - start));
+    start = sp + 1;
+  }
+  return out;
+}
+
+inline std::string hex_encode(const unsigned char* bytes, size_t n) {
+  static const char kHex[] = "0123456789abcdef";
+  std::string out;
+  out.reserve(n * 2);
+  for (size_t i = 0; i < n; ++i) {
+    out.push_back(kHex[(bytes[i] >> 4) & 0x0Fu]);
+    out.push_back(kHex[bytes[i] & 0x0Fu]);
+  }
+  return out;
+}
+
+inline bool hex_nibble(char c, unsigned char& val) {
+  if (c >= '0' && c <= '9') { val = static_cast<unsigned char>(c - '0'); return true; }
+  if (c >= 'a' && c <= 'f') { val = static_cast<unsigned char>(10 + (c - 'a')); return true; }
+  if (c >= 'A' && c <= 'F') { val = static_cast<unsigned char>(10 + (c - 'A')); return true; }
+  return false;
+}
+
+inline bool hex_decode(const std::string& hex, std::string& out) {
+  if ((hex.size() % 2u) != 0u) return false;
+  out.clear();
+  out.reserve(hex.size() / 2u);
+  for (size_t i = 0; i < hex.size(); i += 2u) {
+    unsigned char hi = 0;
+    unsigned char lo = 0;
+    if (!hex_nibble(hex[i], hi) || !hex_nibble(hex[i + 1u], lo)) return false;
+    out.push_back(static_cast<char>((hi << 4u) | lo));
+  }
+  return true;
+}
+
+inline bool parse_sll(const std::string& s, long long& val) {
+  if (s.empty()) return false;
+  size_t idx = (s[0] == '-' || s[0] == '+') ? 1u : 0u;
+  if (idx >= s.size()) return false;
+  for (size_t i = idx; i < s.size(); ++i) {
+    if (s[i] < '0' || s[i] > '9') return false;
+  }
+  errno = 0;
+  char* endp = nullptr;
+  const long long v = std::strtoll(s.c_str(), &endp, 10);
+  if (errno != 0 || endp != s.c_str() + s.size()) return false;
+  val = v;
+  return true;
+}
+
+inline bool parse_ull(const std::string& s, unsigned long long& val) {
+  if (s.empty()) return false;
+  for (char c : s) {
+    if (c < '0' || c > '9') return false;
+  }
+  errno = 0;
+  char* endp = nullptr;
+  const unsigned long long v = std::strtoull(s.c_str(), &endp, 10);
+  if (errno != 0 || endp != s.c_str() + s.size()) return false;
+  val = v;
+  return true;
+}
+
+template <typename T>
+void append_scalar(std::string& out, const T& val) {
+  using D = std::decay_t<T>;
+  if constexpr (std::is_same_v<D, bool>) {
+    out += (val ? "b:1" : "b:0");
+  } else if constexpr (std::is_integral_v<D>) {
+    if constexpr (std::is_signed_v<D>) {
+      out += "i:";
+      out += std::to_string(static_cast<long long>(val));
+    } else {
+      out += "u:";
+      out += std::to_string(static_cast<unsigned long long>(val));
+    }
+  } else if constexpr (std::is_same_v<D, float>) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &val, sizeof(bits));
+    const unsigned char bytes[4] = {
+      static_cast<unsigned char>((bits >> 24) & 0xFFu),
+      static_cast<unsigned char>((bits >> 16) & 0xFFu),
+      static_cast<unsigned char>((bits >> 8) & 0xFFu),
+      static_cast<unsigned char>(bits & 0xFFu),
+    };
+    out += "f:";
+    out += hex_encode(bytes, 4);
+  } else if constexpr (std::is_same_v<D, double>) {
+    uint64_t bits = 0;
+    std::memcpy(&bits, &val, sizeof(bits));
+    unsigned char bytes[8];
+    for (int k = 0; k < 8; ++k) {
+      bytes[k] = static_cast<unsigned char>((bits >> ((7 - k) * 8)) & 0xFFu);
+    }
+    out += "d:";
+    out += hex_encode(bytes, 8);
+  } else if constexpr (std::is_same_v<D, std::string>) {
+    out += "s:";
+    out += std::to_string(val.size());
+    out.push_back(':');
+    out += hex_encode(reinterpret_cast<const unsigned char*>(val.data()), val.size());
+  }
+}
+
+template <typename T>
+void append_value(std::string& out, const std::vector<T>& vec) {
+  out += "v:";
+  out += std::to_string(vec.size());
+  out.push_back(':');
+  for (size_t i = 0; i < vec.size(); ++i) {
+    if (i > 0) out.push_back('|');
+    append_scalar(out, vec[i]);
+  }
+}
+
+template <typename T>
+void append_value(std::string& out, const T& val) {
+  append_scalar(out, val);
+}
+
+template <typename T>
+struct Codec {
+  static bool decode(const std::string& tok, T& out) {
+    using D = std::decay_t<T>;
+    if constexpr (std::is_same_v<D, bool>) {
+      if (tok == "b:1") { out = true; return true; }
+      if (tok == "b:0") { out = false; return true; }
+      return false;
+    } else if constexpr (std::is_integral_v<D>) {
+      if constexpr (std::is_signed_v<D>) {
+        if (tok.rfind("i:", 0) != 0) return false;
+        long long v = 0;
+        if (!parse_sll(tok.substr(2), v)) return false;
+        if (v < static_cast<long long>(std::numeric_limits<D>::min()) ||
+            v > static_cast<long long>(std::numeric_limits<D>::max())) {
+          return false;
+        }
+        out = static_cast<D>(v);
+        return true;
+      } else {
+        if (tok.rfind("u:", 0) != 0) return false;
+        unsigned long long v = 0;
+        if (!parse_ull(tok.substr(2), v)) return false;
+        if (v > static_cast<unsigned long long>(std::numeric_limits<D>::max())) {
+          return false;
+        }
+        out = static_cast<D>(v);
+        return true;
+      }
+    } else if constexpr (std::is_same_v<D, float>) {
+      if (tok.rfind("f:", 0) != 0 || tok.size() != 10u) return false;
+      std::string raw;
+      if (!hex_decode(tok.substr(2), raw) || raw.size() != 4u) return false;
+      const uint32_t bits =
+        (static_cast<uint32_t>(static_cast<unsigned char>(raw[0])) << 24u) |
+        (static_cast<uint32_t>(static_cast<unsigned char>(raw[1])) << 16u) |
+        (static_cast<uint32_t>(static_cast<unsigned char>(raw[2])) << 8u) |
+        static_cast<uint32_t>(static_cast<unsigned char>(raw[3]));
+      std::memcpy(&out, &bits, sizeof(out));
+      return true;
+    } else if constexpr (std::is_same_v<D, double>) {
+      if (tok.rfind("d:", 0) != 0 || tok.size() != 18u) return false;
+      std::string raw;
+      if (!hex_decode(tok.substr(2), raw) || raw.size() != 8u) return false;
+      uint64_t bits = 0;
+      for (size_t k = 0; k < 8u; ++k) {
+        bits = (bits << 8u) | static_cast<uint64_t>(static_cast<unsigned char>(raw[k]));
+      }
+      std::memcpy(&out, &bits, sizeof(out));
+      return true;
+    } else if constexpr (std::is_same_v<D, std::string>) {
+      if (tok.rfind("s:", 0) != 0) return false;
+      const size_t colon = tok.find(':', 2u);
+      if (colon == std::string::npos) return false;
+      unsigned long long n = 0;
+      if (!parse_ull(tok.substr(2u, colon - 2u), n) || n > 65536ULL) return false;
+      if (!hex_decode(tok.substr(colon + 1u), out)) return false;
+      return out.size() == static_cast<size_t>(n);
+    } else {
+      return false;
+    }
+  }
+};
+
+template <typename E>
+struct Codec<std::vector<E>> {
+  static bool decode(const std::string& tok, std::vector<E>& out) {
+    if (tok.rfind("v:", 0) != 0) return false;
+    const size_t p = tok.find(':', 2u);
+    if (p == std::string::npos) return false;
+    unsigned long long n = 0;
+    if (!parse_ull(tok.substr(2u, p - 2u), n) || n > 4096ULL) return false;
+    out.clear();
+    out.reserve(static_cast<size_t>(n));
+    if (n == 0u) return (p + 1u) == tok.size();
+    size_t start = p + 1u;
+    for (unsigned long long i = 0; i < n; ++i) {
+      const size_t bar = (i + 1u < n) ? tok.find('|', start) : tok.size();
+      if (bar == std::string::npos) return false;
+      if (i + 1u == n && tok.find('|', start) != std::string::npos) return false;
+      E elem{};
+      if (!Codec<E>::decode(tok.substr(start, bar - start), elem)) return false;
+      out.push_back(std::move(elem));
+      start = bar + 1u;
+    }
+    return true;
+  }
+};
+
+inline bool parse_fd_env(const char* name, int& fd_out) {
+  const char* raw = std::getenv(name);
+  if (!raw || raw[0] == '\0') return false;
+  unsigned long long v = 0;
+  if (!parse_ull(raw, v) || v > 1048576ULL) return false;
+  fd_out = static_cast<int>(v);
+  return true;
+}
+
+}  // namespace vs_ipc
+""".strip()
+
+
+def _encode_wire_value(value: Any, type_name: str, *, target_abi: str = "LP64") -> str:
+    """Validate and encode a single C++ test argument into the worker pipe token format."""
+    _literal(value, type_name, target_abi=target_abi)
+    norm = _valid_type(type_name)
+    limits_map = _int_limits_for_abi(target_abi)
+    element = _vector_element(norm)
+    if element:
+        assert isinstance(value, list)
+        return f"v:{len(value)}:" + "|".join(_encode_wire_value(item, element, target_abi=target_abi) for item in value)
+    if norm in _BOOL_TYPES:
+        return "b:1" if value else "b:0"
+    if norm in limits_map:
+        prefix = "i" if limits_map[norm][0] < 0 else "u"
+        return f"{prefix}:{int(value)}"
+    if norm == "float":
+        return "f:" + struct.pack(">f", float(value)).hex()
+    if norm == "double":
+        return "d:" + struct.pack(">d", float(value)).hex()
+    if norm in _STRING_TYPES:
+        encoded = str(value).encode("utf-8")
+        return f"s:{len(encoded)}:{encoded.hex()}"
+    raise TestOracleError(f"Unsupported C++ wire type: {type_name!r}.")
+
+
+def _decode_wire_value(token: str, type_name: str, *, target_abi: str = "LP64") -> Any:
+    """Decode a worker VERISPEC_RESULT_FD response token with strict type/range checks."""
+    norm = _valid_type(type_name)
+    limits_map = _int_limits_for_abi(target_abi)
+    element = _vector_element(norm)
+    if element:
+        if not token.startswith("v:"):
+            raise ValueError(f"Malformed vector token for {type_name}.")
+        parts = token.split(":", 2)
+        if len(parts) != 3 or not parts[1].isdigit():
+            raise ValueError("Malformed vector header.")
+        count = int(parts[1])
+        if count > _MAX_VECTOR_ELEMENTS:
+            raise ValueError("Vector length exceeds limit.")
+        if count == 0:
+            if parts[2] != "":
+                raise ValueError("Unexpected payload in empty vector.")
+            return []
+        raw_items = parts[2].split("|")
+        if len(raw_items) != count:
+            raise ValueError("Vector element count mismatch.")
+        return [_decode_wire_value(item, element, target_abi=target_abi) for item in raw_items]
+    if norm in _BOOL_TYPES:
+        if token == "b:1":
+            return True
+        if token == "b:0":
+            return False
+        raise ValueError("Malformed bool token.")
+    if norm in limits_map:
+        expected_prefix = "i:" if limits_map[norm][0] < 0 else "u:"
+        if not token.startswith(expected_prefix):
+            raise ValueError(f"Malformed integer token prefix for {type_name}.")
+        num_str = token[2:]
+        if not re.fullmatch(r"-?\d+" if expected_prefix == "i:" else r"\d+", num_str):
+            raise ValueError(f"Malformed integer digits for {type_name}.")
+        val = int(num_str, 10)
+        low, high = limits_map[norm]
+        if not low <= val <= high:
+            raise ValueError(f"Integer value outside {type_name} range.")
+        return val
+    if norm == "float":
+        if not re.fullmatch(r"f:[0-9a-fA-F]{8}", token):
+            raise ValueError("Malformed float token.")
+        return struct.unpack(">f", bytes.fromhex(token[2:]))[0]
+    if norm == "double":
+        if not re.fullmatch(r"d:[0-9a-fA-F]{16}", token):
+            raise ValueError("Malformed double token.")
+        return struct.unpack(">d", bytes.fromhex(token[2:]))[0]
+    if norm in _STRING_TYPES:
+        parts = token.split(":", 2)
+        if len(parts) != 3 or parts[0] != "s" or not parts[1].isdigit():
+            raise ValueError("Malformed string token.")
+        nbytes = int(parts[1])
+        if nbytes > _MAX_STRING_BYTES or len(parts[2]) != nbytes * 2:
+            raise ValueError("String token byte length mismatch.")
+        return bytes.fromhex(parts[2])
+    raise ValueError(f"Unsupported wire return type: {type_name!r}.")
+
+
+def _values_match(actual: Any, expected: Any, type_name: str, *, atol: float | None = None, rtol: float | None = None) -> bool:
+    """Compare decoded C++ output against trusted host expected value cleanly."""
+    norm = _valid_type(type_name)
+    elem = _vector_element(norm)
+    if elem:
+        if not isinstance(actual, list) or not isinstance(expected, list) or len(actual) != len(expected):
+            return False
+        return all(_values_match(a, e, elem, atol=atol, rtol=rtol) for a, e in zip(actual, expected, strict=True))
+    if norm in _FLOAT_TYPES:
+        f_exp = float(expected)
+        f_act = float(actual)
+        if math.isnan(f_exp):
+            return math.isnan(f_act)
+        if math.isinf(f_exp):
+            return math.isinf(f_act) and f_act == f_exp
+        if not math.isfinite(f_act):
+            return False
+        default_tol = 1e-5 if norm == "float" else 1e-9
+        resolved_atol = default_tol if atol is None else atol
+        resolved_rtol = default_tol if rtol is None else rtol
+        return abs(f_act - f_exp) <= (resolved_atol + resolved_rtol * abs(f_exp))
+    if norm in _BOOL_TYPES:
+        return isinstance(actual, bool) and isinstance(expected, bool) and actual == expected
+    if norm in _INT_LIMITS:
+        return not isinstance(actual, bool) and isinstance(actual, int) and actual == expected
+    if norm in _STRING_TYPES:
+        exp_bytes = expected.encode("utf-8") if isinstance(expected, str) else bytes(expected)
+        return isinstance(actual, (bytes, bytearray)) and bytes(actual) == exp_bytes
+    return False
+
+
+def _parse_worker_result_stream(
+    result_stream: str,
+    expected_count: int,
+    result_type: str,
+    *,
+    target_abi: str = "LP64",
+) -> tuple[dict[int, tuple[str, Any]], bool]:
+    """Parse VERISPEC_RESULT_FD lines; reject malformed, duplicate, or out-of-range sequence IDs."""
+    outcomes: dict[int, tuple[str, Any]] = {}
+    corrupted = False
+    for raw_line in result_stream.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = line.split(" ")
+        if parts[0] == "EXC" and len(parts) == 2 and parts[1].isdigit():
+            idx = int(parts[1])
+            if not (0 <= idx < expected_count) or idx in outcomes:
+                corrupted = True
+                break
+            outcomes[idx] = ("EXC", None)
+        elif parts[0] == "OK" and len(parts) == 3 and parts[1].isdigit():
+            idx = int(parts[1])
+            if not (0 <= idx < expected_count) or idx in outcomes:
+                corrupted = True
+                break
+            try:
+                decoded = _decode_wire_value(parts[2], result_type, target_abi=target_abi)
+            except ValueError:
+                corrupted = True
+                break
+            outcomes[idx] = ("OK", decoded)
+        else:
+            corrupted = True
+            break
+    return outcomes, corrupted
+
+
+def build_candidate_worker_driver(spec: dict[str, Any], *, candidate_source: str | None = None) -> str:
+    """Build a static, assertion-free worker C++ driver encoding return values onto VERISPEC_RESULT_FD."""
+    function, parameter_types, _ = _specification_fields(spec)
+    forward_decl = _forward_declaration(spec, candidate_source)
+    decode_lines: list[str] = []
+    call_args: list[str] = []
+    for pos, ptype in enumerate(parameter_types):
+        cpp_t = _canonical_cpp_type(ptype)
+        arg_name = f"arg_{pos}"
+        decode_lines.append(f"    {cpp_t} {arg_name}{{}};")
+        decode_lines.append(
+            f"    if (!vs_ipc::Codec<{cpp_t}>::decode(parts[{2 + pos}], {arg_name})) return 75;"
+        )
+        call_args.append(arg_name)
+    driver = "\n".join([
+        _CPP_WIRE_HELPERS,
+        forward_decl,
+        "int main() {",
+        "  int result_fd = -1;",
+        "  if (!vs_ipc::parse_fd_env(\"VERISPEC_RESULT_FD\", result_fd)) return 77;",
+        "  vs_ipc::PipeLineReader reader{0, {}}; ",
+        "  std::string line;",
+        "  while (reader.read_line(line)) {",
+        "    if (line == \"QUIT\") return 0;",
+        "    if (line.empty()) continue;",
+        "    const std::vector<std::string> parts = vs_ipc::split_spaces(line);",
+        f"    if (parts.size() != {2 + len(parameter_types)}u || parts[0] != \"CALL\") return 74;",
+        "    unsigned long long seq = 0;",
+        "    if (!vs_ipc::parse_ull(parts[1], seq)) return 74;",
+        *decode_lines,
+        "    std::string msg;",
+        "    try {",
+        f"      const auto out = {function}({', '.join(call_args)});",
+        "      msg = \"OK \" + parts[1] + \" \";",
+        "      vs_ipc::append_value(msg, out);",
+        "      msg.push_back('\\n');",
+        "    } catch (...) {",
+        "      msg = \"EXC \" + parts[1] + \"\\n\";",
+        "    }",
+        "    if (!vs_ipc::write_all(result_fd, msg)) return 76;",
+        "  }",
+        "  return 0;",
+        "}",
+    ])
+    return _check_harness_size(driver)
+
+
 def _forward_declaration(spec: dict[str, Any], candidate_source: str | None = None) -> str:
     """Emit a C++17 forward declaration from the approved spec for separate-translation-unit linking."""
     function, parameter_types, result_type = _specification_fields(spec)
@@ -639,39 +1154,93 @@ def build_unit_harness(
                 f"  else {{ std::cout << \"{marker}_FAIL\\n\"; }}",
             ])
     lines.extend([f"  return checks == {len(cases)} ? 0 : 1;", "}"])
-    return "\n".join(lines), nonce
+    return _check_harness_size("\n".join(lines)), nonce
 
 
 def run_unit_suite(spec: dict[str, Any], source: str, cases: Sequence[dict[str, Any]], *,
-                   timeout_seconds: int = 30, fail_fast: bool = False) -> dict[str, Any]:
-    harness, nonce = build_unit_harness(spec, cases, fail_fast=fail_fast, candidate_source=source)
-    run = verify_cpp_translation_units(
+                   timeout_seconds: int = 30, fail_fast: bool = False,
+                   deadline_monotonic: float | None = None) -> dict[str, Any]:
+    del fail_fast
+    if not cases or len(cases) > 500:
+        raise TestOracleError("A unit suite must contain 1 to 500 test cases.")
+    _, parameter_types, result_type = _specification_fields(spec)
+    encoded_lines: list[str] = []
+    tolerances: list[tuple[float | None, float | None]] = []
+    ret_vec_elem = _vector_element(result_type)
+    for index, case in enumerate(cases):
+        arguments = case.get("arguments")
+        if arguments is None:
+            arguments = []
+        if not isinstance(arguments, list) or len(arguments) != len(parameter_types):
+            raise TestOracleError(f"Case {index + 1} must provide {len(parameter_types)} arguments.")
+        raw_expected = case.get("expected")
+        _literal(raw_expected, result_type)
+        atol_val: float | None = None
+        rtol_val: float | None = None
+        if result_type in _FLOAT_TYPES or ret_vec_elem in _FLOAT_TYPES:
+            default_tol = 1e-5 if (result_type == "float" or ret_vec_elem == "float") else 1e-9
+            atol_val = _validated_tol(case.get("atol"), default_tol, "atol")
+            rtol_val = _validated_tol(case.get("rtol"), default_tol, "rtol")
+        tolerances.append((atol_val, rtol_val))
+        encoded_args = [_encode_wire_value(val, ptype) for val, ptype in zip(arguments, parameter_types, strict=True)]
+        encoded_lines.append("CALL " + str(index) + ("" if not encoded_args else " " + " ".join(encoded_args)))
+    encoded_lines.append("QUIT")
+    worker_src = build_candidate_worker_driver(spec, candidate_source=source)
+    run = verify_cpp_isolated_worker(
         source,
-        harness,
+        worker_src,
+        stdin_bytes=("\n".join(encoded_lines) + "\n").encode("utf-8"),
         timeout_seconds=timeout_seconds,
         run_seconds=min(timeout_seconds, 10),
+        deadline_monotonic=deadline_monotonic,
     )
-    markers = [f"VSPEC_{nonce}_{index}" for index in range(len(cases))]
-    passed = [marker + "_PASS" in run.get("stdout", "") for marker in markers]
-    failed = [marker + "_FAIL" in run.get("stdout", "") for marker in markers]
-    if run["status"] == "PASS":
-        status = "PASS" if all(passed) else "INCONCLUSIVE"
-    elif run["status"] == "RUN_FAILED":
-        status = "FAILED" if any(failed) else "FAILED_RUNTIME"
-    elif run["status"] == "COMPILE_FAILED":
+    run_status = str(run.get("status") or "")
+    outcomes, corrupted = _parse_worker_result_stream(str(run.get("result_stream") or ""), len(cases), result_type)
+    if run.get("result_truncated"):
+        corrupted = True
+
+    results: list[dict[str, Any]] = []
+    passed_count = 0
+    failed_count = 0
+    for index, case in enumerate(cases):
+        outcome = outcomes.get(index)
+        if outcome is None or corrupted:
+            case_status = "NOT_RUN"
+        elif outcome[0] == "EXC":
+            case_status = "FAIL"
+            failed_count += 1
+        else:
+            atol_v, rtol_v = tolerances[index]
+            matched = _values_match(outcome[1], case.get("expected"), result_type, atol=atol_v, rtol=rtol_v)
+            case_status = "PASS" if matched else "FAIL"
+            if matched:
+                passed_count += 1
+            else:
+                failed_count += 1
+        results.append({"case_id": str(case.get("case_id", index + 1)), "status": case_status})
+
+    if run_status == "PASS":
+        if corrupted or len(outcomes) != len(cases):
+            status = "FAILED_RUNTIME"
+        elif failed_count > 0:
+            status = "FAILED"
+        elif passed_count == len(cases):
+            status = "PASS"
+        else:
+            status = "INCONCLUSIVE"
+    elif run_status == "RUN_FAILED":
+        status = "FAILED" if failed_count > 0 else "FAILED_RUNTIME"
+    elif run_status == "COMPILE_FAILED":
         status = "COMPILE_FAILED"
     else:
-        status = run["status"]
-    results = []
-    for index, case in enumerate(cases):
-        case_status = "PASS" if passed[index] else "FAIL" if failed[index] else "NOT_RUN"
-        results.append({"case_id": str(case.get("case_id", index + 1)), "status": case_status})
+        status = run_status
+
     return {"mode": "unit", "status": status, "case_count": len(cases),
-            "passed_cases": sum(passed), "failed_cases": sum(failed), "case_results": results,
+            "passed_cases": passed_count, "failed_cases": failed_count, "case_results": results,
             "execution": run,
-            "translation_unit_isolation": "Candidate and harness compile as separate C++17 translation units.",
-            "test_provenance": "Caller-supplied expected values; VeriSpec generated only the bounded separate-TU C++ harness.",
-            "scope": "Observed function results for explicit cases in the configured sandbox."}
+            "translation_unit_isolation": "Candidate executes as an assertion-free isolated worker process over stdin/result-fd; expected values and assertions stay in Python.",
+            "test_provenance": "Caller-supplied expected values; candidate process never sees expected outputs or verdicts.",
+            "scope": "Observed function results for explicit cases via process-isolated sandbox worker."}
 
 
 def generate_integer_examples(
@@ -810,42 +1379,123 @@ def build_property_harness(spec: dict[str, Any], examples: Sequence[Sequence[int
         lines.extend([f"  if (!({compiled})) {{ std::cout << \"{marker}_FAIL\\n\"; return {100 + index % 100}; }}",
                       f"  std::cout << \"{marker}_PASS\\n\";", "  ++checks;"])
     lines.extend([f"  return checks == {len(examples)} ? 0 : 90;", "}"])
-    return "\n".join(lines), nonce
+    return _check_harness_size("\n".join(lines)), nonce
 
 
 def run_generated_property_suite(spec: dict[str, Any], source: str, bounds: Sequence[dict[str, int]],
                                  expression: str, *, examples: int = 100, seed: int = 0,
                                  mode: str = "property", reference_expression: str | None = None,
                                  transformed_arguments: Sequence[Sequence[int | bool]] | None = None,
-                                 timeout_seconds: int = 30) -> dict[str, Any]:
-    _, parameter_types, _ = _specification_fields(spec)
+                                 timeout_seconds: int = 30,
+                                 deadline_monotonic: float | None = None) -> dict[str, Any]:
+    _, parameter_types, result_type = _specification_fields(spec)
     generated = generate_integer_examples(bounds, examples=examples, seed=seed, parameter_types=parameter_types)
-    harness, nonce = build_property_harness(spec, generated, expression,
-                                            reference_expression=reference_expression,
-                                            transformed_arguments=transformed_arguments,
-                                            candidate_source=source)
-    run = verify_cpp_translation_units(
+    if any(_vector_element(kind) or (kind not in _INT_LIMITS and kind not in _BOOL_TYPES) for kind in parameter_types):
+        raise TestOracleError("Property generation currently supports integral and Boolean scalar parameters only.")
+    if result_type not in _INT_LIMITS and result_type not in _BOOL_TYPES:
+        raise TestOracleError("Property expressions currently support integral or Boolean return values only.")
+    allowed = {f"arg{i}" for i in range(len(parameter_types))} | {"result"}
+    if reference_expression:
+        allowed.add("reference")
+    if transformed_arguments is not None:
+        allowed.add("transformed_result")
+    _assert_meaningful_property(
+        expression, parameter_types, result_type, allowed, reference_expression=reference_expression
+    )
+    try:
+        parse_restricted_expression(expression, allowed)
+        if reference_expression:
+            parse_restricted_expression(reference_expression, allowed - {"result", "reference"})
+    except ExpressionError as exc:
+        raise TestOracleError(str(exc)) from exc
+    if transformed_arguments is not None and len(transformed_arguments) != len(generated):
+        raise TestOracleError("Transformed examples must match the generated example count.")
+
+    total_calls = len(generated) * (2 if transformed_arguments is not None else 1)
+    encoded_lines: list[str] = []
+    for idx, args in enumerate(generated):
+        encoded_args = [_encode_wire_value(val, kind) for val, kind in zip(args, parameter_types, strict=True)]
+        encoded_lines.append("CALL " + str(idx) + ("" if not encoded_args else " " + " ".join(encoded_args)))
+    if transformed_arguments is not None:
+        for idx, targs in enumerate(transformed_arguments):
+            if len(targs) != len(parameter_types):
+                raise TestOracleError("Transformed example has the wrong argument count.")
+            encoded_t = [_encode_wire_value(val, kind) for val, kind in zip(targs, parameter_types, strict=True)]
+            encoded_lines.append("CALL " + str(len(generated) + idx) + ("" if not encoded_t else " " + " ".join(encoded_t)))
+    encoded_lines.append("QUIT")
+
+    worker_src = build_candidate_worker_driver(spec, candidate_source=source)
+    run = verify_cpp_isolated_worker(
         source,
-        harness,
+        worker_src,
+        stdin_bytes=("\n".join(encoded_lines) + "\n").encode("utf-8"),
         timeout_seconds=timeout_seconds,
         run_seconds=min(timeout_seconds, 10),
+        deadline_monotonic=deadline_monotonic,
     )
-    marker_prefix = f"VSPEC_{nonce}_"
-    output_lines = run.get("stdout", "").splitlines()
-    passed = sum(line.startswith(marker_prefix) and line.endswith("_PASS") for line in output_lines)
-    failed = [line for line in output_lines if line.startswith(marker_prefix) and line.endswith("_FAIL")]
-    if run["status"] == "PASS":
-        status = "PASS" if passed == len(generated) else "INCONCLUSIVE"
-    elif failed or run["status"] == "RUN_FAILED":
+    run_status = str(run.get("status") or "")
+    outcomes, corrupted = _parse_worker_result_stream(str(run.get("result_stream") or ""), total_calls, result_type)
+    if run.get("result_truncated"):
+        corrupted = True
+
+    passed = 0
+    failed_index: int | None = None
+    counterexample: dict[str, Any] | None = None
+    if run_status in {"PASS", "RUN_FAILED"} and not corrupted:
+        for idx, args in enumerate(generated):
+            out = outcomes.get(idx)
+            if out is None:
+                break
+            if out[0] == "EXC":
+                failed_index = idx
+                counterexample = {"index": idx, "arguments": list(args), "exception": True}
+                break
+            env: dict[str, int | bool] = {f"arg{pos}": val for pos, val in enumerate(args)}
+            env["result"] = out[1]
+            if reference_expression:
+                arg_env = {f"arg{pos}": val for pos, val in enumerate(args)}
+                env["reference"] = eval_restricted_expression(reference_expression, arg_env)
+            if transformed_arguments is not None:
+                tout = outcomes.get(len(generated) + idx)
+                if tout is None:
+                    break
+                if tout[0] == "EXC":
+                    failed_index = idx
+                    counterexample = {"index": idx, "arguments": list(args), "transformed_exception": True}
+                    break
+                env["transformed_result"] = tout[1]
+            try:
+                ok = bool(eval_restricted_expression(expression, env))
+            except ExpressionError as exc:
+                raise TestOracleError(str(exc)) from exc
+            if not ok:
+                failed_index = idx
+                counterexample = {"index": idx, "arguments": list(args), "result": out[1]}
+                break
+            passed += 1
+
+    if run_status == "PASS":
+        if corrupted or len(outcomes) != total_calls:
+            status = "INCONCLUSIVE"
+        elif failed_index is not None:
+            status = "FAILED"
+        elif passed == len(generated):
+            status = "PASS"
+        else:
+            status = "INCONCLUSIVE"
+    elif failed_index is not None or run_status == "RUN_FAILED":
         status = "FAILED"
     else:
-        status = str(run["status"])
+        status = run_status
+
     return {"mode": mode, "status": status, "seed": seed, "generated_examples": len(generated),
-            "passed_examples": passed, "failure_marker": failed[0] if failed else None,
+            "passed_examples": passed,
+            "failure_marker": f"CASE_{failed_index}_FAIL" if failed_index is not None else None,
+            "counterexample": counterexample,
             "input_ranges": list(bounds), "property_expression": expression,
             "reference_expression": reference_expression, "execution": run,
-            "translation_unit_isolation": "Candidate and property harness compile as separate C++17 translation units.",
-            "test_provenance": "Hypothesis-generated arguments; caller supplied the property or reference expression.",
+            "translation_unit_isolation": "Candidate executes as an assertion-free isolated worker process over stdin/result-fd; property formulas stay in Python.",
+            "test_provenance": "Hypothesis-generated arguments; property, reference, and metamorphic expressions evaluated outside the candidate binary.",
             "scope": "Bounded property checks against generated integer/Boolean examples; not a proof over all inputs."}
 
 
@@ -966,12 +1616,29 @@ def _token_signature(source: str) -> str:
 
 def run_mutation_suite(spec: dict[str, Any], source: str, cases: Sequence[dict[str, Any]], *,
                        limit: int = 50, timeout_seconds: int = 30,
-                       time_budget_seconds: int = 120) -> dict[str, Any]:
+                       time_budget_seconds: int = 120,
+                       deadline_monotonic: float | None = None) -> dict[str, Any]:
     if not 1 <= time_budget_seconds <= 600:
         raise TestOracleError("Mutation time budget must be between 1 and 600 seconds.")
     started = time.perf_counter()
-    deadline = started + time_budget_seconds
-    baseline = run_unit_suite(spec, source, cases, timeout_seconds=min(timeout_seconds, time_budget_seconds))
+    end_time = time.monotonic() + time_budget_seconds
+    if deadline_monotonic is not None:
+        end_time = min(end_time, deadline_monotonic)
+    base_rem = max(0.0, end_time - time.monotonic())
+    if base_rem <= 0.0:
+        return {"mode": "mutation", "status": "PARTIAL", "execution_status": "PARTIAL",
+                "adequacy_status": "INSUFFICIENT_NO_VALID_MUTANTS", "baseline": {"status": "TIMEOUT"},
+                "total_generated": 0, "executed": 0, "valid_mutants": 0, "zero_valid_mutants_warning": True,
+                "coverage_strength": "INSUFFICIENT_NO_VALID_MUTANTS",
+                "killed": 0, "survived": 0, "invalid": 0, "suspected_equivalent": 0,
+                "blocked": 0, "timeout": 1, "unclassified": 0, "not_run": 0,
+                "mutation_score": None, "time_budget_seconds": time_budget_seconds,
+                "elapsed_seconds": 0.0, "mutants": []}
+    baseline = run_unit_suite(
+        spec, source, cases,
+        timeout_seconds=max(1, min(timeout_seconds, math.ceil(base_rem))),
+        deadline_monotonic=end_time,
+    )
     if baseline["status"] != "PASS":
         return {"mode": "mutation", "status": "BASELINE_NOT_PASSING", "baseline": baseline,
                 "total_generated": 0, "executed": 0, "killed": 0, "survived": 0,
@@ -981,8 +1648,8 @@ def run_mutation_suite(spec: dict[str, Any], source: str, cases: Sequence[dict[s
     mutants = generate_mutations(source, limit=limit)
     rows: list[dict[str, Any]] = []
     for mutation in mutants:
-        remaining = deadline - time.perf_counter()
-        if remaining <= 0:
+        remaining = end_time - time.monotonic()
+        if remaining <= 0.0:
             rows.extend({"mutation": item.__dict__, "status": "NOT_RUN", "result": None}
                         for item in mutants[len(rows):])
             break
@@ -990,8 +1657,11 @@ def run_mutation_suite(spec: dict[str, Any], source: str, cases: Sequence[dict[s
         if _token_signature(mutated_source) == baseline_sig:
             rows.append({"mutation": mutation.__dict__, "status": "SUSPECTED_EQUIVALENT", "result": None})
             continue
-        result = run_unit_suite(spec, mutated_source, cases,
-                                timeout_seconds=max(1, min(timeout_seconds, int(remaining))))
+        result = run_unit_suite(
+            spec, mutated_source, cases,
+            timeout_seconds=max(1, min(timeout_seconds, math.ceil(remaining))),
+            deadline_monotonic=end_time,
+        )
         run_status = str(result.get("status") or "")
         raw_exec = result.get("execution")
         exec_info: dict[str, Any] = raw_exec if isinstance(raw_exec, dict) else {}
@@ -1052,8 +1722,9 @@ def run_mutation_suite(spec: dict[str, Any], source: str, cases: Sequence[dict[s
 def run_rapidcheck_suite(spec: dict[str, Any], source: str, property_expression: str,
                          *, justification: str = "Caller-reviewed RapidCheck property",
                          max_success: int = 100, seed: int | None = None,
-                         timeout_seconds: int = 30) -> dict[str, Any]:
-    """Build and execute a real C++17 RapidCheck property test with native RapidCheck shrinking."""
+                         timeout_seconds: int = 30,
+                         deadline_monotonic: float | None = None) -> dict[str, Any]:
+    """Build and execute C++17 RapidCheck in a separate bwrap oracle namespace talking to a worker bwrap."""
     function, parameter_types, result_type = _specification_fields(spec)
     supported_elem = _INT_LIMITS.keys() | _BOOL_TYPES
     for kind in parameter_types:
@@ -1079,31 +1750,55 @@ def run_rapidcheck_suite(spec: dict[str, Any], source: str, property_expression:
     rc_config = f"max_success={int(max_success)}"
     if seed is not None:
         rc_config += f" seed={int(seed)}"
-    forward_decl = _forward_declaration(spec, source)
-    harness = "\n".join([
+    worker_src = build_candidate_worker_driver(spec, candidate_source=source)
+    ret_cpp = _canonical_cpp_type(result_type)
+    encode_args_lines = [f"    req.push_back(' '); vs_ipc::append_value(req, arg{i});" for i in range(len(parameter_types))]
+    oracle_harness = "\n".join([
         "#include <rapidcheck.h>",
-        "#include <cstddef>",
         "#include <cstdint>",
         "#include <cstdlib>",
         "#include <iostream>",
         "#include <string>",
         "#include <vector>",
-        forward_decl,
+        _CPP_WIRE_HELPERS,
         "int main() {",
+        "  int to_worker = -1;",
+        "  int from_worker = -1;",
+        "  if (!vs_ipc::parse_fd_env(\"VERISPEC_TO_WORKER_FD\", to_worker) ||",
+        "      !vs_ipc::parse_fd_env(\"VERISPEC_FROM_WORKER_FD\", from_worker)) { return 77; }",
+        "  vs_ipc::PipeLineReader reader{from_worker, {}};",
+        "  uint64_t vs_seq = 0;",
         f"  setenv(\"RC_PARAMS\", \"{rc_config}\", 1);",
-        f"  const bool ok = rc::check(\"{nonce}\", []({params_sig}) {{",
-        f"    const auto result = {function}({', '.join(f'arg{i}' for i in range(len(parameter_types)))});",
+        f"  const bool ok = rc::check(\"{nonce}\", [&]({params_sig}) {{",
+        "    const uint64_t seq = vs_seq++;",
+        "    std::string req = \"CALL \" + std::to_string(seq);",
+        *encode_args_lines,
+        "    req.push_back('\\n');",
+        "    if (!vs_ipc::write_all(to_worker, req)) { RC_FAIL(\"IPC write to worker failed\"); }",
+        "    std::string resp;",
+        "    if (!reader.read_line(resp)) { RC_FAIL(\"Candidate worker terminated early\"); }",
+        "    const std::string ok_prefix = \"OK \" + std::to_string(seq) + \" \";",
+        "    if (resp.rfind(ok_prefix, 0) != 0) { RC_FAIL(\"Candidate threw exception or malformed response\"); }",
+        f"    {ret_cpp} result{{}};",
+        "    if (!vs_ipc::Codec<" + ret_cpp + ">::decode(resp.substr(ok_prefix.size()), result)) {",
+        "      RC_FAIL(\"Malformed scalar response from candidate worker\");",
+        "    }",
         f"    RC_ASSERT({compiled});",
         "  });",
-        f"  if (ok) {{ std::cout << \"VSPEC_RC_PASS_{nonce}\\n\"; }}",
+        "  const std::string quit_cmd = \"QUIT\\n\";",
+        "  (void)vs_ipc::write_all(to_worker, quit_cmd);",
+        "  ::close(to_worker);",
+        "  if (ok) { std::cout << \"VSPEC_RC_PASS_" + nonce + "\\n\"; }",
         "  return ok ? 0 : 1;",
         "}",
     ])
     run = verify_cpp_rapidcheck(
         source,
-        harness_source=harness,
+        harness_source=oracle_harness,
+        worker_source=worker_src,
         timeout_seconds=timeout_seconds,
         run_seconds=min(timeout_seconds, 15),
+        deadline_monotonic=deadline_monotonic,
     )
     stdout_text = run.get("stdout") or ""
     status = (
@@ -1127,7 +1822,7 @@ def run_rapidcheck_suite(spec: dict[str, Any], source: str, property_expression:
         "reproduce_token": repro_match.group(1) if repro_match else None,
         "shrinking": "RapidCheck native C++ shrinking",
         "execution": run,
-        "scope": "Real C++17 RapidCheck randomized property checking and shrinking inside Linux bubblewrap.",
+        "scope": "Real C++17 RapidCheck randomized property checking and shrinking across dual isolated Linux bubblewrap namespaces.",
     }
 
 
@@ -1182,8 +1877,9 @@ def run_boundary_suite(
     *,
     timeout_seconds: int = 20,
     max_vectors: int = 9,
+    deadline_monotonic: float | None = None,
 ) -> dict[str, Any]:
-    """Generate and run deterministic boundary inputs inside the sandbox to catch crashes, hangs, or compilation defects."""
+    """Generate and run deterministic boundary inputs inside an isolated worker to catch crashes or hangs."""
     if not spec.get("function_name") or not spec.get("parameter_types"):
         return {
             "mode": "boundary",
@@ -1193,7 +1889,7 @@ def run_boundary_suite(
             "elapsed_seconds": 0.0,
         }
     try:
-        fn_name, param_types, _ = _specification_fields(spec)
+        _, param_types, result_type = _specification_fields(spec)
         arg_sets = generate_standard_boundary_inputs(spec)[:max_vectors]
         if not arg_sets:
             return {
@@ -1203,20 +1899,12 @@ def run_boundary_suite(
                 "vector_count": 0,
                 "elapsed_seconds": 0.0,
             }
-
-        nonce = uuid4().hex[:12]
-        forward_decl = _forward_declaration(spec, source)
-        lines = ["#include <cstddef>", "#include <cstdint>", "#include <iostream>", "#include <limits>", "#include <string>", "#include <vector>", forward_decl, "int main() {"]
+        encoded_lines: list[str] = []
         for idx, args in enumerate(arg_sets):
-            call_parts = []
-            for pos, (val, ptype) in enumerate(zip(args, param_types, strict=True)):
-                var = f"vs_bnd_{idx}_{pos}"
-                lines.append(f"  const {_canonical_cpp_type(ptype)} {var} = {_literal(val, ptype)};")
-                call_parts.append(var)
-            lines.append(
-                f"  try {{ (void){fn_name}({', '.join(call_parts)}); }} "
-                f"catch (...) {{ std::cout << \"BOUNDARY_EXC_{nonce}_{idx}\\n\"; }}"
-            )
+            encoded_args = [_encode_wire_value(val, ptype) for val, ptype in zip(args, param_types, strict=True)]
+            encoded_lines.append("CALL " + str(idx) + ("" if not encoded_args else " " + " ".join(encoded_args)))
+        encoded_lines.append("QUIT")
+        worker_src = build_candidate_worker_driver(spec, candidate_source=source)
     except TestOracleError as exc:
         return {
             "mode": "boundary",
@@ -1225,25 +1913,25 @@ def run_boundary_suite(
             "vector_count": 0,
             "elapsed_seconds": 0.0,
         }
-    lines.append(f'  std::cout << "BOUNDARY_COMPLETE_{nonce}\\n";')
-    lines.append("  return 0;\n}")
-    run = verify_cpp_translation_units(
+    run = verify_cpp_isolated_worker(
         source,
-        "\n".join(lines),
+        worker_src,
+        stdin_bytes=("\n".join(encoded_lines) + "\n").encode("utf-8"),
         timeout_seconds=timeout_seconds,
         run_seconds=min(timeout_seconds, 8),
+        deadline_monotonic=deadline_monotonic,
     )
-    stdout = run.get("stdout", "") or ""
-    exception_indices = [
-        idx for idx in range(len(arg_sets)) if f"BOUNDARY_EXC_{nonce}_{idx}" in stdout
-    ]
+    outcomes, corrupted = _parse_worker_result_stream(str(run.get("result_stream") or ""), len(arg_sets), result_type)
+    if run.get("result_truncated"):
+        corrupted = True
+    exception_indices = [idx for idx in range(len(arg_sets)) if (outcomes.get(idx) or (None,))[0] == "EXC"]
     if run.get("status") == "PASS":
-        status = "PASS" if f"BOUNDARY_COMPLETE_{nonce}" in stdout else "INCONCLUSIVE"
+        status = "PASS" if (not corrupted and len(outcomes) == len(arg_sets)) else "INCONCLUSIVE"
     elif run.get("status") == "RUN_FAILED":
         status = "FAILED_RUNTIME"
     else:
         status = str(run.get("status") or "UNKNOWN")
-    return {
+    out: dict[str, Any] = {
         "mode": "boundary",
         "status": status,
         "vector_count": len(arg_sets),
@@ -1252,7 +1940,13 @@ def run_boundary_suite(
         "exception_indices": exception_indices,
         "elapsed_seconds": run.get("elapsed_seconds", 0.0),
         "execution": run,
-        "translation_unit_isolation": "Candidate and boundary harness compile as separate C++17 translation units.",
+        "translation_unit_isolation": "Candidate executes as an assertion-free isolated worker process over stdin/result-fd; boundary completion requires all responses.",
         "test_provenance": "VeriSpec deterministic type-derived boundary & empty/negative/duplicate inputs.",
-        "scope": "Executes deterministic boundary inputs in the sandbox to detect runtime crashes, aborts, hangs, or unhandled exception boundaries; does not assert expected return values.",
+        "scope": "Executes deterministic boundary inputs in an isolated worker to detect runtime crashes, aborts, or hangs; caught C++ exceptions are recorded in exception_indices and do not assert return values.",
     }
+    if exception_indices:
+        out["boundary_note"] = (
+            f"{len(exception_indices)} boundary input(s) threw an unhandled C++ exception at indices "
+            f"{exception_indices}; review error_conditions if throwing was unintended."
+        )
+    return out

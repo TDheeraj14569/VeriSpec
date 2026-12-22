@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -263,7 +264,15 @@ def _prepare_ast_limits(command: list[str], *, timeout_seconds: int) -> tuple[li
             raise RuntimeError("VERISPEC_REQUIRE_PRLIMIT=1 requires POSIX prlimit on PATH.")
         return command, False, "POSIX prlimit utility is unavailable; AST subprocess executed with wall-clock timeout only."
     cpu = max(1, int(timeout_seconds))
-    return [prlimit, f"--cpu={cpu}:{cpu + 1}", "--as=2000000000:2000000000", "--core=0:0", "--", *command], True, None
+    return [
+        prlimit,
+        f"--cpu={cpu}:{cpu + 1}",
+        "--as=2000000000:2000000000",
+        "--fsize=67108864:67108864",
+        "--core=0:0",
+        "--",
+        *command,
+    ], True, None
 
 
 def _with_ast_limits(command: list[str], *, timeout_seconds: int) -> list[str]:
@@ -295,12 +304,20 @@ def _run_bounded_ast_process(
     timeout_seconds: int,
     max_stdout_bytes: int,
     max_stderr_bytes: int = 2_000_000,
+    deadline_monotonic: float | None = None,
 ) -> tuple[int, Path, Path, tempfile.TemporaryDirectory[str], bool, bool, str | None]:
     """Execute an AST subprocess spooling stdout/stderr to bounded temporary files."""
-    limited_cmd, limits_enforced, limit_note = _prepare_ast_limits(command, timeout_seconds=timeout_seconds)
+    eff_deadline = deadline_monotonic if deadline_monotonic is not None else (time.monotonic() + timeout_seconds)
+    rem_now = eff_deadline - time.monotonic()
     temp_dir = tempfile.TemporaryDirectory(prefix="verispec-ast-out-", ignore_cleanup_errors=True)
     stdout_path = Path(temp_dir.name) / "stdout.txt"
     stderr_path = Path(temp_dir.name) / "stderr.txt"
+    if rem_now <= 0.0:
+        return -1, stdout_path, stderr_path, temp_dir, False, True, "Wall-clock AST deadline already exhausted."
+    limited_cmd, limits_enforced, limit_note = _prepare_ast_limits(
+        command,
+        timeout_seconds=max(1, min(int(timeout_seconds), int(math.ceil(rem_now)))),
+    )
     with stdout_path.open("wb") as out, stderr_path.open("wb") as err:
         popen_kwargs: dict[str, Any] = {
             "cwd": cwd, "stdin": subprocess.DEVNULL,
@@ -311,7 +328,6 @@ def _run_bounded_ast_process(
         else:
             popen_kwargs["start_new_session"] = True
         process = subprocess.Popen(limited_cmd, **popen_kwargs)
-        deadline = time.monotonic() + timeout_seconds
         oversized = False
         timed_out = False
         while process.poll() is None:
@@ -322,7 +338,7 @@ def _run_bounded_ast_process(
                     break
             except OSError:
                 pass
-            if time.monotonic() >= deadline:
+            if time.monotonic() >= eff_deadline:
                 timed_out = True
                 _kill_ast_process_tree(process)
                 break
@@ -335,6 +351,14 @@ def _run_bounded_ast_process(
                 rc = process.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 rc = -9
+    # Re-check final output sizes after exit so fast processes cannot race past the polling loop.
+    try:
+        if (stdout_path.is_file() and stdout_path.stat().st_size > max_stdout_bytes) or (
+            stderr_path.is_file() and stderr_path.stat().st_size > max_stderr_bytes
+        ):
+            oversized = True
+    except OSError:
+        oversized = True
     return rc, stdout_path, stderr_path, temp_dir, oversized, timed_out, (None if limits_enforced else limit_note)
 
 
@@ -584,8 +608,15 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
                     return_code = process.wait(timeout=2)
                 except subprocess.TimeoutExpired:
                     return_code = -9
+            try:
+                if (output_path.is_file() and output_path.stat().st_size > max_ast_bytes) or (
+                    error_path.is_file() and error_path.stat().st_size > 2_000_000
+                ):
+                    oversized = True
+            except OSError:
+                oversized = True
             elapsed = time.perf_counter() - started
-        diagnostics = error_path.read_text(encoding="utf-8", errors="replace")[:1_000_000]
+        diagnostics = error_path.read_text(encoding="utf-8", errors="replace")[:1_000_000] if error_path.is_file() else ""
         if oversized:
             # When standard headers (e.g., <vector>) bloat full AST JSON, extract user-declared AST subtrees via -ast-dump-filter.
             hint_names: list[str] = []
@@ -598,35 +629,61 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
                     sym = match.group(1)
                     if sym not in {"if", "for", "while", "switch", "catch", "return", "std"} and sym not in hint_names:
                         hint_names.append(sym)
-            if hint_names:
+            if hint_names and len(hint_names) <= 6:
                 merged_inner: list[dict[str, Any]] = []
                 seen_ids: set[str] = set()
                 decoder = json.JSONDecoder()
-                for sym in hint_names[:6]:
+                for sym in hint_names:
                     rem_filter = deadline - time.monotonic()
                     if rem_filter <= 1.0:
                         return {"status": "TIMEOUT", "reason": "Clang AST extraction exceeded its shared timeout across filtered passes.",
-                                "diagnostics": diagnostics, "semantic_ast": False, "compiler": compiler,
-                                "elapsed_seconds": time.perf_counter() - started}
+                                "diagnostics": diagnostics, "semantic_ast": False, "partial_ast": True,
+                                "compiler": compiler, "elapsed_seconds": time.perf_counter() - started}
                     pass_timeout = max(1, min(timeout_seconds, int(rem_filter)))
-                    filtered_cmd = _with_ast_limits([
+                    filt_cmd = [
                         compiler, "-std=c++17", *extra_non_std, "-fsyntax-only", "-fno-color-diagnostics",
                         "-Xclang", "-ast-dump=json", "-Xclang", "-ast-dump-filter", "-Xclang", sym,
                         str(source_path),
-                    ], timeout_seconds=pass_timeout)
+                    ]
+                    filt_tmp: tempfile.TemporaryDirectory[str] | None = None
                     try:
-                        proc = subprocess.run(
-                            filtered_cmd, cwd=source_path.parent, capture_output=True, text=True,
-                            timeout=pass_timeout, shell=False, check=False,
+                        filt_rc, f_out, f_err, filt_tmp, f_over, f_to, f_note = _run_bounded_ast_process(
+                            filt_cmd,
+                            cwd=source_path.parent,
+                            timeout_seconds=pass_timeout,
+                            max_stdout_bytes=max_ast_bytes,
+                            max_stderr_bytes=1_000_000,
+                            deadline_monotonic=deadline,
                         )
-                    except (OSError, subprocess.TimeoutExpired):
-                        continue
-                    if proc.returncode != 0:
-                        return {"status": "PARSE_FAILED", "reason": "Clang rejected the translation unit.",
-                                "diagnostics": (proc.stderr or diagnostics)[:1_000_000],
-                                "semantic_ast": False, "compiler": compiler,
-                                "elapsed_seconds": time.perf_counter() - started}
-                    text_out = proc.stdout or ""
+                    except RuntimeError as exc:
+                        return {"status": "UNAVAILABLE", "reason": str(exc), "diagnostics": diagnostics,
+                                "semantic_ast": False, "partial_ast": bool(merged_inner), "compiler": compiler,
+                                "resource_limits_enforced": False, "elapsed_seconds": time.perf_counter() - started}
+                    except OSError:
+                        return {"status": "PARSE_FAILED", "reason": f"Filtered AST pass failed to start for symbol {sym!r}.",
+                                "diagnostics": diagnostics, "semantic_ast": False, "partial_ast": True,
+                                "compiler": compiler, "elapsed_seconds": time.perf_counter() - started}
+                    try:
+                        filt_diag = f_err.read_text(encoding="utf-8", errors="replace")[:1_000_000] if f_err.is_file() else diagnostics
+                        if f_note is not None:
+                            clang_limits_enforced = False
+                            clang_limit_note = f_note
+                        if f_to:
+                            return {"status": "TIMEOUT", "reason": f"Clang filtered AST pass exceeded shared timeout on symbol {sym!r}.",
+                                    "diagnostics": filt_diag or diagnostics, "semantic_ast": False, "partial_ast": True,
+                                    "compiler": compiler, "elapsed_seconds": time.perf_counter() - started}
+                        if f_over:
+                            return {"status": "OUTPUT_LIMIT", "reason": f"Clang filtered AST exceeded {max_ast_bytes // (1024 * 1024)} MB cap on {sym!r}.",
+                                    "diagnostics": filt_diag or diagnostics, "semantic_ast": False, "partial_ast": True,
+                                    "compiler": compiler, "elapsed_seconds": time.perf_counter() - started}
+                        if filt_rc != 0:
+                            return {"status": "PARSE_FAILED", "reason": "Clang rejected the translation unit.",
+                                    "diagnostics": filt_diag or diagnostics, "semantic_ast": False, "partial_ast": True,
+                                    "compiler": compiler, "elapsed_seconds": time.perf_counter() - started}
+                        text_out = f_out.read_text(encoding="utf-8", errors="replace") if f_out.is_file() else ""
+                    finally:
+                        if filt_tmp is not None:
+                            filt_tmp.cleanup()
                     pos = 0
                     while pos < len(text_out):
                         while pos < len(text_out) and text_out[pos].isspace():
@@ -636,8 +693,14 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
                         try:
                             chunk, end_pos = decoder.raw_decode(text_out, pos)
                         except json.JSONDecodeError:
-                            break
+                            return {"status": "INVALID_AST_OUTPUT", "reason": f"Clang emitted malformed filtered JSON AST for symbol {sym!r}.",
+                                    "diagnostics": diagnostics, "semantic_ast": False, "partial_ast": True,
+                                    "compiler": compiler, "elapsed_seconds": time.perf_counter() - started}
                         pos = end_pos
+                        if not isinstance(chunk, dict):
+                            return {"status": "INVALID_AST_OUTPUT", "reason": f"Clang emitted non-object filtered JSON AST for symbol {sym!r}.",
+                                    "diagnostics": diagnostics, "semantic_ast": False, "partial_ast": True,
+                                    "compiler": compiler, "elapsed_seconds": time.perf_counter() - started}
                         items = chunk.get("inner", []) if chunk.get("kind") == "TranslationUnitDecl" else [chunk]
                         for item in items:
                             if not isinstance(item, dict):
@@ -652,12 +715,12 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
                     elapsed = time.perf_counter() - started
                 else:
                     return {"status": "OUTPUT_LIMIT", "reason": f"Compiler AST exceeded the {max_ast_bytes // (1024 * 1024)} MB output cap.",
-                            "diagnostics": diagnostics, "semantic_ast": False, "compiler": compiler,
-                            "elapsed_seconds": elapsed}
+                            "diagnostics": diagnostics, "semantic_ast": False, "partial_ast": True,
+                            "compiler": compiler, "elapsed_seconds": elapsed}
             else:
                 return {"status": "OUTPUT_LIMIT", "reason": f"Compiler AST exceeded the {max_ast_bytes // (1024 * 1024)} MB output cap.",
-                        "diagnostics": diagnostics, "semantic_ast": False, "compiler": compiler,
-                        "elapsed_seconds": elapsed}
+                        "diagnostics": diagnostics, "semantic_ast": False, "partial_ast": len(hint_names) > 6,
+                        "compiler": compiler, "elapsed_seconds": elapsed}
         elif timed_out:
             return {"status": "TIMEOUT", "reason": "Clang AST extraction exceeded its time limit.",
                     "diagnostics": diagnostics, "semantic_ast": False, "compiler": compiler,

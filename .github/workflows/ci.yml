@@ -106,6 +106,7 @@ jobs:
              && bwrap --unshare-user --ro-bind / / --proc /proc --dev /dev /bin/true >/dev/null 2>&1; then
             export VERISPEC_REQUIRE_SANDBOX_TESTS=1
           fi
+          test -x build/linux/native/indexer/verispec-indexer && test -x build/linux/native/ast_lock/verispec-ast-lock
           pytest -q -rs tests
           python -m verispec.benchmark_validation
           python -m verispec bench-oracletrust

@@ -1,7 +1,7 @@
 # Installation & Offline Setup Guide (Windows 11 + WSL2 / Linux Ubuntu)
 
 ## 1. Prerequisites
-- **Windows 11 (Host Orchestrator / UI / Inference)**: Python 3.12 (`py -3.12`), Node.js 22+, CMake, MinGW-w64 `g++`/`clang++`, local `llama.cpp` (`llama-server.exe`), plus staged GGUF weights under `models/`.
+- **Windows 11 (Host Orchestrator / UI / Inference)**: Python 3.12 (`py -3.12`), Node.js `>= 22.22.2`, CMake, MinGW-w64 `g++`/`clang++`, local `llama.cpp` (`llama-server.exe`), plus staged GGUF weights under `models/`.
 - **Linux / WSL2 Ubuntu (24.04 LTS / 26.04 LTS — Recommended Execution Worker)**: Python `3.11+` (`.venv/` created by `./scripts/setup.sh`, with optional `VERISPEC_WSL_PYTHON_ENV` override), `clang++`, `clang` / `llvm-dev` / `libclang-dev` / `libclang-cpp-dev` (for `verispec-ast-lock`), `cmake`, `bubblewrap` (`bwrap`), `systemd-run` user scope, and `libfuzzer` runtime (`clang` compiler-rt).
 
 ## 2. Setup Steps

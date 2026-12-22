@@ -139,6 +139,12 @@ export function useVeriSpecWorkflow() {
   const refreshAll = useCallback(async (opts?: { clearError?: boolean }) => {
     try {
       const health = await api.health();
+      if (health?.operator_token_required && !health?.operator_token_configured) {
+        setSystemInfo(null);
+        setTokenPopoverOpen(false);
+        setBannerError('Server misconfigured: VERISPEC_OPERATOR_TOKEN is required by strict server mode but is not configured on the backend; set VERISPEC_OPERATOR_TOKEN and restart VeriSpec.');
+        return;
+      }
       if (health?.operator_token_configured && !getOperatorToken()) {
         setSystemInfo(null);
         setTokenPopoverOpen(true);

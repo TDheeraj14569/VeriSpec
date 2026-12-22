@@ -184,7 +184,7 @@ if ($IncludeWslChecks) {
     & wsl --distribution Ubuntu --cd $root --exec bash -c "echo $b64 | base64 -d | bash -euo pipefail"
   }
   $checks.Add((Invoke-LoggedCheck -Name 'wsl_pytest_full_suite' -Action {
-    Invoke-WslScript "$pyPick`nPYTHON_DOTENV_DISABLED=1 `"`$PY`" -m pytest -q tests`n"
+    Invoke-WslScript "$pyPick`nPYTHON_DOTENV_DISABLED=1 VERISPEC_REQUIRE_SANDBOX_TESTS=1 `"`$PY`" -m pytest -q -rs tests`n"
   }))
   $checks.Add((Invoke-LoggedCheck -Name 'wsl_veribench_40_task_validation' -Action {
     Invoke-WslScript "$pyPick`nPYTHON_DOTENV_DISABLED=1 `"`$PY`" -m verispec.benchmark_validation`n"

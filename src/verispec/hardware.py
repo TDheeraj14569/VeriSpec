@@ -145,6 +145,7 @@ def _detect_compilers_and_tools_cached(env_key: tuple[str, str, str, str]) -> di
         ("git", ["git", "--version"]),
         ("node", ["node", "--version"]),
         ("bwrap", ["bwrap", "--version"]),
+        ("prlimit", ["prlimit", "--version"]),
         ("systemd-run", ["systemd-run", "--version"]),
     ):
         exe = shutil.which(command[0])
@@ -210,6 +211,7 @@ def detect_hardware_capabilities(
     sandbox_ready = bool(
         platform.system() == "Linux"
         and shutil.which("bwrap")
+        and shutil.which("prlimit")
         and shutil.which("systemd-run")
         and tools.get("cpp_compiler")
         and getattr(os, "geteuid", lambda: 1)() != 0

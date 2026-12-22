@@ -627,15 +627,26 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(job["result"]["receipt"]["status"], "CANCELLED")
 
     def test_fault_confirmation_uses_human_reviewed_contract_node(self):
+        spec = self.client.post("/api/v1/specifications", json={
+            "title": "req_x", "description": "Requirement X", "function_name": "fn_x",
+            "parameter_types": ["int"], "return_type": "int", "output_contract": "returns x + 1",
+        }).json()["specification"]
+        spec_id = spec["specification_id"]
+        spec_val = self.client.post(f"/api/v1/specifications/{spec_id}/validate", json={
+            "reviewer": "local reviewer", "review_note": "Approved specification for fault test.",
+        })
+        self.assertEqual(spec_val.status_code, 200)
         evidence = self.client.post("/api/v1/oracletrust/evidence", json={
             "node_type": "CONTRACT", "content": "Corrected version follows requirement X",
             "source": "reviewed contract", "origin": "user", "validation_state": "UNVERIFIED",
+            "metadata": {"specification_id": spec_id, "function_name": "fn_x"},
         }).json()
-        request = {"buggy_compile": True, "corrected_compile": True, "test_on_buggy": "PASS",
+        request = {"specification_id": spec_id, "buggy_compile": True, "corrected_compile": True, "test_on_buggy": "PASS",
                    "test_on_corrected": "FAIL", "exercises_relevant_behavior": True,
                    "independent_contract_node_id": evidence["node_id"]}
-        suspected = self.client.post("/api/v1/oracletrust/fault-contamination", json=request).json()
-        self.assertEqual(suspected["classification"], "SUSPECTED_FAULT_ENFORCING")
+        suspected_resp = self.client.post("/api/v1/oracletrust/fault-contamination", json=request)
+        self.assertEqual(suspected_resp.status_code, 200, suspected_resp.text)
+        self.assertEqual(suspected_resp.json()["classification"], "SUSPECTED_FAULT_ENFORCING")
         review = self.client.post(f"/api/v1/oracletrust/evidence/{evidence['node_id']}/validate", json={
             "reviewer": "local reviewer", "review_note": "Compared to the approved requirement."})
         self.assertEqual(review.status_code, 200)

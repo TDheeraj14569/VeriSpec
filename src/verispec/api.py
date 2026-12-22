@@ -23,7 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from . import __version__
 from .ast_lock import validate_generated_against_index
@@ -83,6 +83,7 @@ from .schemas import (
     Specification,
     UnitSuiteRequest,
     UnitTestCase,
+    validate_unique_case_ids,
 )
 from .specification import build_spec, classify_requirement_provenance
 from .strataroute import compare_planner_strategies
@@ -141,8 +142,8 @@ class VerifyCppRequest(BaseModel):
 
 class AstValidateRequest(BaseModel):
     source: str = Field(min_length=1, max_length=100_000)
-    specification_id: str | None = None
-    repository_id: str | None = None
+    specification_id: str | None = Field(default=None, max_length=128)
+    repository_id: str | None = Field(default=None, max_length=128)
     timeout_seconds: int = Field(default=10, ge=1, le=30)
 
 
@@ -150,9 +151,16 @@ class RepoQueryRequest(BaseModel):
     query: str = Field(default="", max_length=1000)
     symbols: list[str] = Field(default_factory=list, max_length=200)
 
+    @field_validator("symbols")
+    @classmethod
+    def bounded_symbol_names(cls, value: list[str]) -> list[str]:
+        if any(len(item) > 256 for item in value):
+            raise ValueError("Repository query symbol names must be at most 256 characters.")
+        return value
+
 
 class RapidCheckSuiteRequest(BaseModel):
-    specification_id: str
+    specification_id: str = Field(min_length=1, max_length=128)
     expected_specification_hash: str | None = Field(default=None, min_length=64, max_length=64)
     source: str = Field(min_length=1, max_length=100_000)
     property_expression: str = Field(min_length=1, max_length=1024)
@@ -163,12 +171,17 @@ class RapidCheckSuiteRequest(BaseModel):
 
 
 class FaultExperimentRequest(BaseModel):
-    specification_id: str
+    specification_id: str = Field(min_length=1, max_length=128)
     buggy_source: str = Field(min_length=1, max_length=100_000)
     corrected_source: str = Field(min_length=1, max_length=100_000)
     cases: list[UnitTestCase] = Field(min_length=1, max_length=100)
-    independent_contract_node_id: str | None = None
+    independent_contract_node_id: str | None = Field(default=None, max_length=128)
     timeout_seconds: int = Field(default=30, ge=1, le=120)
+
+    @field_validator("cases")
+    @classmethod
+    def unique_experiment_cases(cls, value: list[UnitTestCase]) -> list[UnitTestCase]:
+        return validate_unique_case_ids(value)
 
 
 class StrataRouteCompareRequest(BaseModel):
@@ -214,6 +227,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         default_temperature=model_cfg.temperature,
         max_tokens=model_cfg.max_tokens,
         start_timeout_seconds=model_cfg.start_timeout_seconds,
+        log_dir=runtime_config.app.log_dir,
     )
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -303,6 +317,26 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         r_host = (req.url.hostname or "").lower()
         r_port = req.url.port or (443 if scheme == "https" else 80)
         return scheme, r_host, r_port
+
+    @app.middleware("http")
+    async def limit_request_body_size(request: Request, call_next):
+        """Enforce a hard 2 MB HTTP body ceiling before JSON/Pydantic parsing."""
+        max_body_bytes = 2_097_152
+        raw_len = request.headers.get("content-length")
+        if raw_len is not None:
+            try:
+                parsed_len = int(raw_len)
+                if parsed_len < 0:
+                    return JSONResponse({"detail": "Invalid Content-Length header."}, status_code=400)
+                if parsed_len > max_body_bytes:
+                    return JSONResponse({"detail": "Request payload exceeds 2 MB limit."}, status_code=413)
+            except ValueError:
+                return JSONResponse({"detail": "Invalid Content-Length header."}, status_code=400)
+        if request.method in {"POST", "PUT", "PATCH"}:
+            body_bytes = await request.body()
+            if len(body_bytes) > max_body_bytes:
+                return JSONResponse({"detail": "Request payload exceeds 2 MB limit."}, status_code=413)
+        return await call_next(request)
 
     @app.middleware("http")
     async def enforce_operator_auth_middleware(request: Request, call_next):
@@ -477,7 +511,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return {"specification_id": specification_id, "validation_state": "VALIDATED",
                 "reviewer": payload.reviewer, "reviewed_at": reviewed_at,
                 "review_trust_boundary": trust_boundary,
-                "authenticated_identity": trust_boundary in {"local_operator_token_verified", "remote_operator_token_verified"}}
+                "authenticated_access": trust_boundary in {"local_operator_token_verified", "remote_operator_token_verified"},
+                "reviewer_identity_self_asserted": True}
 
     @app.post("/api/v1/oracletrust/evidence", status_code=201)
     def add_evidence(payload: EvidenceCreate) -> dict:
@@ -565,7 +600,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         database.audit("evidence_human_reviewed", {"node_id": node_id, "reviewer": payload.reviewer, "boundary": trust_boundary})
         return {"node_id": node_id, "validation_state": "VALIDATED", "reviewer": payload.reviewer,
                 "review_trust_boundary": trust_boundary,
-                "authenticated_identity": trust_boundary in {"local_operator_token_verified", "remote_operator_token_verified"}}
+                "authenticated_access": trust_boundary in {"local_operator_token_verified", "remote_operator_token_verified"},
+                "reviewer_identity_self_asserted": True}
 
     @app.post("/api/v1/oracletrust/relationships", status_code=201)
     def add_relationship(payload: RelationshipCreate) -> dict:
@@ -594,7 +630,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         database.audit("relationship_human_reviewed", {"relationship_id": relationship_id, "reviewer": payload.reviewer, "boundary": trust_boundary})
         return {"relationship_id": relationship_id, "validation_state": "VALIDATED", "reviewer": payload.reviewer,
                 "review_trust_boundary": trust_boundary,
-                "authenticated_identity": trust_boundary in {"local_operator_token_verified", "remote_operator_token_verified"}}
+                "authenticated_access": trust_boundary in {"local_operator_token_verified", "remote_operator_token_verified"},
+                "reviewer_identity_self_asserted": True}
 
     def _run_oracletrust_context(evidence_ids: list[str] | None, *, strict_missing: bool = False) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
         """Shared provenance-graph loader and classifier used consistently across analyze, jobs, and counterfactuals."""
@@ -674,6 +711,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         data = payload.model_dump()
         contract_id = data.pop("independent_contract_node_id")
         spec_id = data.pop("specification_id", None)
+        if contract_id and not spec_id:
+            raise HTTPException(
+                status_code=422,
+                detail="specification_id is required when independent contract evidence is supplied.",
+            )
         spec_obj = load_specification(spec_id, require_review=True) if spec_id else None
         trusted_contract = False
         contract_scope_matched: bool | None = None
@@ -685,10 +727,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 ).fetchone()
                 invalidated = (
                     connection.execute(
-                        "SELECT 1 FROM evidence_relationships "
-                        "WHERE target_node=? AND relationship_type IN ('INVALIDATES', 'CONTRADICTS') "
-                        "AND validation_state='VALIDATED' LIMIT 1",
-                        (contract_id,),
+                        "SELECT 1 FROM evidence_relationships WHERE validation_state='VALIDATED' AND ("
+                        "(relationship_type='INVALIDATES' AND target_node=?) OR "
+                        "(relationship_type='CONTRADICTS' AND (source_node=? OR target_node=?))"
+                        ") LIMIT 1",
+                        (contract_id, contract_id, contract_id),
                     ).fetchone()
                     is not None
                 )
@@ -696,13 +739,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 raise HTTPException(status_code=422, detail="Independent contract evidence node was not found.")
             metadata = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
             review = metadata.get("human_review")
-            scope_ok = True
-            if spec_obj is not None and spec_id is not None:
-                meta_spec = str(metadata.get("specification_id") or "").strip()
-                spec_fn = str(spec_obj.get("function_name") or "").strip()
-                meta_fn = str(metadata.get("function_name") or "").strip()
-                scope_ok = (meta_spec == spec_id) and (not spec_fn or meta_fn == spec_fn)
-                contract_scope_matched = scope_ok
+            meta_spec = str(metadata.get("specification_id") or "").strip()
+            spec_fn = str((spec_obj or {}).get("function_name") or "").strip()
+            meta_fn = str(metadata.get("function_name") or "").strip()
+            scope_ok = bool(spec_obj is not None and spec_id and meta_spec == spec_id and (not spec_fn or meta_fn == spec_fn))
+            contract_scope_matched = scope_ok
             trusted_contract = (
                 row["node_type"] == "CONTRACT"
                 and row["validation_state"] == "VALIDATED"
@@ -2044,10 +2085,15 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                                          (payload.independent_contract_node_id,)).fetchone()
                 invalidated = (
                     connection.execute(
-                        "SELECT 1 FROM evidence_relationships "
-                        "WHERE target_node=? AND relationship_type IN ('INVALIDATES', 'CONTRADICTS') "
-                        "AND validation_state='VALIDATED' LIMIT 1",
-                        (payload.independent_contract_node_id,),
+                        "SELECT 1 FROM evidence_relationships WHERE validation_state='VALIDATED' AND ("
+                        "(relationship_type='INVALIDATES' AND target_node=?) OR "
+                        "(relationship_type='CONTRADICTS' AND (source_node=? OR target_node=?))"
+                        ") LIMIT 1",
+                        (
+                            payload.independent_contract_node_id,
+                            payload.independent_contract_node_id,
+                            payload.independent_contract_node_id,
+                        ),
                     ).fetchone()
                     is not None
                 )

@@ -54,7 +54,7 @@ class HostAndOriginHardeningTests(unittest.TestCase):
         good = self.client.post(
             "/api/v1/specifications", json={}, headers={"Origin": "http://[::1]:5173"}
         )
-        self.assertNotEqual(good.status_code, 403)
+        self.assertEqual(good.status_code, 422)
         bad = self.client.post(
             "/api/v1/specifications", json={}, headers={"Origin": "http://[::2]:5173"}
         )
@@ -100,10 +100,10 @@ class HostAndOriginHardeningTests(unittest.TestCase):
                         "independent_contract_node_id": foreign_contract["node_id"],
                     },
                 )
-                if exp.status_code == 201:
-                    body = exp.json()
-                    self.assertFalse(body.get("contract_scope_matched"))
-                    self.assertIsNone(body.get("contract_evidence_id"))
+                self.assertEqual(exp.status_code, 201, exp.text)
+                body = exp.json()
+                self.assertFalse(body.get("contract_scope_matched"))
+                self.assertIsNone(body.get("contract_evidence_id"))
 
 
 class CliBindTests(unittest.TestCase):

@@ -331,4 +331,28 @@ describe('VeriSpec Frontend Audit & Bug Regressions', () => {
       expect(calledUrls.some((u) => u.includes('/api/v1/system-info'))).toBe(true),
     );
   });
+
+  it('shows server misconfiguration error without opening token popover when operator_token_required is true and unconfigured', async () => {
+    const calledUrls: string[] = [];
+    const fetchMock = buildFetchMock((url) => {
+      calledUrls.push(url);
+      if (url.includes('/api/v1/health')) {
+        return new Response(JSON.stringify({
+          status: 'ok',
+          version: '0.1.0',
+          operator_token_configured: false,
+          operator_token_required: true,
+        }));
+      }
+      return null;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+    await waitFor(() =>
+      expect(screen.getByText(/Server misconfigured: VERISPEC_OPERATOR_TOKEN is required/i)).toBeInTheDocument(),
+    );
+    expect(screen.queryByLabelText('Operator Token')).not.toBeInTheDocument();
+    expect(calledUrls.some((u) => u.includes('/api/v1/system-info') || u.includes('/api/v1/receipts'))).toBe(false);
+  });
 });

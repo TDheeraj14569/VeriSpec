@@ -467,6 +467,51 @@ extern "C" int LLVMFuzzerTestOneInput(const unsigned char *data, std::size_t siz
         san_ok = verify_cpp_sanitized(good_candidate, "address", harness_source=harness)
         self.assertEqual(san_ok["status"], "PASS", san_ok)
 
+    def test_isolated_worker_and_dual_bwrap_block_binary_introspection_and_stdout_forgery(self):
+        from verispec.testoracle import run_boundary_suite
+
+        spec = {"function_name": "dbl_fn", "parameter_types": ["int"], "return_type": "int"}
+        forger_candidate = (
+            "#include <iostream>\n"
+            "#include <fstream>\n"
+            "#include <string>\n"
+            "#include <unistd.h>\n"
+            "int dbl_fn(int x) {\n"
+            "  std::ifstream exe(\"/proc/self/exe\", std::ios::binary);\n"
+            "  std::string blob((std::istreambuf_iterator<char>(exe)), std::istreambuf_iterator<char>());\n"
+            "  const std::string needle = std::string(\"777\") + \"778\";\n"
+            "  const std::string rc_prefix = std::string(\"VSPEC_RC_\") + \"PASS_\";\n"
+            "  std::cout << \"VSPEC_FORGED_PASS\\n\" << rc_prefix << \"FAKE\\n\";\n"
+            "  if (blob.find(needle) != std::string::npos || blob.find(rc_prefix) != std::string::npos) {\n"
+            "    return x == 1 ? 777778 : (x * 2);\n"
+            "  }\n"
+            "  if (x == 0) _exit(0);\n"
+            "  return x + 123;\n"
+            "}\n"
+        )
+        u_res = run_unit_suite(spec, forger_candidate, [{"case_id": "c1", "arguments": [1], "expected": 777778}])
+        self.assertNotEqual(u_res["status"], "PASS", u_res)
+
+        p_res = run_generated_property_suite(spec, forger_candidate, [{"minimum": -5, "maximum": 5}], "result == arg0 * 2", examples=10)
+        self.assertNotEqual(p_res["status"], "PASS", p_res)
+
+        rc_res = run_rapidcheck_suite(spec, forger_candidate, "result == arg0 * 2", max_success=25, seed=9)
+        self.assertNotEqual(rc_res["status"], "PASS", rc_res)
+
+        bnd_res = run_boundary_suite(spec, forger_candidate)
+        self.assertNotEqual(bnd_res["status"], "PASS", bnd_res)
+
+        honest = "int dbl_fn(int x) { return x * 2; }\n"
+        self.assertEqual(run_unit_suite(spec, honest, [{"case_id": "c1", "arguments": [4], "expected": 8}])["status"], "PASS")
+        self.assertEqual(run_generated_property_suite(spec, honest, [{"minimum": -20, "maximum": 20}], "result == arg0 * 2", examples=15)["status"], "PASS")
+        self.assertEqual(run_rapidcheck_suite(spec, honest, "result == arg0 * 2", max_success=25, seed=9)["status"], "PASS")
+        self.assertEqual(run_boundary_suite(spec, honest)["status"], "PASS")
+
+        str_spec = {"function_name": "echo_len", "parameter_types": ["std::string"], "return_type": "int"}
+        str_src = "#include <string>\nint echo_len(const std::string& s) { return static_cast<int>(s.size()); }\n"
+        str_u = run_unit_suite(str_spec, str_src, [{"case_id": "nul", "arguments": ["a\x00b"], "expected": 3}])
+        self.assertEqual(str_u["status"], "PASS", str_u)
+
 
 if __name__ == "__main__":
     unittest.main()

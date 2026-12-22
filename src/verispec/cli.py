@@ -73,8 +73,8 @@ def main(argv: list[str] | None = None) -> int:
         if host not in {"127.0.0.1", "localhost", "::1", "[::1]"}:
             if not getattr(args, "allow_remote", False):
                 print(
-                    f"Refusing to bind non-loopback host {host}: VeriSpec exposes unauthenticated local execution endpoints. "
-                    "Use loopback (127.0.0.1/localhost/::1) or pass --allow-remote explicitly on a trusted isolated network.",
+                    f"Refusing to bind non-loopback host {host}: VeriSpec requires loopback (127.0.0.1/localhost/::1) "
+                    "unless --allow-remote is passed with VERISPEC_OPERATOR_TOKEN configured on a trusted isolated network.",
                     file=sys.stderr,
                 )
                 return 2

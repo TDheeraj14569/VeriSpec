@@ -490,11 +490,17 @@ class JobPipelineUnitAndIntegrationTests(unittest.TestCase):
             "return_type": "int",
         }
         src = "int clamp_x(int x) { return x < 0 ? 0 : x; }"
-        with mock.patch("verispec.testoracle.verify_cpp_translation_units", side_effect=lambda _cand, harness, **kw: {
-            "status": "PASS",
-            "stdout": next((line for line in harness.splitlines() if "BOUNDARY_COMPLETE_" in line), "").split('"')[1].replace("\\n", "\n"),
-            "elapsed_seconds": 0.05,
-        }):
+        def _fake_worker(_cand: str, _driver: str, *, stdin_bytes: bytes = b"", **_kw):
+            call_count = sum(1 for ln in stdin_bytes.decode("utf-8").splitlines() if ln.startswith("CALL "))
+            return {
+                "status": "PASS",
+                "stdout": "",
+                "result_stream": "".join(f"OK {i} i:0\n" for i in range(call_count)),
+                "result_truncated": False,
+                "elapsed_seconds": 0.05,
+            }
+
+        with mock.patch("verispec.testoracle.verify_cpp_isolated_worker", side_effect=_fake_worker):
             res = run_boundary_suite(spec, src, timeout_seconds=10)
         self.assertEqual(res["mode"], "boundary")
         self.assertEqual(res["status"], "PASS")

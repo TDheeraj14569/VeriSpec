@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 os.environ.setdefault("VERISPEC_TESTING", "1")
@@ -119,7 +120,8 @@ class AuditV3HardeningAndCorrectnessTests(unittest.TestCase):
                     )
                     self.assertEqual(reviewed.status_code, 200, reviewed.text)
                     self.assertEqual(reviewed.json()["review_trust_boundary"], "remote_operator_token_verified")
-                    self.assertTrue(reviewed.json()["authenticated_identity"])
+                    self.assertTrue(reviewed.json()["authenticated_access"])
+                    self.assertTrue(reviewed.json()["reviewer_identity_self_asserted"])
 
     def test_startup_lifespan_persists_verifiable_receipt_for_interrupted_job(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -274,7 +276,7 @@ class AuditV3HardeningAndCorrectnessTests(unittest.TestCase):
         fake_proc = mock.MagicMock()
         fake_proc.poll.return_value = None
         adapter.process = fake_proc
-        _temp, eff_max, ctx_info = adapter._prepare_generation_params(
+        _temp, eff_max, ctx_info, _deadline = adapter._prepare_generation_params(
             "hello", max_tokens=2048, temperature=0.1, timeout_seconds=30
         )
         self.assertEqual(eff_max, 256)
@@ -352,18 +354,18 @@ class AuditV3HardeningAndCorrectnessTests(unittest.TestCase):
                 transformed_arguments=[[1]],
             )
 
-        def fake_boundary_run(src_arg: str, harness_arg: str, **_kw):
-            del src_arg
-            import re as _re
-            m = _re.search(r"BOUNDARY_COMPLETE_([0-9a-f]+)", harness_arg)
-            tok = m.group(1) if m else "missing"
-            return {"status": "PASS", "stdout": f"BOUNDARY_EXC_{tok}_0\nBOUNDARY_COMPLETE_{tok}\n"}
+        def fake_boundary_run(src_arg: str, driver_arg: str, *, stdin_bytes: bytes = b"", **_kw):
+            del src_arg, driver_arg
+            call_count = sum(1 for ln in stdin_bytes.decode("utf-8").splitlines() if ln.startswith("CALL "))
+            rows = ["EXC 0"] + [f"OK {i} i:0" for i in range(1, call_count)]
+            return {"status": "PASS", "stdout": "", "result_stream": "\n".join(rows) + "\n", "result_truncated": False}
 
-        with mock.patch("verispec.testoracle.verify_cpp_translation_units", side_effect=fake_boundary_run):
+        with mock.patch("verispec.testoracle.verify_cpp_isolated_worker", side_effect=fake_boundary_run):
             b_res = run_boundary_suite(spec_ok, "int id_val(int x) { return x; }")
         self.assertEqual(b_res["status"], "PASS")
         self.assertEqual(b_res["exceptions_thrown"], 1)
         self.assertEqual(b_res["exception_indices"], [0])
+        self.assertIn("unhandled C++ exception", b_res.get("boundary_note", ""))
 
     def test_ast_lock_qualifiers_and_strataroute_schema_keys(self) -> None:
         self.assertFalse(_param_type_compatible("int&", "int"))
@@ -661,6 +663,367 @@ class AuditV3HardeningAndCorrectnessTests(unittest.TestCase):
                 mock.patch.dict(os.environ, {"VERISPEC_CLANGXX": ""}, clear=False),
             ):
                 self.assertIsNone(ast_lock.find_clangxx())
+
+    def test_minimizer_avoids_zero_minus_one_oscillation_and_marks_budget_exhausted(self) -> None:
+        from verispec.minimizer import minimize_test_case
+
+        seen_args: list[int] = []
+
+        def probe_nonzero_fails(case: dict[str, Any]) -> str | None:
+            v = int(case["arguments"][0])
+            seen_args.append(v)
+            return "wrong_value" if v != 0 else None
+
+        res = minimize_test_case(
+            {"case_id": "osc", "arguments": [5], "expected": 0},
+            probe_nonzero_fails,
+            attempt_budget=40,
+        )
+        self.assertFalse(res["budget_exhausted"])
+        self.assertEqual(res["status"], "REDUCED")
+        self.assertEqual(res["reduced_case"]["arguments"], [1])
+        self.assertLess(len(seen_args), 15)
+
+        ex_res = minimize_test_case(
+            {"case_id": "longvec", "arguments": [list(range(16))], "expected": 0},
+            lambda _c: "wrong_value",
+            attempt_budget=2,
+        )
+        self.assertTrue(ex_res["budget_exhausted"])
+        self.assertEqual(ex_res["status"], "BUDGET_EXHAUSTED")
+        self.assertIn("without minimality guarantee", ex_res["minimality"])
+
+    def test_gguf_inference_ready_and_speculative_tokenizer_check(self) -> None:
+        from verispec.gguf_meta import GGUF_MAGIC, inspect_gguf_file
+        from verispec.inference import LlamaCppAdapter, ModelUnavailable
+
+        def _pack_kv_str(k: str, v: str) -> bytes:
+            kb, vb = k.encode("utf-8"), v.encode("utf-8")
+            return (
+                struct.pack("<Q", len(kb)) + kb
+                + struct.pack("<I", 8)
+                + struct.pack("<Q", len(vb)) + vb
+            )
+
+        def _pack_kv_u32(k: str, v: int) -> bytes:
+            kb = k.encode("utf-8")
+            return struct.pack("<Q", len(kb)) + kb + struct.pack("<II", 4, v)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            g_incomplete = Path(tmp) / "no_tok.gguf"
+            g_incomplete.write_bytes(GGUF_MAGIC + struct.pack("<IQQ", 3, 0, 1) + _pack_kv_str("general.name", "demo"))
+            info_inc = inspect_gguf_file(g_incomplete)
+            self.assertTrue(info_inc["compatible"])
+            self.assertTrue(info_inc["format_valid"])
+            self.assertFalse(info_inc["metadata_complete"])
+            self.assertFalse(info_inc["inference_ready"])
+
+            g_ready = Path(tmp) / "ready.gguf"
+            g_ready.write_bytes(
+                GGUF_MAGIC
+                + struct.pack("<IQQ", 3, 0, 4)
+                + _pack_kv_str("general.name", "demo")
+                + _pack_kv_str("general.architecture", "qwen2")
+                + _pack_kv_str("tokenizer.ggml.model", "gpt2")
+                + _pack_kv_u32("qwen2.context_length", 8192)
+            )
+            info_ready = inspect_gguf_file(g_ready)
+            self.assertTrue(info_ready["metadata_complete"])
+            self.assertTrue(info_ready["inference_ready"])
+
+            srv = Path(tmp) / ("llama-server.exe" if os.name == "nt" else "llama-server")
+            srv.write_bytes(b"stub")
+            adapter = LlamaCppAdapter(
+                model_path=str(g_ready),
+                server_path=str(srv),
+                draft_model_path=str(g_incomplete),
+                speculative_enabled=True,
+                log_dir=tmp,
+            )
+            with self.assertRaises(ModelUnavailable):
+                adapter.load_model()
+
+    def test_inference_sse_delta_validation_and_token_validation(self) -> None:
+        from verispec.inference import LlamaCppAdapter, ModelUnavailable
+
+        self.assertIsNone(LlamaCppAdapter._validated_token_count(True))
+        self.assertIsNone(LlamaCppAdapter._validated_token_count(-3))
+        self.assertEqual(LlamaCppAdapter._validated_token_count(12), 12)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            adapter = LlamaCppAdapter(model_path=str(Path(tmp) / "m.gguf"), server_path=str(Path(tmp) / "s"), log_dir=tmp)
+
+            class _BadStreamResp:
+                def __init__(self) -> None:
+                    self._lines = [
+                        b'data: {"choices": [{"delta": "not-a-dict"}]}\n',
+                        b"data: [DONE]\n",
+                    ]
+
+                def readline(self) -> bytes:
+                    return self._lines.pop(0) if self._lines else b""
+
+                def close(self) -> None:
+                    pass
+
+            class _FakeConn:
+                def request(self, *_a, **_kw) -> None:
+                    pass
+
+                def getresponse(self) -> _BadStreamResp:
+                    return _BadStreamResp()
+
+                def close(self) -> None:
+                    pass
+
+            with (
+                mock.patch.object(adapter, "get_health", return_value={"status": "ok"}),
+                mock.patch.object(adapter, "estimate_context_usage", return_value={"estimated_prompt_tokens": 5, "fits_budget": True, "context_length": 2048}),
+                mock.patch("verispec.inference.http.client.HTTPConnection", return_value=_FakeConn()),
+            ):
+                with self.assertRaises(ModelUnavailable):
+                    list(adapter.generate_stream("hello", request_id="sse-bad"))
+
+    def test_ast_lock_filtered_fallback_and_output_size_guards(self) -> None:
+        from verispec import ast_lock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, _out_p, _err_p, tdir, oversized, timed_out, _note = ast_lock._run_bounded_ast_process(
+                [sys.executable, "-c", "print('x' * 256)"],
+                cwd=Path(tmp),
+                timeout_seconds=5,
+                max_stdout_bytes=64,
+            )
+            try:
+                self.assertTrue(oversized)
+                self.assertFalse(timed_out)
+                self.assertNotEqual(rc, None)
+            finally:
+                tdir.cleanup()
+
+            src_file = Path(tmp) / "sample.cpp"
+            src_file.write_text("int my_fn(int x) { return x; }\n", encoding="utf-8")
+            bad_out = Path(tmp) / "filtered_bad.json"
+            bad_out.write_text("{malformed json", encoding="utf-8")
+            empty_err = Path(tmp) / "empty.err"
+            empty_err.write_text("", encoding="utf-8")
+
+            def _fake_oversize_popen(cmd, stdout=None, **_kw):
+                del cmd
+                if stdout is not None:
+                    stdout.write(b" " * 1_000_050)
+                    stdout.flush()
+
+                class _P:
+                    pid = 99999
+                    returncode = 0
+
+                    def poll(self):
+                        return 0
+
+                    def wait(self, timeout=None):
+                        del timeout
+                        return 0
+
+                return _P()
+
+            with (
+                mock.patch("verispec.ast_lock.find_libtooling_binary", return_value=None),
+                mock.patch("verispec.ast_lock.find_clangxx", return_value="clang++"),
+                mock.patch("verispec.ast_lock.subprocess.Popen", side_effect=_fake_oversize_popen),
+                mock.patch(
+                    "verispec.ast_lock._run_bounded_ast_process",
+                    return_value=(0, bad_out, empty_err, tempfile.TemporaryDirectory(), False, False, None),
+                ),
+            ):
+                ast_res = ast_lock.index_translation_unit(src_file, max_ast_bytes=1_000_000)
+            self.assertEqual(ast_res["status"], "INVALID_AST_OUTPUT")
+            self.assertTrue(ast_res["partial_ast"])
+
+    def test_repograph_macro_keyed_header_cache_and_oracletrust_negations(self) -> None:
+        from verispec.oracletrust_engine import detect_claim_contradictions
+        from verispec.repograph import _dependency_signature
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            (repo / "a_only.hpp").write_text("constexpr int A_VAL = 1;\n", encoding="utf-8")
+            (repo / "b_only.hpp").write_text("constexpr int B_VAL = 2;\n", encoding="utf-8")
+            (repo / "config.hpp").write_text(
+                '#ifdef USE_B\n#include "b_only.hpp"\n#else\n#include "a_only.hpp"\n#endif\n',
+                encoding="utf-8",
+            )
+            src_a = repo / "a.cpp"
+            src_b = repo / "b.cpp"
+            src_a.write_text('#include "config.hpp"\nint fa() { return 1; }\n', encoding="utf-8")
+            src_b.write_text('#include "config.hpp"\nint fb() { return 2; }\n', encoding="utf-8")
+
+            repo_dep_state: dict[str, Any] = {}
+            sig_a, deps_a, comp_a = _dependency_signature(
+                repo, src_a, ["config.hpp"], ["-DUSE_A=1", "-UUSE_B"], "clang-test", repo_dep_state=repo_dep_state
+            )
+            sig_b, deps_b, comp_b = _dependency_signature(
+                repo, src_b, ["config.hpp"], ["-DUSE_B=1", "-UUSE_A"], "clang-test", repo_dep_state=repo_dep_state
+            )
+            self.assertTrue(comp_a and comp_b)
+            self.assertIn("a_only.hpp", deps_a)
+            self.assertNotIn("b_only.hpp", deps_a)
+            self.assertIn("b_only.hpp", deps_b)
+            self.assertNotIn("a_only.hpp", deps_b)
+            self.assertNotEqual(sig_a, sig_b)
+
+        c1 = detect_claim_contradictions([
+            {
+                "node_id": "n1",
+                "node_type": "CONTRACT",
+                "validation_state": "VALIDATED",
+                "content": "Return sorted vector without duplicates for f",
+                "metadata": {"specification_id": "s1", "function_name": "f"},
+            },
+            {
+                "node_id": "n2",
+                "node_type": "REQUIREMENT",
+                "validation_state": "UNREVIEWED",
+                "content": "Keep duplicate entries in f",
+                "metadata": {"specification_id": "s1", "function_name": "f"},
+            },
+        ])
+        self.assertGreaterEqual(len(c1), 1)
+
+        c2 = detect_claim_contradictions([
+            {
+                "node_id": "n3",
+                "node_type": "CONTRACT",
+                "validation_state": "VALIDATED",
+                "content": "Negative inputs are disallowed in f; must not throw on 0",
+                "metadata": {"specification_id": "s2", "function_name": "f"},
+            },
+            {
+                "node_id": "n4",
+                "node_type": "REQUIREMENT",
+                "validation_state": "UNREVIEWED",
+                "content": "f returns not only non-negative numbers but allows -1 and throws std::invalid_argument on 0",
+                "metadata": {"specification_id": "s2", "function_name": "f"},
+            },
+        ])
+        self.assertGreaterEqual(len(c2), 1)
+
+    def test_expressions_testoracle_abi_cap_and_isolated_oracle_checks(self) -> None:
+        from verispec.expressions import ExpressionError, eval_restricted_expression, parse_restricted_expression
+        from verispec.job_pipeline import detect_contract_drift
+        from verispec.testoracle import TestOracleError, _int_limits_for_abi, _literal, run_unit_suite
+
+        with self.assertRaises(ExpressionError):
+            parse_restricted_expression("True + 1", set())
+        with self.assertRaises(ExpressionError):
+            parse_restricted_expression("True < 2", set())
+        self.assertTrue(eval_restricted_expression("result == arg0 + arg1 * 2", {"arg0": 3, "arg1": 4, "result": 11}))
+
+        with mock.patch("platform.system", return_value="Windows"):
+            win_limits = _int_limits_for_abi("host")
+        with mock.patch("platform.system", return_value="Linux"):
+            lin_limits = _int_limits_for_abi("host")
+        self.assertEqual(win_limits["long"][1], 2**31 - 1)
+        self.assertEqual(lin_limits["long"][1], 2**63 - 1)
+        with self.assertRaises(TestOracleError):
+            _int_limits_for_abi("unknown_abi")
+        with self.assertRaises(TestOracleError):
+            _literal([0] * 5000, "std::vector<int>")
+
+        spec = {"function_name": "add_one", "parameter_types": ["int"], "return_type": "int"}
+        cases = [{"case_id": "c1", "arguments": [1], "expected": 2}, {"case_id": "c2", "arguments": [2], "expected": 3}]
+        with mock.patch(
+            "verispec.testoracle.verify_cpp_isolated_worker",
+            return_value={"status": "PASS", "stdout": "VSPEC_FORGED_PASS\n", "result_stream": "OK 0 i:2\n"},
+        ):
+            unit_partial = run_unit_suite(spec, "int add_one(int x) { return x + 1; }", cases)
+        self.assertEqual(unit_partial["status"], "FAILED_RUNTIME")
+
+        with mock.patch(
+            "verispec.testoracle.verify_cpp_isolated_worker",
+            return_value={"status": "PASS", "stdout": "", "result_stream": "OK 0 i:2\nOK 0 i:2\n"},
+        ):
+            unit_dup = run_unit_suite(spec, "int add_one(int x) { return x + 1; }", cases)
+        self.assertEqual(unit_dup["status"], "FAILED_RUNTIME")
+
+        approved = {
+            "function_name": "f",
+            "return_type": "int",
+            "parameter_types": ["int"],
+            "input_domain": "0 <= x <= 1'000",
+            "output_contract": "ExactToken",
+        }
+        self.assertEqual(detect_contract_drift(approved, {**approved}), [])
+        self.assertTrue(detect_contract_drift(approved, {**approved, "output_contract": "exacttoken"}))
+
+    def test_api_body_limit_contradicts_symmetry_fault_spec_id_and_prlimit_hardware(self) -> None:
+        from verispec.hardware import detect_hardware_capabilities
+
+        with mock.patch("verispec.hardware.shutil.which", side_effect=lambda name: None if name == "prlimit" else f"/usr/bin/{name}"):
+            hw = detect_hardware_capabilities()
+        self.assertFalse(hw["capabilities"]["sandbox_execution_ready"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(Path(tmp) / "api_guards.sqlite3")
+            with TestClient(app) as client:
+                oversize = client.post(
+                    "/api/v1/specifications",
+                    content=b"x" * (2 * 1024 * 1024 + 32),
+                    headers={"Content-Type": "application/json"},
+                )
+                self.assertEqual(oversize.status_code, 413)
+
+                s1 = client.post("/api/v1/specifications", json={
+                    "title": "clamp_s", "description": "clamp", "function_name": "clamp_s",
+                    "parameter_types": ["int"], "return_type": "int", "output_contract": "x < 0 ? 0 : x",
+                }).json()["specification"]
+                client.post(f"/api/v1/specifications/{s1['specification_id']}/validate", json={
+                    "reviewer": "LeadQA", "review_note": "Approved clamp_s specification",
+                })
+                c_ev = client.post("/api/v1/oracletrust/evidence", json={
+                    "node_type": "CONTRACT", "content": "clamp_s(-1) == 0",
+                    "source": "review", "origin": "human_review",
+                    "metadata": {"specification_id": s1["specification_id"], "function_name": "clamp_s"},
+                }).json()
+                client.post(f"/api/v1/oracletrust/evidence/{c_ev['node_id']}/validate", json={
+                    "reviewer": "LeadQA", "review_note": "Approved contract evidence",
+                })
+                other_ev = client.post("/api/v1/oracletrust/evidence", json={
+                    "node_type": "REQUIREMENT", "content": "clamp_s(-1) == -1",
+                    "source": "doc", "origin": "llm_generated",
+                    "metadata": {"specification_id": s1["specification_id"], "function_name": "clamp_s"},
+                }).json()
+                rel = client.post("/api/v1/oracletrust/relationships", json={
+                    "source_node": other_ev["node_id"],
+                    "target_node": c_ev["node_id"],
+                    "relationship_type": "CONTRADICTS",
+                    "justification": "Conflicting expectation on negative inputs.",
+                }).json()
+                client.post(f"/api/v1/oracletrust/relationships/{rel['relationship_id']}/validate", json={
+                    "reviewer": "LeadQA", "review_note": "Confirmed reverse-direction contradiction",
+                })
+
+                missing_spec = client.post("/api/v1/oracletrust/fault-contamination", json={
+                    "buggy_compile": True,
+                    "corrected_compile": True,
+                    "test_on_buggy": "PASS",
+                    "test_on_corrected": "FAIL",
+                    "exercises_relevant_behavior": True,
+                    "independent_contract_node_id": c_ev["node_id"],
+                })
+                self.assertEqual(missing_spec.status_code, 422)
+
+                sym_blocked = client.post("/api/v1/oracletrust/fault-contamination", json={
+                    "specification_id": s1["specification_id"],
+                    "buggy_compile": True,
+                    "corrected_compile": True,
+                    "test_on_buggy": "PASS",
+                    "test_on_corrected": "FAIL",
+                    "exercises_relevant_behavior": True,
+                    "independent_contract_node_id": c_ev["node_id"],
+                })
+                self.assertEqual(sym_blocked.status_code, 200, sym_blocked.text)
+                self.assertEqual(sym_blocked.json()["classification"], "SUSPECTED_FAULT_ENFORCING")
 
 
 if __name__ == "__main__":

@@ -28,13 +28,56 @@ def _min_int64_constant_ids(parsed: ast.Expression) -> set[int]:
     return allowed
 
 
+def _infer_expr_kind(node: ast.AST) -> str | None:
+    """Return 'bool', 'int', or None (unknown variable) while rejecting mixed Bool/Int operations."""
+    if isinstance(node, ast.Expression):
+        return _infer_expr_kind(node.body)
+    if isinstance(node, ast.Name):
+        return None
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, bool):
+            return "bool"
+        if isinstance(node.value, int):
+            return "int"
+        return None
+    if isinstance(node, ast.BinOp):
+        lk = _infer_expr_kind(node.left)
+        rk = _infer_expr_kind(node.right)
+        if lk == "bool" or rk == "bool":
+            raise ExpressionError("Arithmetic operators require integer operands, not Boolean expressions.")
+        return "int"
+    if isinstance(node, ast.UnaryOp):
+        vk = _infer_expr_kind(node.operand)
+        if isinstance(node.op, ast.Not):
+            return "bool"
+        if vk == "bool":
+            raise ExpressionError("Unary sign operators require integer operands, not Boolean expressions.")
+        return "int"
+    if isinstance(node, ast.BoolOp):
+        for val in node.values:
+            _infer_expr_kind(val)
+        return "bool"
+    if isinstance(node, ast.Compare):
+        left = node.left
+        lk = _infer_expr_kind(left)
+        for op, right in zip(node.ops, node.comparators, strict=True):
+            rk = _infer_expr_kind(right)
+            if lk is not None and rk is not None and lk != rk:
+                raise ExpressionError("Comparisons cannot mix Boolean and integer operands.")
+            if isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) and (lk == "bool" or rk == "bool"):
+                raise ExpressionError("Ordered comparisons require integer operands.")
+            lk = rk
+        return "bool"
+    return None
+
+
 def parse_restricted_expression(expression: str, allowed_names: set[str]) -> ast.Expression:
     if not expression or len(expression) > 1024:
         raise ExpressionError("Expression must contain 1 to 1024 characters.")
     try:
         parsed = ast.parse(expression, mode="eval")
-    except SyntaxError as exc:
-        raise ExpressionError("Expression syntax is invalid.") from exc
+    except (SyntaxError, RecursionError, MemoryError) as exc:
+        raise ExpressionError("Expression syntax or nesting is invalid.") from exc
     nodes = list(ast.walk(parsed))
     if len(nodes) > 128:
         raise ExpressionError("Expression exceeds the 128-node limit.")
@@ -69,7 +112,79 @@ def parse_restricted_expression(expression: str, allowed_names: set[str]) -> ast
                                  ast.BoolOp, ast.And, ast.Or, ast.operator, ast.unaryop,
                                  ast.cmpop, ast.boolop)):
             raise ExpressionError(f"Unsupported expression construct: {type(node).__name__}.")
+    _infer_expr_kind(parsed)
     return parsed
+
+
+def eval_restricted_expression(expression: str, env: Mapping[str, int | bool]) -> int | bool:
+    """Safely evaluate a validated restricted integer/Boolean AST expression without Python eval()."""
+    parsed = parse_restricted_expression(expression, set(env))
+
+    def _ev(node: ast.AST) -> int | bool:
+        if isinstance(node, ast.Expression):
+            return _ev(node.body)
+        if isinstance(node, ast.Name):
+            return env[node.id]
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, bool):
+                return bool(node.value)
+            if isinstance(node.value, int):
+                return int(node.value)
+            raise ExpressionError("Only Boolean and integer constants are supported.")
+        if isinstance(node, ast.BinOp):
+            lv = _ev(node.left)
+            rv = _ev(node.right)
+            if isinstance(lv, bool) or isinstance(rv, bool):
+                raise ExpressionError("Arithmetic operators require integer operands.")
+            if isinstance(node.op, ast.Add):
+                return lv + rv
+            if isinstance(node.op, ast.Sub):
+                return lv - rv
+            return lv * rv
+        if isinstance(node, ast.UnaryOp):
+            val = _ev(node.operand)
+            if isinstance(node.op, ast.Not):
+                return not bool(val)
+            if isinstance(val, bool):
+                raise ExpressionError("Unary sign operators require integer operands.")
+            return -val if isinstance(node.op, ast.USub) else +val
+        if isinstance(node, ast.Compare):
+            left_val = _ev(node.left)
+            for op, right_node in zip(node.ops, node.comparators, strict=True):
+                right_val = _ev(right_node)
+                if isinstance(left_val, bool) != isinstance(right_val, bool):
+                    raise ExpressionError("Comparisons cannot mix Boolean and integer operands.")
+                if isinstance(op, ast.Eq):
+                    ok = left_val == right_val
+                elif isinstance(op, ast.NotEq):
+                    ok = left_val != right_val
+                elif isinstance(left_val, bool) or isinstance(right_val, bool):
+                    raise ExpressionError("Ordered comparisons require integer operands.")
+                elif isinstance(op, ast.Lt):
+                    ok = left_val < right_val
+                elif isinstance(op, ast.LtE):
+                    ok = left_val <= right_val
+                elif isinstance(op, ast.Gt):
+                    ok = left_val > right_val
+                else:
+                    ok = left_val >= right_val
+                if not ok:
+                    return False
+                left_val = right_val
+            return True
+        if isinstance(node, ast.BoolOp):
+            if isinstance(node.op, ast.And):
+                for v in node.values:
+                    if not bool(_ev(v)):
+                        return False
+                return True
+            for v in node.values:
+                if bool(_ev(v)):
+                    return True
+            return False
+        raise ExpressionError(f"Unsupported expression node: {type(node).__name__}.")
+
+    return _ev(parsed)
 
 
 def _cpp(node: ast.AST) -> str:

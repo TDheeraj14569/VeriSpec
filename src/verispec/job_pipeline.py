@@ -65,13 +65,12 @@ def _utc_now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-_CPP_COMMENT_RE = re.compile(r"//[^\n]*|/\*[\s\S]*?\*/")
 _CPP_EXPR_TOKEN_RE = re.compile(
     r'"(?:\\.|[^"\\])*"'
     r"|'(?:\\.|[^'\\])*'"
     r"|(?:<<=|>>=|<=|>=|==|!=|&&|\|\||<<|>>|->|::|\+\+|--|[+\-*/%&|^~!<>=]=?)"
     r"|0[xX][0-9A-Fa-f']+(?:[uUlL]+)?|0[bB][01']+(?:[uUlL]+)?"
-    r"|[A-Za-z_]\w*|\d+(?:\.\d+)?(?:[uUlLfF]+)?|\S"
+    r"|[A-Za-z_]\w*|\d[\d']*(?:\.\d[\d']*)?(?:[eE][+-]?\d[\d']*)?(?:[uUlLfF]+)?|\S"
 )
 
 
@@ -117,6 +116,16 @@ def _normalize_expr(value: Any) -> str:
     return " ".join(tokens) if tokens else ""
 
 
+def _supports_kwarg(fn: Callable[..., Any], kwarg: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+        return kwarg in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+    except (TypeError, ValueError):
+        return False
+
+
 def _call_ast_lock(
     ast_lock_fn: Callable[..., dict[str, Any]],
     source: str,
@@ -124,14 +133,8 @@ def _call_ast_lock(
     specification: dict[str, Any],
     timeout_seconds: int,
 ) -> dict[str, Any]:
-    try:
-        sig = inspect.signature(ast_lock_fn)
-        if "timeout_seconds" in sig.parameters or any(
-            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-        ):
-            return ast_lock_fn(source, specification=specification, timeout_seconds=timeout_seconds)
-    except (TypeError, ValueError):
-        pass
+    if _supports_kwarg(ast_lock_fn, "timeout_seconds"):
+        return ast_lock_fn(source, specification=specification, timeout_seconds=timeout_seconds)
     return ast_lock_fn(source, specification=specification)
 
 
@@ -241,7 +244,6 @@ def detect_contract_drift(approved_spec: dict[str, Any], generated_spec: Any) ->
                     drifts.append(f"interface altered from '{app_iface}' to '{gen_iface}'")
 
     prose_scalars = (
-        "output_contract",
         "performance_requirements",
     )
     for field in prose_scalars:
@@ -254,6 +256,7 @@ def detect_contract_drift(approved_spec: dict[str, Any], generated_spec: Any) ->
                 drifts.append(f"{field} differs from approved specification ('{approved_spec.get(field)}' vs '{gen_dict.get(field)}')")
 
     expr_scalars = (
+        "output_contract",
         "input_domain",
         "memory_constraints",
         "time_constraints",
@@ -966,13 +969,13 @@ def _collect_all_requested_checks(
     can_run_tests = checks["status"] in {"PASS", "COMPILE_ONLY", "RUN_FAILED"}
 
     if supplied_cases and can_run_tests:
+        unit_kw: dict[str, Any] = {
+            "timeout_seconds": min(max(1, int(job_deadline - time.monotonic())), 45),
+        }
+        if _supports_kwarg(unit_fn, "deadline_monotonic"):
+            unit_kw["deadline_monotonic"] = job_deadline
         try:
-            unit_res = unit_fn(
-                specification_json,
-                source,
-                supplied_cases,
-                timeout_seconds=min(max(1, int(job_deadline - time.monotonic())), 45),
-            )
+            unit_res = unit_fn(specification_json, source, supplied_cases, **unit_kw)
         except TestOracleError as exc:
             unit_res = {"mode": "unit", "status": "UNSUPPORTED", "reason": str(exc), "case_results": []}
         unit_res = stamp_check_result("unit", unit_res, source_sha256=source_sha, specification_sha256=spec_sha)
@@ -982,12 +985,13 @@ def _collect_all_requested_checks(
             executed_checks.append("unit_tests")
 
     if "boundary" in planned_names and isolated and boundary_fn is not None and can_run_tests and (job_deadline - time.monotonic()) > 10:
+        bnd_kw: dict[str, Any] = {
+            "timeout_seconds": min(max(1, int(job_deadline - time.monotonic())), 25),
+        }
+        if _supports_kwarg(boundary_fn, "deadline_monotonic"):
+            bnd_kw["deadline_monotonic"] = job_deadline
         try:
-            bnd_res = boundary_fn(
-                specification_json,
-                source,
-                timeout_seconds=min(max(1, int(job_deadline - time.monotonic())), 25),
-            )
+            bnd_res = boundary_fn(specification_json, source, **bnd_kw)
         except TestOracleError as exc:
             bnd_res = {"mode": "boundary", "status": "UNSUPPORTED", "reason": str(exc)}
         bnd_res = stamp_check_result("boundary", bnd_res, source_sha256=source_sha, specification_sha256=spec_sha)
@@ -1004,16 +1008,15 @@ def _collect_all_requested_checks(
         rem_prop = int(job_deadline - time.monotonic())
         if rem_prop > 5:
             bounds = [r.model_dump() for r in payload.parameter_ranges]
+            prop_kw: dict[str, Any] = {
+                "mode": prop_key,
+                "reference_expression": payload.differential_reference,
+                "timeout_seconds": min(max(1, rem_prop), 45),
+            }
+            if _supports_kwarg(prop_fn, "deadline_monotonic"):
+                prop_kw["deadline_monotonic"] = job_deadline
             try:
-                prop_res = prop_fn(
-                    specification_json,
-                    source,
-                    bounds,
-                    payload.property_expression,
-                    mode=prop_key,
-                    reference_expression=payload.differential_reference,
-                    timeout_seconds=min(max(1, rem_prop), 45),
-                )
+                prop_res = prop_fn(specification_json, source, bounds, payload.property_expression, **prop_kw)
             except TestOracleError as exc:
                 prop_res = {"mode": prop_key, "status": "UNSUPPORTED", "reason": str(exc)}
         else:
@@ -1148,14 +1151,14 @@ def _execute_planned_extras(
             if rem_mut > 15:
                 try:
                     mut_limit = min(int(getattr(ver_cfg, "mutation_default_limit", 10)), 25)
-                    mut_res = mutation_fn(
-                        specification_json,
-                        source,
-                        supplied_cases,
-                        limit=mut_limit,
-                        time_budget_seconds=min(25, max(5, rem_mut)),
-                        timeout_seconds=15,
-                    )
+                    mut_kw: dict[str, Any] = {
+                        "limit": mut_limit,
+                        "time_budget_seconds": min(25, max(5, rem_mut)),
+                        "timeout_seconds": 15,
+                    }
+                    if _supports_kwarg(mutation_fn, "deadline_monotonic"):
+                        mut_kw["deadline_monotonic"] = job_deadline
+                    mut_res = mutation_fn(specification_json, source, supplied_cases, **mut_kw)
                 except TestOracleError as exc:
                     mut_res = {"mode": "mutation", "status": "UNSUPPORTED", "reason": str(exc)}
             else:
@@ -1487,8 +1490,11 @@ def execute_verification_pipeline(
                 return {"status": "BLOCKED", "reason": "Cancelled during repair verification."}
             rem = max(1, min(30, int(job_deadline - time.monotonic())))
             if supplied_cases:
+                u_kw: dict[str, Any] = {"timeout_seconds": rem}
+                if _supports_kwarg(unit_fn, "deadline_monotonic"):
+                    u_kw["deadline_monotonic"] = job_deadline
                 try:
-                    base_res = unit_fn(specification_json, candidate_src, supplied_cases, timeout_seconds=rem)
+                    base_res = unit_fn(specification_json, candidate_src, supplied_cases, **u_kw)
                 except TestOracleError as exc:
                     base_res = {"status": "UNSUPPORTED", "reason": str(exc)}
             else:
@@ -1506,24 +1512,26 @@ def execute_verification_pipeline(
             cand_bnd = None
             if had_boundary and isolated and boundary_fn is not None:
                 rem_b = max(1, min(20, int(job_deadline - time.monotonic())))
+                b_kw: dict[str, Any] = {"timeout_seconds": rem_b}
+                if _supports_kwarg(boundary_fn, "deadline_monotonic"):
+                    b_kw["deadline_monotonic"] = job_deadline
                 try:
-                    cand_bnd = boundary_fn(specification_json, candidate_src, timeout_seconds=rem_b)
+                    cand_bnd = boundary_fn(specification_json, candidate_src, **b_kw)
                 except TestOracleError as exc:
                     cand_bnd = {"mode": "boundary", "status": "UNSUPPORTED", "reason": str(exc)}
             cand_prop = None
             if had_prop:
                 bounds = [r.model_dump() for r in payload.parameter_ranges]
                 rem_p = max(1, min(30, int(job_deadline - time.monotonic())))
+                p_kw: dict[str, Any] = {
+                    "mode": prop_key,
+                    "reference_expression": payload.differential_reference,
+                    "timeout_seconds": rem_p,
+                }
+                if _supports_kwarg(prop_fn, "deadline_monotonic"):
+                    p_kw["deadline_monotonic"] = job_deadline
                 try:
-                    cand_prop = prop_fn(
-                        specification_json,
-                        candidate_src,
-                        bounds,
-                        payload.property_expression,
-                        mode=prop_key,
-                        reference_expression=payload.differential_reference,
-                        timeout_seconds=rem_p,
-                    )
+                    cand_prop = prop_fn(specification_json, candidate_src, bounds, payload.property_expression, **p_kw)
                 except TestOracleError as exc:
                     cand_prop = {"mode": prop_key, "status": "UNSUPPORTED", "reason": str(exc)}
 

@@ -6,7 +6,7 @@ import os
 import platform
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from dotenv import dotenv_values
@@ -69,8 +69,8 @@ class SpeculativeConfig(BaseModel):
 
 class ModelConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    runtime: str = "llama.cpp"
-    host: str = "127.0.0.1"
+    runtime: Literal["llama.cpp"] = "llama.cpp"
+    host: Literal["127.0.0.1"] = "127.0.0.1"
     port: int = Field(default=8081, ge=1024, le=65535)
     context_size: int = Field(default=8192, ge=512, le=131_072)
     threads: int = Field(default=6, ge=1, le=64)

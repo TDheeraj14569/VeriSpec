@@ -565,11 +565,15 @@ def _dependency_signature(
     root_resolved = root.resolve()
     visited_headers: set[Path] = {file_path.resolve()}
     defined_macros, undefined_macros = _parse_macro_flags(compile_flags)
+    macro_key = (tuple(sorted(defined_macros.items())), tuple(sorted(undefined_macros)))
     queue: deque[tuple[Path, list[str]]] = deque([(file_path, includes)])
     total_dep_bytes = 0
     deps_complete = True
-    header_cache: dict[Path, tuple[str, list[str], int]] = (
+    header_cache: dict[tuple[Path, Any], tuple[str, list[str], int]] = (
         repo_dep_state.setdefault("cache", {}) if repo_dep_state is not None else {}
+    )
+    raw_file_cache: dict[Path, tuple[str, str, int]] = (
+        repo_dep_state.setdefault("raw_cache", {}) if repo_dep_state is not None else {}
     )
 
     while queue:
@@ -598,7 +602,7 @@ def _dependency_signature(
                     rel_key = resolved.relative_to(root_resolved).as_posix()
                 except ValueError:
                     rel_key = str(resolved)
-                cached_entry = header_cache.get(resolved)
+                cached_entry = header_cache.get((resolved, macro_key))
                 if cached_entry is not None:
                     h_sha, sub_includes, header_size = cached_entry
                     if total_dep_bytes + header_size > _MAX_DEP_TOTAL_BYTES:
@@ -608,43 +612,55 @@ def _dependency_signature(
                     total_dep_bytes += header_size
                     header_hashes[rel_key] = h_sha
                 else:
-                    try:
-                        header_size = resolved.stat().st_size
-                    except OSError:
-                        deps_complete = False
-                        header_hashes[rel_key] = "__UNREADABLE__"
-                        break
-                    if header_size > _MAX_DEP_HEADER_BYTES:
-                        deps_complete = False
-                        header_hashes[rel_key] = f"__OVERSIZED_{header_size}__"
-                        break
-                    if total_dep_bytes + header_size > _MAX_DEP_TOTAL_BYTES:
-                        deps_complete = False
-                        header_hashes[rel_key] = "__TOTAL_DEP_BYTES_EXCEEDED__"
-                        break
-                    if repo_dep_state is not None and repo_dep_state.get("bytes", 0) + header_size > _MAX_REPO_DEP_TOTAL_BYTES:
-                        deps_complete = False
-                        header_hashes[rel_key] = "__REPO_DEP_BYTES_EXCEEDED__"
-                        break
-                    try:
-                        raw = resolved.read_bytes()
-                    except OSError:
-                        deps_complete = False
-                        header_hashes[rel_key] = "__UNREADABLE__"
-                        break
-                    if repo_dep_state is not None:
-                        repo_dep_state["bytes"] = repo_dep_state.get("bytes", 0) + len(raw)
-                        repo_dep_state["reads"] = repo_dep_state.get("reads", 0) + 1
-                    total_dep_bytes += len(raw)
-                    h_sha = hashlib.sha256(raw).hexdigest()
-                    header_hashes[rel_key] = h_sha
+                    cached_raw = raw_file_cache.get(resolved)
+                    if cached_raw is not None:
+                        h_sha, raw_text, header_size = cached_raw
+                        if total_dep_bytes + header_size > _MAX_DEP_TOTAL_BYTES:
+                            deps_complete = False
+                            header_hashes[rel_key] = "__TOTAL_DEP_BYTES_EXCEEDED__"
+                            break
+                        total_dep_bytes += header_size
+                        header_hashes[rel_key] = h_sha
+                    else:
+                        try:
+                            header_size = resolved.stat().st_size
+                        except OSError:
+                            deps_complete = False
+                            header_hashes[rel_key] = "__UNREADABLE__"
+                            break
+                        if header_size > _MAX_DEP_HEADER_BYTES:
+                            deps_complete = False
+                            header_hashes[rel_key] = f"__OVERSIZED_{header_size}__"
+                            break
+                        if total_dep_bytes + header_size > _MAX_DEP_TOTAL_BYTES:
+                            deps_complete = False
+                            header_hashes[rel_key] = "__TOTAL_DEP_BYTES_EXCEEDED__"
+                            break
+                        if repo_dep_state is not None and repo_dep_state.get("bytes", 0) + header_size > _MAX_REPO_DEP_TOTAL_BYTES:
+                            deps_complete = False
+                            header_hashes[rel_key] = "__REPO_DEP_BYTES_EXCEEDED__"
+                            break
+                        try:
+                            raw = resolved.read_bytes()
+                        except OSError:
+                            deps_complete = False
+                            header_hashes[rel_key] = "__UNREADABLE__"
+                            break
+                        if repo_dep_state is not None:
+                            repo_dep_state["bytes"] = repo_dep_state.get("bytes", 0) + len(raw)
+                            repo_dep_state["reads"] = repo_dep_state.get("reads", 0) + 1
+                        total_dep_bytes += len(raw)
+                        h_sha = hashlib.sha256(raw).hexdigest()
+                        raw_text = raw.decode("utf-8", errors="replace")
+                        raw_file_cache[resolved] = (h_sha, raw_text, len(raw))
+                        header_hashes[rel_key] = h_sha
+                        header_size = len(raw)
                     _, sub_includes = _scan_cpp_lexical(
-                        raw.decode("utf-8", errors="replace"),
+                        raw_text,
                         defined_macros=defined_macros,
                         undefined_macros=undefined_macros,
                     )
-                    if not defined_macros and not undefined_macros:
-                        header_cache[resolved] = (h_sha, sub_includes, len(raw))
+                    header_cache[(resolved, macro_key)] = (h_sha, sub_includes, header_size)
                 if sub_includes:
                     if len(queue) >= _MAX_DEP_QUEUE:
                         deps_complete = False
@@ -925,9 +941,10 @@ def index_repository(
         native_records = []
         if native_tool and ast_result is None and native_attempts < max_native_files and time.monotonic() < native_deadline:
             native_attempts += 1
+            rem_native = max(0.2, min(5.0, native_deadline - time.monotonic()))
             try:
                 completed = subprocess.run([str(native_tool), str(path)], capture_output=True, text=True,
-                                           timeout=5, check=False, shell=False)
+                                           timeout=rem_native, check=False, shell=False)
                 if completed.returncode == 0:
                     native_records = [json.loads(line) for line in completed.stdout.splitlines() if line.startswith("{")]
                     native_names = [item["name"].split("::")[-1] for item in native_records

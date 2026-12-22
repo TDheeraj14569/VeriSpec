@@ -15,24 +15,24 @@ class StrictModel(BaseModel):
 class SpecCreate(StrictModel):
     title: str = Field(min_length=1, max_length=200)
     description: str = Field(min_length=1, max_length=20_000)
-    language: str = "C++"
-    language_standard: str = "C++17"
-    function_name: str | None = None
-    interface: str | None = None
+    language: str = Field(default="C++", max_length=64)
+    language_standard: str = Field(default="C++17", max_length=64)
+    function_name: str | None = Field(default=None, max_length=200)
+    interface: str | None = Field(default=None, max_length=500)
     parameter_types: list[str] = Field(default_factory=list, max_length=64)
-    return_type: str | None = None
-    input_domain: str | None = None
-    output_contract: str | None = None
+    return_type: str | None = Field(default=None, max_length=200)
+    input_domain: str | None = Field(default=None, max_length=2000)
+    output_contract: str | None = Field(default=None, max_length=4000)
     preconditions: list[str] = Field(default_factory=list, max_length=100)
     postconditions: list[str] = Field(default_factory=list, max_length=100)
     invariants: list[str] = Field(default_factory=list, max_length=100)
     edge_cases: list[str] = Field(default_factory=list, max_length=100)
     error_conditions: list[str] = Field(default_factory=list, max_length=100)
-    memory_constraints: str | None = None
-    time_constraints: str | None = None
-    performance_requirements: str | None = None
-    complexity_constraints: str | None = None
-    concurrency_constraints: str | None = None
+    memory_constraints: str | None = Field(default=None, max_length=2000)
+    time_constraints: str | None = Field(default=None, max_length=2000)
+    performance_requirements: str | None = Field(default=None, max_length=2000)
+    complexity_constraints: str | None = Field(default=None, max_length=2000)
+    concurrency_constraints: str | None = Field(default=None, max_length=2000)
     existing_api_constraints: list[str] = Field(default_factory=list, max_length=100)
     user_assumptions: list[str] = Field(default_factory=list, max_length=100)
     model_assumptions: list[str] = Field(default_factory=list, max_length=100)
@@ -40,7 +40,25 @@ class SpecCreate(StrictModel):
     ambiguity_items: list[str] = Field(default_factory=list, max_length=100)
     source_references: list[str] = Field(default_factory=list, max_length=200)
     user_confirmed_decisions: list[str | dict[str, Any]] = Field(default_factory=list, max_length=100)
-    origin: str = "user"
+    origin: str = Field(default="user", max_length=64)
+
+    @field_validator("parameter_types")
+    @classmethod
+    def bounded_parameter_types(cls, value: list[str]) -> list[str]:
+        if any(len(item) > 200 for item in value):
+            raise ValueError("Each parameter type must be at most 200 characters.")
+        return value
+
+    @field_validator(
+        "preconditions", "postconditions", "invariants", "edge_cases", "error_conditions",
+        "existing_api_constraints", "user_assumptions", "model_assumptions",
+        "unspecified_requirements", "ambiguity_items", "source_references",
+    )
+    @classmethod
+    def bounded_spec_list_items(cls, value: list[str]) -> list[str]:
+        if any(len(item) > 2000 for item in value):
+            raise ValueError("Each specification list item must be at most 2000 characters.")
+        return value
 
     @field_validator("origin")
     @classmethod
@@ -119,11 +137,11 @@ class EvidenceCreate(StrictModel):
     node_type: EvidenceType
     content: str = Field(min_length=1, max_length=20_000)
     source: str = Field(min_length=1, max_length=1000)
-    source_path: str | None = None
-    line_reference: str | None = None
-    version: str | None = None
-    origin: str
-    validation_state: str = "UNVERIFIED"
+    source_path: str | None = Field(default=None, max_length=1000)
+    line_reference: str | None = Field(default=None, max_length=200)
+    version: str | None = Field(default=None, max_length=200)
+    origin: str = Field(min_length=1, max_length=64)
+    validation_state: str = Field(default="UNVERIFIED", max_length=64)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("metadata")
@@ -168,12 +186,12 @@ class EvidenceValidationRequest(StrictModel):
 
 
 class RelationshipCreate(StrictModel):
-    source_node: str
-    target_node: str
+    source_node: str = Field(min_length=1, max_length=128)
+    target_node: str = Field(min_length=1, max_length=128)
     relationship_type: RelationType
     justification: str = Field(min_length=1, max_length=4000)
-    evidence_reference: str | None = None
-    validation_state: str = "UNVERIFIED"
+    evidence_reference: str | None = Field(default=None, max_length=1000)
+    validation_state: str = Field(default="UNVERIFIED", max_length=64)
 
     @field_validator("validation_state")
     @classmethod
@@ -186,11 +204,11 @@ class RelationshipCreate(StrictModel):
 class FaultContaminationRequest(StrictModel):
     buggy_compile: bool
     corrected_compile: bool
-    test_on_buggy: str
-    test_on_corrected: str
+    test_on_buggy: str = Field(min_length=1, max_length=64)
+    test_on_corrected: str = Field(min_length=1, max_length=64)
     exercises_relevant_behavior: bool
-    independent_contract_node_id: str | None = None
-    specification_id: str | None = None
+    independent_contract_node_id: str | None = Field(default=None, max_length=128)
+    specification_id: str | None = Field(default=None, max_length=128)
 
 
 class UnitTestCase(StrictModel):
@@ -200,14 +218,53 @@ class UnitTestCase(StrictModel):
     atol: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
     rtol: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
 
+    @model_validator(mode="after")
+    def bounded_case_payload(self) -> UnitTestCase:
+        import json
+
+        def _check_val(val: Any, ctx: str) -> None:
+            if isinstance(val, str):
+                if len(val.encode("utf-8")) > 65_536:
+                    raise ValueError(f"Test {ctx} string exceeds 64 KB limit.")
+            elif isinstance(val, list):
+                if len(val) > 4096:
+                    raise ValueError(f"Test {ctx} vector exceeds 4096 element limit.")
+                for item in val:
+                    if isinstance(item, list):
+                        raise ValueError(f"Nested arrays inside vector {ctx} are unsupported.")
+                    if isinstance(item, str) and len(item.encode("utf-8")) > 65_536:
+                        raise ValueError(f"Element string inside test {ctx} exceeds 64 KB limit.")
+
+        for arg in self.arguments:
+            _check_val(arg, "argument")
+        _check_val(self.expected, "expected")
+        encoded = json.dumps({"arguments": self.arguments, "expected": self.expected}, ensure_ascii=False, allow_nan=True)
+        if len(encoded.encode("utf-8")) > 262_144:
+            raise ValueError("Serialized unit test case exceeds 256 KB limit.")
+        return self
+
+
+def validate_unique_case_ids(cases: list[UnitTestCase]) -> list[UnitTestCase]:
+    seen: set[str] = set()
+    for c in cases:
+        if c.case_id in seen:
+            raise ValueError(f"Duplicate test case_id: {c.case_id!r}.")
+        seen.add(c.case_id)
+    return cases
+
 
 class UnitSuiteRequest(StrictModel):
-    specification_id: str
+    specification_id: str = Field(min_length=1, max_length=128)
     source: str = Field(min_length=1, max_length=100_000)
     cases: list[UnitTestCase] = Field(min_length=1, max_length=500)
     timeout_seconds: int = Field(default=30, ge=1, le=120)
     minimize_failures: bool = True
     minimization_budget: int = Field(default=80, ge=1, le=500)
+
+    @field_validator("cases")
+    @classmethod
+    def unique_unit_cases(cls, value: list[UnitTestCase]) -> list[UnitTestCase]:
+        return validate_unique_case_ids(value)
 
 
 class IntegerRange(StrictModel):
@@ -319,12 +376,17 @@ class ProofCraftRequest(StrictModel):
 
 
 class RepairRequest(StrictModel):
-    specification_id: str
+    specification_id: str = Field(min_length=1, max_length=128)
     source: str = Field(min_length=1, max_length=100_000)
     cases: list[UnitTestCase] = Field(min_length=1, max_length=100)
     max_attempts: int = Field(default=3, ge=1, le=3)
     timeout_seconds: int = Field(default=30, ge=1, le=120)
     minimize_failures: bool = True
+
+    @field_validator("cases")
+    @classmethod
+    def unique_repair_cases(cls, value: list[UnitTestCase]) -> list[UnitTestCase]:
+        return validate_unique_case_ids(value)
 
 
 class RepairCandidate(StrictModel):
@@ -359,6 +421,11 @@ class JobCreate(StrictModel):
     parameter_ranges: list[IntegerRange] = Field(default_factory=list, max_length=32)
     differential_reference: str | None = Field(default=None, max_length=1024)
     formal_property: ProofCraftRequest | None = None
+
+    @field_validator("verification_cases")
+    @classmethod
+    def unique_verification_cases(cls, value: list[UnitTestCase]) -> list[UnitTestCase]:
+        return validate_unique_case_ids(value)
 
     @field_validator("evidence_ids")
     @classmethod

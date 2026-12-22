@@ -125,12 +125,24 @@ def extract_claim_signature(node: dict[str, Any]) -> ClaimSignature:
         "strict_increasing": r"\bstrictly increasing\b",
         "nondecreasing": r"\bnon[- ]?decreasing\b",
         "duplicates_preserve": r"\b(?:preserve|keep|include)s?\s+duplicates?\b",
-        "duplicates_reject": r"\b(?:remove|deduplicate|reject)s?\s+duplicates?\b|\bno\s+duplicates?\b|\bmust\s+be\s+(?:distinct|unique)\b",
+        "duplicates_reject": (
+            r"\b(?:remove|deduplicate|reject)s?\s+duplicates?\b"
+            r"|\bdeduplicates?\b"
+            r"|\b(?:no|without)\s+duplicates?\b"
+            r"|\bmust\s+not\s+(?:contain|have|allow)\s+duplicates?\b"
+            r"|\bmust\s+be\s+(?:distinct|unique)\b"
+        ),
         "negative_allowed": r"\bnegative\s+(?:values?|numbers?|inputs?)\s+(?:are\s+)?(?:valid|allowed|supported)\b",
-        "nonnegative_only": r"\bnon[- ]?negative\s+only\b|\bmust\s+be\s*>=\s*0\b|\binputs?\s+in\s+\[0\s*,",
+        "nonnegative_only": (
+            r"\bnon[- ]?negative\s+only\b|\bmust\s+be\s*>=\s*0\b|\binputs?\s+in\s+\[0\s*,"
+            r"|\bnegative\s+(?:values?|numbers?|inputs?)\s+(?:are\s+)?(?:not\s+(?:valid|allowed|supported|permitted)|disallowed|rejected|forbidden)\b"
+        ),
         "floor_div": r"\bfloor\s+division\b|\btoward\s+negative\s+infinity\b",
         "trunc_div": r"\btruncat(?:e|ing)\s+toward\s+zero\b",
-        "no_throw": r"\bnever\s+throws?\b|\bno\s+exceptions?\b",
+        "no_throw": (
+            r"\bnever\s+throws?\b|\bno\s+exceptions?\b"
+            r"|\b(?:does|do|must|will|shall)\s+not\s+throw(?:\s+(?:an?\s+)?(?:std::\w+|exceptions?))?\b"
+        ),
         "throws": r"\bthrows?\s+(?:an?\s+)?(?:std::|exceptions?|invalid_argument|out_of_range)\b",
     }
     negated_flip = {
@@ -144,18 +156,21 @@ def extract_claim_signature(node: dict[str, Any]) -> ClaimSignature:
         "negative_allowed": "nonnegative_only",
         "nonnegative_only": "negative_allowed",
     }
+    self_negated_tags = {"duplicates_reject", "no_throw", "nonnegative_only"}
     for tag, pattern in tag_patterns.items():
         for m_tag in re.finditer(pattern, text):
             prefix = text[max(0, m_tag.start() - 60):m_tag.start()]
-            # Check negation in the immediate preceding phrase ONLY (never trigger on "no" inside "no duplicates" / "no exceptions").
+            # Check negation in the immediate preceding phrase ONLY (never trigger on "not only"/"not just" or self-negating patterns).
             local_prefix = re.split(r"[:,;.]|\b(?:and|but|while|whereas)\b", prefix)[-1]
+            # Strip non-negating intensifiers like "not only" / "not just" / "not merely" before negation check.
+            cleaned_prefix = re.sub(r"\bnot\s+(?:only|just|merely)\b", "", local_prefix)
             span_has_negation = (
-                tag not in {"duplicates_reject", "no_throw"}
+                tag not in self_negated_tags
                 and bool(_CLAUSE_ANY_NEGATION_RE.search(m_tag.group(0)))
             )
             is_negated = bool(
-                _CLAUSE_NEGATION_RE.search(local_prefix)
-                or _CLAUSE_ANY_NEGATION_RE.search(local_prefix)
+                _CLAUSE_NEGATION_RE.search(cleaned_prefix)
+                or _CLAUSE_ANY_NEGATION_RE.search(cleaned_prefix)
                 or span_has_negation
             )
             if is_negated:

@@ -119,8 +119,8 @@ class AuditDeepEngineRegressionTests(unittest.TestCase):
         self.assertIn("vs_arg0_0", prop_harness)
         self.assertIn(nonce, prop_harness)
 
-        fake_pass = {"status": "PASS", "stdout": "", "stderr": "", "elapsed_seconds": 0.01}
-        with mock.patch("verispec.testoracle.verify_cpp_translation_units", return_value=fake_pass):
+        fake_pass = {"status": "PASS", "stdout": "", "stderr": "", "result_stream": "", "elapsed_seconds": 0.01}
+        with mock.patch("verispec.testoracle.verify_cpp_isolated_worker", return_value=fake_pass):
             prop_res = run_generated_property_suite(
                 spec, src, [{"minimum": 0, "maximum": 10}], "result == arg0", examples=5
             )
@@ -543,6 +543,22 @@ class AuditDeepEngineRegressionTests(unittest.TestCase):
                 final_job = client.get(f"/api/v1/jobs/{resp.json()['job_id']}").json()
                 self.assertEqual(final_job["state"], "CANCELLED")
                 self.assertEqual(final_job["result"]["receipt"]["status"], "CANCELLED")
+
+    def test_pre_worker_created_job_cancel_transitions_to_cancelled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(Path(tmp) / "pre_cancel.sqlite3")
+            with TestClient(app) as client:
+                with app.state.database.connect() as conn:
+                    conn.execute(
+                        "INSERT INTO jobs(id, state, request_json, result_json, created_at, updated_at) VALUES(?,?,?,?,?,?)",
+                        ("job-created-1", "CREATED", json.dumps({"request": "add"}), None, "2026-12-21T00:00:00Z", "2026-12-21T00:00:00Z"),
+                    )
+                res = client.post("/api/v1/jobs/job-created-1/cancel")
+                self.assertEqual(res.status_code, 200, res.text)
+                self.assertEqual(res.json()["state"], "CANCELLED")
+                job = client.get("/api/v1/jobs/job-created-1").json()
+                self.assertEqual(job["state"], "CANCELLED")
+                self.assertEqual(job["result"]["receipt"]["status"], "CANCELLED")
 
     def test_mutation_excludes_inconclusive_and_compile_timeout_from_kills(self):
         spec = {"function_name": "add_one", "parameter_types": ["int"], "return_type": "int"}

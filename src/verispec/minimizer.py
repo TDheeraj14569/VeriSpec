@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import math
 import time
 from collections.abc import Callable, Iterator
@@ -13,40 +14,55 @@ def _shrinks(value: Any) -> Iterator[Any]:
             yield False
         return
     if isinstance(value, int):
-        candidates = {0, 1 if value > 0 else -1}
+        if value == 0:
+            return
+        candidates = {0}
+        if abs(value) > 1:
+            candidates.add(1 if value > 0 else -1)
+        elif value == -1:
+            candidates.add(1)
         magnitude = abs(value)
         while magnitude > 1:
             magnitude //= 2
             candidates.add(magnitude if value >= 0 else -magnitude)
-        if value >= 0:
+        if value > 0:
             candidates.update(value - (value // divisor) for divisor in (4, 8, 16, 32) if value // divisor)
         else:
             candidates.update(value + (abs(value) // divisor) for divisor in (4, 8, 16, 32) if abs(value) // divisor)
-        for candidate in sorted(candidates, key=lambda item: (abs(item), item)):
-            if candidate != value:
+        current_key = (abs(value), 1 if value < 0 else 0, value)
+        for candidate in sorted(candidates, key=lambda item: (abs(item), 1 if item < 0 else 0, item)):
+            cand_key = (abs(candidate), 1 if candidate < 0 else 0, candidate)
+            if cand_key < current_key:
                 yield candidate
         return
     if isinstance(value, float) and math.isfinite(value):
         if value == 0.0:
             return
-        candidates_f = [0.0]
+        candidates_f = [0.0, float(math.trunc(value)), float(round(value))]
         if abs(value) > 1.0:
             candidates_f.append(-1.0 if value < 0 else 1.0)
         half = value / 2.0
         if math.isfinite(half) and abs(half) < abs(value):
             candidates_f.append(half)
         for f_cand in candidates_f:
-            if f_cand != value and math.isfinite(f_cand) and abs(f_cand) < abs(value):
+            if (
+                f_cand != value
+                and math.isfinite(f_cand)
+                and (abs(f_cand) < abs(value) or (abs(f_cand) == abs(value) and value < 0 and f_cand > 0))
+            ):
                 yield f_cand
         return
     if isinstance(value, str):
-        if value:
-            yield ""
+        if not value:
+            return
+        yield ""
         size = len(value)
         chunk = max(1, size // 2)
         while chunk:
             for start in range(0, size, chunk):
-                yield value[:start] + value[min(size, start + chunk):]
+                sub_list = value[:start] + value[min(size, start + chunk):]
+                if len(sub_list) < size:
+                    yield sub_list
             chunk //= 2
         return
     if isinstance(value, list):
@@ -56,7 +72,9 @@ def _shrinks(value: Any) -> Iterator[Any]:
         chunk = max(1, size // 2)
         while chunk:
             for start in range(0, size, chunk):
-                yield value[:start] + value[min(size, start + chunk):]
+                sub_items = value[:start] + value[min(size, start + chunk):]
+                if len(sub_items) < size:
+                    yield sub_items
             chunk //= 2
         for index, item in enumerate(value):
             for smaller in _shrinks(item):
@@ -85,7 +103,7 @@ def _ddmin_sequence(
         if len(slices) > 1:
             for sub in slices:
                 if attempts >= attempt_budget:
-                    break
+                    return current, attempts, True
                 if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
                     return current, attempts, True
                 candidate = copy.deepcopy(current)
@@ -97,13 +115,15 @@ def _ddmin_sequence(
                     n = 2
                     reduced = True
                     break
+        if attempts >= attempt_budget:
+            return current, attempts, True
         if reduced:
             continue
         # Try removing each chunk (complement slices).
         if len(slices) > 2:
             for i in range(len(slices)):
                 if attempts >= attempt_budget:
-                    break
+                    return current, attempts, True
                 if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
                     return current, attempts, True
                 complement = seq[:0].join(slices[:i] + slices[i + 1:]) if isinstance(seq, str) else [
@@ -118,12 +138,14 @@ def _ddmin_sequence(
                     n = max(n - 1, 2)
                     reduced = True
                     break
+        if attempts >= attempt_budget:
+            return current, attempts, True
         if reduced:
             continue
         if n >= len(seq):
             break
         n = min(len(seq), n * 2)
-    return current, attempts, False
+    return current, attempts, (attempts >= attempt_budget and len(seq) >= 2)
 
 
 def minimize_test_case(
@@ -194,6 +216,7 @@ def minimize_test_case(
 
     used_ddmin = False
     budget_exhausted = False
+    visited_states: set[str] = {json.dumps(current["arguments"], sort_keys=True, default=str)}
     for argument_index in range(len(arguments)):
         if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
             budget_exhausted = True
@@ -204,32 +227,33 @@ def minimize_test_case(
                 current, argument_index, failure_class, _bound_probe, attempt_budget, attempts,
                 deadline_monotonic=deadline_monotonic,
             )
+            visited_states.add(json.dumps(current["arguments"], sort_keys=True, default=str))
             if recompute_expected is not None and isinstance(current.get("arguments"), list):
                 current["expected"] = recompute_expected(list(current["arguments"]))
             if dd_exhausted:
                 budget_exhausted = True
                 break
         improved = True
-        while improved and attempts < attempt_budget:
+        while improved:
             improved = False
             value = current["arguments"][argument_index]
-            seen = set()
             for candidate_value in _shrinks(value):
                 if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
                     budget_exhausted = True
                     break
-                key = repr(candidate_value)
-                if key in seen:
-                    continue
-                seen.add(key)
                 candidate = copy.deepcopy(current)
                 candidate["arguments"][argument_index] = candidate_value
+                state_key = json.dumps(candidate["arguments"], sort_keys=True, default=str)
+                if state_key in visited_states:
+                    continue
+                if attempts >= attempt_budget:
+                    budget_exhausted = True
+                    break
+                visited_states.add(state_key)
                 attempts += 1
                 if _probe_with_oracle(candidate) == failure_class:
                     current = candidate
                     improved = True
-                    break
-                if attempts >= attempt_budget:
                     break
             if budget_exhausted:
                 break
@@ -251,8 +275,8 @@ def minimize_test_case(
         "method": "ddmin+value_shrink" if used_ddmin else "value_shrink",
         "elapsed_seconds": time.perf_counter() - started,
         "minimality": (
-            "Minimization halted when overall job deadline expired; partial reduced witness retained if found."
+            "Minimization halted before exhausting shrink candidates (attempt_budget or deadline reached); partial witness retained without minimality guarantee."
             if budget_exhausted
-            else "Verified delta-debugged reduction (re-probed after every step); 1-minimality holds only up to attempt_budget."
+            else "Verified delta-debugged reduction (re-probed after every step); 1-minimality verified across generated shrink candidates."
         ),
     }

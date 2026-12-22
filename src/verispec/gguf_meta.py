@@ -129,6 +129,9 @@ def inspect_gguf_file(path: str | Path) -> dict[str, Any]:
         if not scan_complete:
             return {
                 "compatible": False,
+                "format_valid": True,
+                "metadata_complete": False,
+                "inference_ready": False,
                 "metadata_status": "INSUFFICIENT_METADATA",
                 "missing_metadata": missing_meta,
                 "reason": (
@@ -148,6 +151,17 @@ def inspect_gguf_file(path: str | Path) -> dict[str, Any]:
             }
         return {
             "compatible": True,
+            "format_valid": True,
+            "metadata_complete": not bool(missing_meta),
+            "inference_ready": bool(
+                not missing_meta
+                and isinstance(architecture, str)
+                and bool(architecture.strip())
+                and isinstance(tokenizer_model, str)
+                and bool(tokenizer_model.strip())
+                and isinstance(context_length, int)
+                and context_length > 0
+            ),
             "metadata_status": "INSUFFICIENT_METADATA" if missing_meta else "COMPLETE",
             "missing_metadata": missing_meta,
             "path": str(target),
@@ -168,4 +182,5 @@ def inspect_gguf_file(path: str | Path) -> dict[str, Any]:
             "metadata": metadata,
         }
     except (OSError, ValueError, struct.error) as exc:
-        return {"compatible": False, "reason": f"Invalid or unreadable GGUF file ({exc}).", "path": str(target)}
+        return {"compatible": False, "format_valid": False, "metadata_complete": False, "inference_ready": False,
+                "reason": f"Invalid or unreadable GGUF file ({exc}).", "path": str(target)}
