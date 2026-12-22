@@ -1627,6 +1627,36 @@ def verify_cpp_rapidcheck(
         ))
 
 
+_TSAN_SETARCH_CACHE: dict[tuple[str, str], bool] = {}
+
+
+def _tsan_no_aslr_prefix(bwrap: str) -> list[str]:
+    """Return ['.../setarch', '-R'] when supported inside bwrap so TSan runs cleanly under vm.mmap_rnd_bits=32."""
+    if platform.system() != "Linux":
+        return []
+    setarch_bin = shutil.which("setarch")
+    if not setarch_bin or not Path(setarch_bin).is_file():
+        return []
+    key = (bwrap, setarch_bin)
+    ok = _TSAN_SETARCH_CACHE.get(key)
+    if ok is None:
+        try:
+            probe = subprocess.run(
+                [
+                    bwrap, "--die-with-parent", "--unshare-all", "--cap-drop", "ALL", "--new-session",
+                    *ro_bind_system_usr_args(setarch_bin),
+                    "--dev", "/dev", "--proc", "/proc", "--chdir", "/",
+                    setarch_bin, "-R", "/bin/true",
+                ],
+                capture_output=True, text=True, timeout=5, shell=False, check=False,
+            )
+            ok = probe.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
+        _TSAN_SETARCH_CACHE[key] = ok
+    return [setarch_bin, "-R"] if ok else []
+
+
 def _verify_cpp_with_flags(
     source: str,
     extra_flags: list[str],
@@ -1738,10 +1768,11 @@ def _verify_cpp_with_flags(
         )
         if to_r or run_sec is None:
             return to_r or asdict(RunResult("TIMEOUT", "Sanitized runtime timed out.", sanitizer=sanitizer, timed_out_stage="runtime"))
+        run_cmd = [*(_tsan_no_aslr_prefix(bwrap) if sanitizer == "thread" else []), "/work/program"]
         rc, entered, err_kind = _run_sandboxed(
             bwrap,
             run_dir,
-            ["/work/program"],
+            run_cmd,
             stdout_path=out_path,
             stderr_path=err_path,
             timeout_seconds=run_sec,

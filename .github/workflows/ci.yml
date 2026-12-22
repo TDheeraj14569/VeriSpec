@@ -115,11 +115,17 @@ jobs:
           export VERISPEC_NATIVE_INDEXER="$(pwd)/build/linux/native/indexer/verispec-indexer"
           export VERISPEC_AST_LOCK_BIN="$(pwd)/build/linux/native/ast_lock/verispec-ast-lock"
           export VERISPEC_REQUIRE_NATIVE_TESTS=1
-          pytest -q -rs tests
-          python -m verispec.benchmark_validation
-          python -m verispec bench-oracletrust
-          python -m verispec config > /dev/null
-          python -m verispec hardware > /dev/null
+          set -o pipefail
+          {
+            pytest -q -rs tests
+            python -m verispec.benchmark_validation
+            python -m verispec bench-oracletrust
+            python -m verispec config > /dev/null
+            python -m verispec hardware > /dev/null
+          } 2>&1 | tee /tmp/linux_test_suite.log || {
+            tail -n 60 /tmp/linux_test_suite.log | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          }
 
       - name: Generate and upload CI audit summary artifact
         if: always()

@@ -699,6 +699,15 @@ class AuditFixesV4Tests(unittest.TestCase):
                 usr_local = sandbox.ro_bind_system_usr_args("/usr/local/bin/g++-custom")
                 self.assertIn("/usr/local/bin", usr_local)
         self.assertIn("[-Wunused-variable]", sandbox._extract_compiler_warnings("a.cpp:1: warning: unused [-Wunused-variable]")[0])
+        sandbox._TSAN_SETARCH_CACHE.clear()
+        with (
+            mock.patch("verispec.sandbox.platform.system", return_value="Linux"),
+            mock.patch("verispec.sandbox.shutil.which", return_value="/usr/bin/setarch"),
+            mock.patch("verispec.sandbox.Path.is_file", return_value=True),
+            mock.patch("verispec.sandbox.subprocess.run", return_value=SimpleNamespace(returncode=0)),
+        ):
+            self.assertEqual(sandbox._tsan_no_aslr_prefix("/usr/bin/bwrap"), ["/usr/bin/setarch", "-R"])
+        sandbox._TSAN_SETARCH_CACHE.clear()
 
         killed_pids: list[int] = []
 
