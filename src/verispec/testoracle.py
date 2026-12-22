@@ -1746,7 +1746,7 @@ def generate_mutations(source: str, *, limit: int = 50) -> list[Mutation]:
             other = "-1" if value == "0" else "0"
             mutations.append(Mutation(f"M{len(mutations)+1:04d}", "return_value", value, other, start, end))
         elif value == "return" and index + 2 < len(tokens) and tokens[index + 1][0] not in {"0", "1", ";"}:
-            stmt_end = next((tokens[j][2] for j in range(index + 1, min(len(tokens), index + 16)) if tokens[j][0] == ";"), None)
+            stmt_end = next((tokens[j][2] for j in range(index + 1, min(len(tokens), index + 64)) if tokens[j][0] == ";"), None)
             if stmt_end is not None:
                 original_expr = source[tokens[index + 1][1]:stmt_end - 1]
                 if original_expr.strip() and original_expr.strip() != "0":
@@ -1779,6 +1779,28 @@ def generate_mutations(source: str, *, limit: int = 50) -> list[Mutation]:
                 if len(mutations) >= limit:
                     break
             offset += len(line)
+
+    # Append non-equivalent relational inversions (< <-> >, <= <-> >=) after primary pass so ternary/clamp conditionals stay killable.
+    if len(mutations) < limit:
+        rel_inverse = {"<": ">", ">": "<", "<=": ">=", ">=": "<="}
+        brace_depth = 0
+        for index, (value, start, end) in enumerate(tokens):
+            if value == "{":
+                brace_depth += 1
+                continue
+            if value == "}":
+                brace_depth = max(0, brace_depth - 1)
+                continue
+            if brace_depth <= 0:
+                continue
+            prev_tok = tokens[index - 1][0] if index > 0 else ""
+            next_tok = tokens[index + 1][0] if index + 1 < len(tokens) else ""
+            if value in rel_inverse:
+                if value in {"<", ">"} and (prev_tok in template_names or next_tok in {";", ")", ">", ","}):
+                    continue
+                mutations.append(Mutation(f"M{len(mutations)+1:04d}", "relational", value, rel_inverse[value], start, end))
+                if len(mutations) >= limit:
+                    break
     return mutations
 
 

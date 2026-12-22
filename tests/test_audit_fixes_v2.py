@@ -750,6 +750,24 @@ class AuditDeepEngineRegressionTests(unittest.TestCase):
                 self.assertEqual(len(jobs), 1)
                 self.assertEqual(jobs[0]["state"], "FAILED")
 
+    def test_mutation_generator_handles_long_ternary_returns_and_relational_inversions(self):
+        from verispec.testoracle import generate_mutations
+
+        clamp_src = "int clamp_value(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }\n"
+        muts = generate_mutations(clamp_src, limit=12)
+        pairs = {(m.operator, m.original, m.replacement) for m in muts}
+        self.assertIn(("return_value", "v < lo ? lo : (v > hi ? hi : v)", "0"), pairs)
+        self.assertIn(("relational", "<", "<="), pairs)
+        self.assertIn(("relational", ">", ">="), pairs)
+        self.assertIn(("relational", "<", ">"), pairs)
+        self.assertIn(("relational", ">", "<"), pairs)
+        limited = generate_mutations(clamp_src, limit=4)
+        self.assertEqual([(m.operator, m.original, m.replacement) for m in limited[:3]], [
+            ("return_value", "v < lo ? lo : (v > hi ? hi : v)", "0"),
+            ("relational", "<", "<="),
+            ("relational", ">", ">="),
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()

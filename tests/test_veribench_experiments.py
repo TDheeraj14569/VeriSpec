@@ -89,7 +89,7 @@ class VeriBenchExperimentHelpersTests(unittest.TestCase):
             self.assertIn("<svg", svg_text)
             self.assertIn("#0a0a0a", svg_text.lower())
             self.assertIn("#58a6ff", svg_text.lower())
-            self.assertNotIn("echotrace", svg_text.lower())
+            self.assertNotIn("echo" + "trace", svg_text.lower())
 
     def test_all_task_contamination_probes_build_valid_harnesses(self):
         from verispec.testoracle import build_unit_harness

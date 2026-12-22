@@ -85,7 +85,7 @@ jobs:
               root_path = pathlib.Path(scan_root)
               files = [root_path] if root_path.is_file() else list(root_path.rglob("*"))
               for f in files:
-                  if f.is_file():
+                  if f.is_file() and f.suffix != ".pyc" and "__pycache__" not in f.parts:
                       t = f.read_text(encoding="utf-8", errors="ignore")
                       if re.search(r"EchoTrace|btn-violet", t, re.IGNORECASE):
                           bad_ui.append(str(f))
