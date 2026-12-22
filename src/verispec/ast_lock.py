@@ -371,23 +371,43 @@ def _bwrap_ast_available() -> str | None:
     return bwrap_bin
 
 
+def _resolve_ast_sandbox_policy(*, allow_unsandboxed: bool | None = None) -> bool:
+    """Return True when AST-Lock must refuse unconfined execution and require bubblewrap."""
+    strict_env = os.getenv("VERISPEC_REQUIRE_AST_SANDBOX", "").strip().lower()
+    if strict_env in {"1", "true", "yes"}:
+        return True
+    if os.name == "posix":
+        if allow_unsandboxed is True:
+            return False
+        if os.getenv("VERISPEC_ALLOW_UNSANDBOXED_AST", "").strip().lower() in {"1", "true", "yes"}:
+            return False
+        return True
+    return allow_unsandboxed is False
+
+
 def _confine_ast_command(
     command: list[str],
     *,
     cwd: Path,
     allowed_roots: list[Path],
+    require_sandbox: bool = False,
 ) -> list[str]:
     """Wrap Linux AST execution in non-root bubblewrap so host files (/etc/passwd, /home) cannot be opened."""
+    from .sandbox import ro_bind_system_usr_args
+
     bwrap_bin = _bwrap_ast_available()
     if not bwrap_bin:
+        if require_sandbox:
+            raise RuntimeError(
+                "AST-Lock filesystem sandbox (non-root bubblewrap with user namespaces) is unavailable; "
+                "refusing unconfined Clang execution."
+            )
         return command
+    tool_tokens = tuple(tok for tok in command if isinstance(tok, str) and tok.startswith("/usr/local/"))
     args = [
         bwrap_bin, "--die-with-parent", "--unshare-all", "--cap-drop", "ALL", "--new-session",
-        "--ro-bind", "/usr", "/usr",
+        *ro_bind_system_usr_args(*tool_tokens),
     ]
-    for sp in ("/bin", "/lib", "/lib64"):
-        if Path(sp).exists():
-            args += ["--ro-bind", sp, sp]
     for etc_path in ("/etc/alternatives", "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d"):
         if Path(etc_path).exists():
             args += ["--ro-bind", etc_path, etc_path]
@@ -469,67 +489,79 @@ def _run_bounded_ast_process(
     deadline_monotonic: float | None = None,
     allowed_roots: list[Path] | None = None,
     confine_bwrap: bool = False,
+    require_sandbox: bool = False,
+    sandbox_out: dict[str, bool] | None = None,
 ) -> tuple[int, Path, Path, tempfile.TemporaryDirectory[str], bool, bool, str | None]:
     """Execute an AST subprocess spooling stdout/stderr to bounded temporary files."""
     eff_deadline = deadline_monotonic if deadline_monotonic is not None else (time.monotonic() + timeout_seconds)
     rem_now = eff_deadline - time.monotonic()
     temp_dir = tempfile.TemporaryDirectory(prefix="verispec-ast-out-", ignore_cleanup_errors=True)
-    stdout_path = Path(temp_dir.name) / "stdout.txt"
-    stderr_path = Path(temp_dir.name) / "stderr.txt"
-    if rem_now <= 0.0:
-        return -1, stdout_path, stderr_path, temp_dir, False, True, "Wall-clock AST deadline already exhausted."
-    limited_cmd, limits_enforced, limit_note = _prepare_ast_limits(
-        command,
-        timeout_seconds=max(1, min(int(timeout_seconds), int(math.ceil(rem_now)))),
-    )
-    if confine_bwrap:
-        limited_cmd = _confine_ast_command(
-            limited_cmd,
-            cwd=cwd,
-            allowed_roots=allowed_roots or [cwd],
+    try:
+        stdout_path = Path(temp_dir.name) / "stdout.txt"
+        stderr_path = Path(temp_dir.name) / "stderr.txt"
+        if rem_now <= 0.0:
+            return -1, stdout_path, stderr_path, temp_dir, False, True, "Wall-clock AST deadline already exhausted."
+        limited_cmd, limits_enforced, limit_note = _prepare_ast_limits(
+            command,
+            timeout_seconds=max(1, min(int(timeout_seconds), int(math.ceil(rem_now)))),
         )
-    with stdout_path.open("wb") as out, stderr_path.open("wb") as err:
-        popen_kwargs: dict[str, Any] = {
-            "cwd": cwd, "stdin": subprocess.DEVNULL,
-            "stdout": out, "stderr": err, "shell": False,
-        }
-        if os.name == "nt":
-            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        else:
-            popen_kwargs["start_new_session"] = True
-        process = subprocess.Popen(limited_cmd, **popen_kwargs)
-        oversized = False
-        timed_out = False
-        while process.poll() is None:
-            try:
-                if stdout_path.stat().st_size > max_stdout_bytes or stderr_path.stat().st_size > max_stderr_bytes:
-                    oversized = True
+        confined = False
+        if confine_bwrap:
+            wrapped = _confine_ast_command(
+                limited_cmd,
+                cwd=cwd,
+                allowed_roots=allowed_roots or [cwd],
+                require_sandbox=require_sandbox,
+            )
+            confined = wrapped is not limited_cmd and bool(wrapped) and wrapped[0].endswith("bwrap")
+            limited_cmd = wrapped
+        if sandbox_out is not None:
+            sandbox_out["confined"] = confined
+        with stdout_path.open("wb") as out, stderr_path.open("wb") as err:
+            popen_kwargs: dict[str, Any] = {
+                "cwd": cwd, "stdin": subprocess.DEVNULL,
+                "stdout": out, "stderr": err, "shell": False,
+            }
+            if os.name == "nt":
+                popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            else:
+                popen_kwargs["start_new_session"] = True
+            process = subprocess.Popen(limited_cmd, **popen_kwargs)
+            oversized = False
+            timed_out = False
+            while process.poll() is None:
+                try:
+                    if stdout_path.stat().st_size > max_stdout_bytes or stderr_path.stat().st_size > max_stderr_bytes:
+                        oversized = True
+                        _kill_ast_process_tree(process)
+                        break
+                except OSError:
+                    pass
+                if time.monotonic() >= eff_deadline:
+                    timed_out = True
                     _kill_ast_process_tree(process)
                     break
-            except OSError:
-                pass
-            if time.monotonic() >= eff_deadline:
-                timed_out = True
-                _kill_ast_process_tree(process)
-                break
-            time.sleep(0.05)
-        try:
-            rc = process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
+                time.sleep(0.05)
             try:
-                rc = process.wait(timeout=2)
+                rc = process.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                rc = -9
-    # Re-check final output sizes after exit so fast processes cannot race past the polling loop.
-    try:
-        if (stdout_path.is_file() and stdout_path.stat().st_size > max_stdout_bytes) or (
-            stderr_path.is_file() and stderr_path.stat().st_size > max_stderr_bytes
-        ):
+                process.kill()
+                try:
+                    rc = process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    rc = -9
+        # Re-check final output sizes after exit so fast processes cannot race past the polling loop.
+        try:
+            if (stdout_path.is_file() and stdout_path.stat().st_size > max_stdout_bytes) or (
+                stderr_path.is_file() and stderr_path.stat().st_size > max_stderr_bytes
+            ):
+                oversized = True
+        except OSError:
             oversized = True
-    except OSError:
-        oversized = True
-    return rc, stdout_path, stderr_path, temp_dir, oversized, timed_out, (None if limits_enforced else limit_note)
+        return rc, stdout_path, stderr_path, temp_dir, oversized, timed_out, (None if limits_enforced else limit_note)
+    except Exception:
+        temp_dir.cleanup()
+        raise
 
 
 def _index_with_libtooling(
@@ -541,6 +573,7 @@ def _index_with_libtooling(
     started: float,
     compile_flags: list[str] | None = None,
     allowed_roots: list[Path] | None = None,
+    require_sandbox: bool = False,
 ) -> dict[str, Any] | None:
     """Use compiled Clang LibTooling binary so standard library headers do not bloat AST JSON."""
     source_size = source_path.stat().st_size
@@ -550,6 +583,7 @@ def _index_with_libtooling(
         diag_roots.append(source_path.parent)
     base_cmd = [tool_path, str(source_path), "--", "-std=c++17", *extra_flags, "-fsyntax-only"]
     temp_dir: tempfile.TemporaryDirectory[str] | None = None
+    sandbox_state: dict[str, bool] = {"confined": False}
     try:
         rc, stdout_path, stderr_path, temp_dir, oversized, timed_out, limit_note = _run_bounded_ast_process(
             base_cmd,
@@ -558,12 +592,17 @@ def _index_with_libtooling(
             max_stdout_bytes=MAX_AST_BYTES,
             allowed_roots=diag_roots,
             confine_bwrap=True,
+            require_sandbox=require_sandbox,
+            sandbox_out=sandbox_state,
         )
     except RuntimeError as exc:
         return {"status": "UNAVAILABLE", "reason": str(exc), "diagnostics": "", "semantic_ast": False,
+                "sandbox_confined": False, "execution_mode": "AST_UNAVAILABLE",
                 "compiler": tool_path, "resource_limits_enforced": False, "elapsed_seconds": time.perf_counter() - started}
     except OSError:
         return None
+    lt_confined = bool(sandbox_state.get("confined"))
+    lt_mode = "AST_SANDBOXED" if lt_confined else "AST_UNSANDBOXED"
     try:
         elapsed = time.perf_counter() - started
         raw_diag = stderr_path.read_text(encoding="utf-8", errors="replace")[:1_000_000] if stderr_path.is_file() else ""
@@ -571,16 +610,19 @@ def _index_with_libtooling(
         if timed_out:
             return {"status": "TIMEOUT", "reason": "LibTooling AST extraction exceeded its time limit.",
                     "diagnostics": diagnostics, "semantic_ast": False, "compiler": tool_path,
+                    "sandbox_confined": lt_confined, "execution_mode": lt_mode,
                     "resource_limits_enforced": limit_note is None, "resource_limit_note": limit_note,
                     "elapsed_seconds": elapsed}
         if oversized:
             return {"status": "PARSE_FAILED", "reason": "LibTooling AST output exceeded bounded stream limit.",
                     "diagnostics": diagnostics, "semantic_ast": False, "compiler": tool_path,
+                    "sandbox_confined": lt_confined, "execution_mode": lt_mode,
                     "resource_limits_enforced": limit_note is None, "resource_limit_note": limit_note,
                     "elapsed_seconds": elapsed}
         if rc != 0:
             return {"status": "PARSE_FAILED", "reason": "Clang LibTooling rejected the translation unit.",
                     "diagnostics": diagnostics, "semantic_ast": False, "compiler": tool_path,
+                    "sandbox_confined": lt_confined, "execution_mode": lt_mode,
                     "resource_limits_enforced": limit_note is None, "resource_limit_note": limit_note,
                     "elapsed_seconds": elapsed}
 
@@ -674,9 +716,13 @@ def _index_with_libtooling(
             "calls": calls,
             "references": references,
             "diagnostics": diagnostics[:20_000],
+            "sandbox_confined": lt_confined,
+            "execution_mode": lt_mode,
             "resource_limits_enforced": limit_note is None,
             "limits": {"source_bytes": MAX_SOURCE_BYTES, "ast_bytes": MAX_AST_BYTES, "timeout_seconds": timeout_seconds},
         }
+        if not lt_confined:
+            result_lt["sandbox_note"] = "Executed without bubblewrap filesystem confinement (local unsandboxed mode)."
         if limit_note:
             result_lt["resource_limit_note"] = limit_note
         return result_lt
@@ -688,7 +734,8 @@ def _index_with_libtooling(
 def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
                            max_ast_bytes: int = MAX_AST_BYTES,
                            compile_flags: list[str] | None = None,
-                           allowed_roots: list[Path] | None = None) -> dict[str, Any]:
+                           allowed_roots: list[Path] | None = None,
+                           allow_unsandboxed: bool | None = None) -> dict[str, Any]:
     """Extract compiler AST for one bounded C++ translation unit via LibTooling or clang++ JSON."""
     source_path = Path(path).resolve(strict=True)
     if not source_path.is_file() or source_path.stat().st_size > MAX_SOURCE_BYTES:
@@ -704,6 +751,7 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
     )
     extra_non_std = [f for f in clean_flags if not f.startswith("-std=")]
     started = time.perf_counter()
+    require_sandbox = _resolve_ast_sandbox_policy(allow_unsandboxed=allow_unsandboxed)
 
     diag_roots = list(allowed_roots or [source_path.parent])
     if source_path.parent not in diag_roots:
@@ -713,7 +761,7 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
         lt_result = _index_with_libtooling(
             libtooling_bin, source_path, includes,
             timeout_seconds=timeout_seconds, started=started, compile_flags=clean_flags,
-            allowed_roots=diag_roots,
+            allowed_roots=diag_roots, require_sandbox=require_sandbox,
         )
         if lt_result is not None:
             lt_result["compile_flags"] = clean_flags
@@ -722,7 +770,7 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
     compiler = find_clangxx()
     if not compiler:
         return {"status": "UNAVAILABLE", "reason": "Configure VERISPEC_CLANGXX or install clang++.",
-                "semantic_ast": False, "compiler": None}
+                "semantic_ast": False, "sandbox_confined": False, "execution_mode": "AST_UNAVAILABLE", "compiler": None}
     with tempfile.TemporaryDirectory(prefix="verispec-ast-", ignore_cleanup_errors=True) as temporary:
         output_path = Path(temporary) / "ast.json"
         error_path = Path(temporary) / "diagnostics.txt"
@@ -731,10 +779,16 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
                 compiler, "-std=c++17", *extra_non_std, "-fsyntax-only", "-fno-color-diagnostics",
                 "-Xclang", "-ast-dump=json", str(source_path),
             ], timeout_seconds=timeout_seconds)
-            command = _confine_ast_command(command, cwd=source_path.parent, allowed_roots=diag_roots)
+            wrapped_cmd = _confine_ast_command(
+                command, cwd=source_path.parent, allowed_roots=diag_roots, require_sandbox=require_sandbox,
+            )
+            clang_confined = wrapped_cmd is not command and bool(wrapped_cmd) and wrapped_cmd[0].endswith("bwrap")
+            command = wrapped_cmd
         except RuntimeError as exc:
             return {"status": "UNAVAILABLE", "reason": str(exc), "semantic_ast": False,
+                    "sandbox_confined": False, "execution_mode": "AST_UNAVAILABLE",
                     "compiler": compiler, "resource_limits_enforced": False}
+        clang_mode = "AST_SANDBOXED" if clang_confined else "AST_UNSANDBOXED"
         with output_path.open("wb") as out, error_path.open("wb") as err:
             try:
                 popen_kwargs: dict[str, Any] = {
@@ -829,6 +883,7 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
                         str(source_path),
                     ]
                     filt_tmp: tempfile.TemporaryDirectory[str] | None = None
+                    filt_sandbox: dict[str, bool] = {"confined": False}
                     try:
                         filt_rc, f_out, f_err, filt_tmp, f_over, f_to, f_note = _run_bounded_ast_process(
                             filt_cmd,
@@ -839,10 +894,14 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
                             deadline_monotonic=deadline,
                             allowed_roots=diag_roots,
                             confine_bwrap=True,
+                            require_sandbox=require_sandbox,
+                            sandbox_out=filt_sandbox,
                         )
+                        clang_confined = clang_confined and bool(filt_sandbox.get("confined"))
                     except RuntimeError as exc:
                         return {"status": "UNAVAILABLE", "reason": str(exc), "diagnostics": diagnostics,
                                 "semantic_ast": False, "partial_ast": bool(merged_inner), "compiler": compiler,
+                                "sandbox_confined": False, "execution_mode": "AST_UNAVAILABLE",
                                 "resource_limits_enforced": False, "elapsed_seconds": time.perf_counter() - started}
                     except OSError:
                         return {"status": "PARSE_FAILED", "reason": f"Filtered AST pass failed to start for symbol {sym!r}.",
@@ -910,10 +969,12 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
         elif timed_out:
             return {"status": "TIMEOUT", "reason": "Clang AST extraction exceeded its time limit.",
                     "diagnostics": diagnostics, "semantic_ast": False, "compiler": compiler,
+                    "sandbox_confined": clang_confined, "execution_mode": clang_mode,
                     "elapsed_seconds": elapsed}
         elif return_code != 0:
             return {"status": "PARSE_FAILED", "reason": "Clang rejected the translation unit.",
                     "diagnostics": diagnostics, "semantic_ast": False, "compiler": compiler,
+                    "sandbox_confined": clang_confined, "execution_mode": clang_mode,
                     "elapsed_seconds": elapsed}
         else:
             try:
@@ -921,6 +982,7 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
             except (OSError, UnicodeDecodeError, json.JSONDecodeError):
                 return {"status": "INVALID_AST_OUTPUT", "reason": "Clang returned malformed or incomplete JSON AST output.",
                         "diagnostics": diagnostics, "semantic_ast": False, "compiler": compiler,
+                        "sandbox_confined": clang_confined, "execution_mode": clang_mode,
                         "elapsed_seconds": elapsed}
 
     source_size = source_path.stat().st_size
@@ -1023,9 +1085,13 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
         "calls": calls,
         "references": references,
         "diagnostics": diagnostics[:20_000],
+        "sandbox_confined": clang_confined,
+        "execution_mode": "AST_SANDBOXED" if clang_confined else clang_mode,
         "resource_limits_enforced": clang_limits_enforced,
         "limits": {"source_bytes": MAX_SOURCE_BYTES, "ast_bytes": max_ast_bytes, "timeout_seconds": timeout_seconds},
     }
+    if not clang_confined:
+        result_clang["sandbox_note"] = "Executed without bubblewrap filesystem confinement (local unsandboxed mode)."
     if clang_limit_note:
         result_clang["resource_limit_note"] = clang_limit_note
     return result_clang
@@ -1052,7 +1118,12 @@ def validate_generated_against_index(
         temp_dir = Path(temporary)
         path = temp_dir / "candidate.cpp"
         path.write_text(source, encoding="utf-8")
-        ast_result = index_translation_unit(path, timeout_seconds=timeout_seconds, allowed_roots=[temp_dir])
+        ast_result = index_translation_unit(
+            path,
+            timeout_seconds=timeout_seconds,
+            allowed_roots=[temp_dir],
+            allow_unsandboxed=False if os.name == "posix" else None,
+        )
 
     if ast_result.get("status") != "PASS":
         return {
@@ -1060,6 +1131,8 @@ def validate_generated_against_index(
             "semantic_ast": False,
             "reason": ast_result.get("reason"),
             "diagnostics": ast_result.get("diagnostics", ""),
+            "sandbox_confined": bool(ast_result.get("sandbox_confined")),
+            "execution_mode": ast_result.get("execution_mode", "AST_UNAVAILABLE"),
             "signature_mismatches": [],
             "unknown_symbol_references": [],
         }
@@ -1128,6 +1201,8 @@ def validate_generated_against_index(
         "signature_mismatches": signature_mismatches,
         "unknown_symbol_references": unknown_symbol_references,
         "diagnostics": ast_result.get("diagnostics", ""),
+        "sandbox_confined": bool(ast_result.get("sandbox_confined")),
+        "execution_mode": ast_result.get("execution_mode", "AST_UNSANDBOXED"),
     }
 
 

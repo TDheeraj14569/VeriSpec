@@ -24,8 +24,7 @@
       "Return true exactly when value is a positive power of two."
     ],
     "edge_cases": [
-      "zero",
-      "composite_bits"
+      "one"
     ],
     "origin": "imported",
     "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"

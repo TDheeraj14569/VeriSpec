@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 import yaml
 from dotenv import dotenv_values
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 def configure_logging(app_cfg: AppConfig) -> logging.Logger:
@@ -69,6 +69,12 @@ class SpeculativeConfig(BaseModel):
     draft_max: int = Field(default=8, ge=1, le=64)
     draft_min: int = Field(default=1, ge=0, le=32)
     draft_p_min: float = Field(default=0.75, ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def ordered_draft_bounds(self) -> SpeculativeConfig:
+        if self.draft_min > self.draft_max:
+            raise ValueError("speculative_decoding.draft_min must be <= draft_max.")
+        return self
 
 
 class ModelConfig(BaseModel):
@@ -164,7 +170,12 @@ def load_config(config_dir: str | Path | None = None) -> VeriSpecConfig:
     model = dict(merged.get("model") or {})
     speculative = dict(model.get("speculative_decoding") or {})
     verification = dict(merged.get("verification") or {})
+    sandbox = dict(merged.get("sandbox") or {})
 
+    if os.getenv("VERISPEC_HOST"):
+        app["host"] = os.environ["VERISPEC_HOST"].strip()
+    if os.getenv("VERISPEC_PORT"):
+        app["port"] = int(os.environ["VERISPEC_PORT"])
     if os.getenv("VERISPEC_DB_PATH"):
         app["db_path"] = os.getenv("VERISPEC_DB_PATH")
     raw_log_lvl = os.getenv("VERISPEC_LOG_LEVEL")
@@ -201,13 +212,42 @@ def load_config(config_dir: str | Path | None = None) -> VeriSpecConfig:
         speculative["enabled"] = os.environ["VERISPEC_SPECULATIVE_DECODING"].strip().lower() in {"1", "true", "yes"}
     model["speculative_decoding"] = speculative
 
-    if os.getenv("VERISPEC_MAX_REPAIR_ATTEMPTS"):
-        verification["max_repair_attempts"] = int(os.environ["VERISPEC_MAX_REPAIR_ATTEMPTS"])
+    repair_env = os.getenv("VERISPEC_VERIFICATION_MAX_REPAIR_ATTEMPTS") or os.getenv("VERISPEC_MAX_REPAIR_ATTEMPTS")
+    if repair_env:
+        verification["max_repair_attempts"] = int(repair_env)
+    if os.getenv("VERISPEC_VERIFICATION_DEFAULT_TIME_BUDGET_SECONDS"):
+        verification["default_time_budget_seconds"] = int(os.environ["VERISPEC_VERIFICATION_DEFAULT_TIME_BUDGET_SECONDS"])
+    if os.getenv("VERISPEC_AST_LOCK_TIMEOUT_SECONDS"):
+        verification["ast_lock_timeout_seconds"] = int(os.environ["VERISPEC_AST_LOCK_TIMEOUT_SECONDS"])
+    if os.getenv("VERISPEC_REPOGRAPH_MAX_FILES"):
+        verification["repograph_max_files"] = int(os.environ["VERISPEC_REPOGRAPH_MAX_FILES"])
+    if os.getenv("VERISPEC_PROOFCRAFT_TIMEOUT_MS"):
+        verification["proofcraft_timeout_ms"] = int(os.environ["VERISPEC_PROOFCRAFT_TIMEOUT_MS"])
+    if os.getenv("VERISPEC_FUZZ_DEFAULT_DURATION_SECONDS"):
+        verification["fuzz_default_duration_seconds"] = int(os.environ["VERISPEC_FUZZ_DEFAULT_DURATION_SECONDS"])
+    if os.getenv("VERISPEC_MUTATION_DEFAULT_LIMIT"):
+        verification["mutation_default_limit"] = int(os.environ["VERISPEC_MUTATION_DEFAULT_LIMIT"])
+    if os.getenv("VERISPEC_MINIMIZATION_DEFAULT_BUDGET"):
+        verification["minimization_default_budget"] = int(os.environ["VERISPEC_MINIMIZATION_DEFAULT_BUDGET"])
+
+    mem_cap_env = os.getenv("VERISPEC_SANDBOX_MEMORY_LIMIT_BYTES") or os.getenv("VERISPEC_MEMORY_LIMIT_BYTES")
+    if mem_cap_env:
+        sandbox["memory_limit_bytes"] = int(mem_cap_env)
+    if os.getenv("VERISPEC_SANITIZER_ADDRESS_SPACE_BYTES"):
+        sandbox["sanitizer_address_space_bytes"] = int(os.environ["VERISPEC_SANITIZER_ADDRESS_SPACE_BYTES"])
+    if os.getenv("VERISPEC_COMPILER_FILE_SIZE_LIMIT_BYTES"):
+        sandbox["compiler_file_size_limit_bytes"] = int(os.environ["VERISPEC_COMPILER_FILE_SIZE_LIMIT_BYTES"])
+    if os.getenv("VERISPEC_RUNTIME_FILE_SIZE_LIMIT_BYTES"):
+        sandbox["runtime_file_size_limit_bytes"] = int(os.environ["VERISPEC_RUNTIME_FILE_SIZE_LIMIT_BYTES"])
+    if os.getenv("VERISPEC_SANDBOX_TASKS_MAX"):
+        sandbox["tasks_max"] = int(os.environ["VERISPEC_SANDBOX_TASKS_MAX"])
+    if os.getenv("VERISPEC_SANDBOX_NOFILE_LIMIT"):
+        sandbox["nofile_limit"] = int(os.environ["VERISPEC_SANDBOX_NOFILE_LIMIT"])
 
     return VeriSpecConfig.model_validate({
         "app": app,
         "resources": resources,
         "model": model,
         "verification": verification,
-        "sandbox": merged.get("sandbox") or {},
+        "sandbox": sandbox,
     })

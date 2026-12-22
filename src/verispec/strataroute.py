@@ -224,7 +224,8 @@ def plan_verification(
     ast_summary: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Deterministic risk/cost planner enforcing strict mandatory budget preflight and optional memory ceiling."""
-    tools = available_tools if available_tools is not None else {action.name for action in ACTIONS}
+    alias_map = {"compiler": "compile"}
+    tools = {alias_map.get(t, t) for t in available_tools} if available_tools is not None else {action.name for action in ACTIONS}
     signal_info = analyze_risk_signals(
         source,
         specification_complete=specification_complete,
@@ -257,7 +258,9 @@ def plan_verification(
         skipped.append({"name": item.name, "reason": "tool_unavailable"})
 
     mandatory_items = [item for item in candidates if item.mandatory]
+    missing_mandatory = [item.name for item in ACTIONS if item.mandatory and item.name not in tools]
     mandatory_total_cost = round(sum(float(cost_map.get(item.name, item.estimated_seconds)) for item in mandatory_items), 3)
+    mandatory_checks_satisfied = (not missing_mandatory) and (budget + 1e-9 >= mandatory_total_cost)
     mandatory_budget_satisfied = budget + 1e-9 >= mandatory_total_cost
 
     # Preflight-safe mandatory allocation: never allow remaining budget to become negative.
@@ -325,7 +328,9 @@ def plan_verification(
             })
 
     estimated_selected = round(sum(item["estimated_seconds"] for item in selected), 3)
-    if not mandatory_budget_satisfied:
+    if missing_mandatory:
+        plan_status = "UNAVAILABLE"
+    elif not mandatory_budget_satisfied:
         plan_status = "BUDGET_INSUFFICIENT"
     elif any(
         s.get("reason") in {"exceeds_remaining_time_budget", "tool_unavailable", "insufficient_memory_budget"}
@@ -339,7 +344,7 @@ def plan_verification(
         "algorithm": "greedy deterministic risk-coverage per execution second v3",
         "plan_status": plan_status,
         "verification_completed": False,
-        "mandatory_checks_satisfied": mandatory_budget_satisfied,
+        "mandatory_checks_satisfied": mandatory_checks_satisfied,
         "mandatory_minimum_cost_seconds": mandatory_total_cost,
         "budget_deficit_seconds": round(max(0.0, mandatory_total_cost - budget), 3),
         "risks_detected": sorted(risks),
@@ -351,7 +356,7 @@ def plan_verification(
         "time_budget_seconds": budget,
         "estimated_selected_seconds": estimated_selected,
         "remaining_budget_seconds": round(remaining, 3),
-        "within_budget": mandatory_budget_satisfied and estimated_selected <= budget + 1e-9,
+        "within_budget": mandatory_checks_satisfied and estimated_selected <= budget + 1e-9,
         "result_warning": "Planning selects checks only; it does not execute them or estimate probability of correctness.",
         "complete": False,
     }
@@ -365,10 +370,15 @@ def escalate_on_failure(
     available_tools: set[str] | None = None,
 ) -> list[str]:
     """Recommend escalation tools after compile/runtime/sanitizer/unit failures."""
-    tools = available_tools if available_tools is not None else {action.name for action in ACTIONS}
+    alias_map = {"compiler": "compile"}
+    tools = {alias_map.get(t, t) for t in available_tools} if available_tools is not None else {action.name for action in ACTIONS}
     if remaining_budget_seconds <= 0:
         return []
     escalation: list[str] = []
+    if failure_status == "COMPILE_FAILED":
+        for candidate in ("static", "z3"):
+            if candidate in tools and candidate not in already_executed:
+                escalation.append(candidate)
     if failure_status in {"RUN_FAILED", "UNIT_FAILED", "SANITIZER_FINDING"}:
         for candidate in ("ubsan", "asan", "property", "z3"):
             if candidate in tools and candidate not in already_executed:

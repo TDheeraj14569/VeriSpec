@@ -1,3 +1,4 @@
+#include <cstddef>
 #include <vector>
 int first_ge_index(const std::vector<int>& sorted_arr, int target) {
     std::size_t lo = 0, hi = sorted_arr.size();

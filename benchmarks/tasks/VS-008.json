@@ -25,8 +25,7 @@
       "Return the nonnegative least common multiple; return zero if either input is zero."
     ],
     "edge_cases": [
-      "coprime",
-      "zero"
+      "shared_factor"
     ],
     "origin": "imported",
     "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"

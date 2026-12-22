@@ -24,8 +24,7 @@
       "Return the largest sum among all nonempty contiguous subarrays."
     ],
     "edge_cases": [
-      "all_negative",
-      "single"
+      "mixed"
     ],
     "origin": "imported",
     "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"

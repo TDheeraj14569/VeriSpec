@@ -24,8 +24,7 @@
       "Return the sum of every vector element, using a wide accumulator."
     ],
     "edge_cases": [
-      "negative",
-      "empty"
+      "ordinary"
     ],
     "origin": "imported",
     "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"

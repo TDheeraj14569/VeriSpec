@@ -190,10 +190,26 @@ int main(int argc, char **argv) {
     return 2;
   }
   const std::string path = argv[1];
-  std::ifstream input(path, std::ios::binary);
+  std::ifstream input(path, std::ios::binary | std::ios::ate);
   if (!input) { std::cerr << "Could not open source file.\n"; return 2; }
-  std::string source((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-  if (source.size() > 2'000'000) { std::cerr << "Source exceeds 2 MB limit.\n"; return 2; }
+  const std::streampos endPos = input.tellg();
+  if (endPos < 0 || static_cast<unsigned long long>(endPos) > 2'000'000ULL) {
+    std::cerr << "Source exceeds 2 MB limit.\n";
+    return 2;
+  }
+  input.seekg(0, std::ios::beg);
+  std::string source;
+  source.reserve(static_cast<std::size_t>(endPos));
+  char chunk[8192];
+  while (input.read(chunk, sizeof(chunk)) || input.gcount() > 0) {
+    const auto got = static_cast<std::size_t>(input.gcount());
+    if (source.size() + got > 2'000'000ULL) {
+      std::cerr << "Source exceeds 2 MB limit.\n";
+      return 2;
+    }
+    source.append(chunk, got);
+    if (!input) break;
+  }
 
   const auto tokens = lex(source);
   std::cout << "{\"kind\":\"index_mode\",\"mode\":\"reduced_lexical\",\"semantic_ast\":false}\n";

@@ -48,7 +48,7 @@ def _task(task_id: str, title: str, category: str, function: str,
         "output_contract": description,
         "preconditions": constraints,
         "postconditions": [description],
-        "edge_cases": [row["case_id"] for row in hidden],
+        "edge_cases": [row["case_id"] for row in visible],
         "origin": "imported",
         "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY",
     }
@@ -348,7 +348,12 @@ def get_development_task(task_id: str) -> dict[str, Any] | None:
     return task
 
 
-def _differential_harness(task: dict[str, Any], candidate_source: str) -> tuple[str, str, int, int]:
+def _differential_harness(
+    task: dict[str, Any],
+    candidate_source: str,
+    *,
+    completion_token: str | None = None,
+) -> tuple[str, str, int, int]:
     from .testoracle import TestOracleError, _forward_declaration, _literal
 
     spec = task["specification"]
@@ -363,6 +368,7 @@ def _differential_harness(task: dict[str, Any], candidate_source: str) -> tuple[
     params = spec["parameter_types"]
     result_type = spec["return_type"]
     declaration = _forward_declaration(spec, candidate_source)
+    marker_prefix = f"VSPEC_VERIFIED_{completion_token}" if completion_token else "VSPEC_VERIFIED_COUNT"
     lines = ["#include <iostream>", reference_source, declaration, "int main(){", "int checked=0;"]
     for index, case in enumerate(cases):
         arguments = case["arguments"]
@@ -386,23 +392,36 @@ def _differential_harness(task: dict[str, Any], candidate_source: str) -> tuple[
         lines.extend([f"auto {candidate_name}={function}({values});",
                       f"auto {oracle_name}={reference_name}({values});",
                       f"if(!({candidate_name}=={oracle_name})){{std::cerr<<\"{marker}_DIFFERENTIAL_MISMATCH\";return 13;}}", "++checked;"])
-    lines.extend([f"return checked=={len(cases)+len(generated)}?0:14;", "}"])
+    lines.extend([
+        f"if(checked!={len(cases)+len(generated)}){{return 14;}}",
+        f'std::cout<<"{marker_prefix}="<<checked<<"\\n";',
+        "return 0;",
+        "}",
+    ])
     return candidate_source, "\n".join(lines), len(cases), len(generated)
 
 
 def _evaluate_task(task: dict[str, Any], candidate_source: str,
                    *, timeout_seconds: int = 30) -> dict[str, Any]:
+    import secrets
+
+    token = secrets.token_hex(8)
     candidate_translation_unit, harness_translation_unit, fixed_count, generated_count = \
-        _differential_harness(task, candidate_source)
+        _differential_harness(task, candidate_source, completion_token=token)
     run = verify_cpp_translation_units(candidate_translation_unit, harness_translation_unit,
                                        timeout_seconds=timeout_seconds,
                                        run_seconds=min(timeout_seconds, 10))
     failure_marker = next((marker for marker in ("_REFERENCE_ORACLE_MISMATCH", "_EXPECTED_MISMATCH",
                                                   "_DIFFERENTIAL_MISMATCH")
                            if marker in run.get("stderr", "")), None)
+    status = run["status"]
+    expected_marker = f"VSPEC_VERIFIED_{token}={fixed_count + generated_count}"
+    if status == "PASS" and expected_marker not in str(run.get("stdout") or ""):
+        status = "RUN_FAILED"
+        failure_marker = failure_marker or "_MISSING_HARNESS_COMPLETION"
     evaluation_scope = ("development task only; no held-out claim" if task["split"] == "development"
                         else "held-out task only; one internal final-candidate evaluation")
-    return {"task_id": task["task_id"], "status": run["status"],
+    return {"task_id": task["task_id"], "status": status,
             "evaluation_scope": evaluation_scope,
             "fixed_case_count": fixed_count, "generated_case_count": generated_count,
             "attempted_case_count": fixed_count + generated_count,

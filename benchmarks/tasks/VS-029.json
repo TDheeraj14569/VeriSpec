@@ -24,9 +24,7 @@
       "Return true when the ASCII byte sequence reads identically forward and backward; comparison is case-sensitive."
     ],
     "edge_cases": [
-      "empty",
-      "case_sensitive",
-      "not_palindrome"
+      "mirror"
     ],
     "origin": "imported",
     "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"

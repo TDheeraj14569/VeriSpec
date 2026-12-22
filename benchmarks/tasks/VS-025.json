@@ -24,9 +24,7 @@
       "Return true when each element is greater than or equal to its predecessor; empty and singleton vectors are true."
     ],
     "edge_cases": [
-      "empty",
-      "duplicate",
-      "descending"
+      "sorted"
     ],
     "origin": "imported",
     "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"

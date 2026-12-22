@@ -31,7 +31,14 @@ class FaultResult:
 
 def classify_evidence(node: Any, relations: Iterable[Any]) -> EvidenceClass:
     edges = list(relations)
-    if any(edge.relationship_type.value in {"CONTRADICTS", "INVALIDATES"} and edge.validation_state == "VALIDATED" for edge in edges):
+    if any(
+        edge.validation_state == "VALIDATED"
+        and (
+            edge.relationship_type.value == "CONTRADICTS"
+            or (edge.relationship_type.value == "INVALIDATES" and getattr(edge, "direction", "incoming") == "incoming")
+        )
+        for edge in edges
+    ):
         return EvidenceClass.CONTRADICTED
     if node.node_type.value == "MODEL_INFERENCE" or node.origin.casefold() in {"model", "llm", "model_inference"}:
         return EvidenceClass.INFERRED

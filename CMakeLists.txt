@@ -13,6 +13,15 @@ if(BUILD_TESTING)
     COMMAND $<TARGET_FILE:verispec-indexer> ${CMAKE_SOURCE_DIR}/tests/fixtures/native_sample.cpp)
   set_tests_properties(native_indexer_detects_function_definition PROPERTIES
     PASS_REGULAR_EXPRESSION "name.*twice")
+  add_test(NAME native_indexer_handles_digits_raw_strings_and_namespaces
+    COMMAND $<TARGET_FILE:verispec-indexer> ${CMAKE_SOURCE_DIR}/tests/fixtures/native_indexer_cases.cpp)
+  set_tests_properties(native_indexer_handles_digits_raw_strings_and_namespaces PROPERTIES
+    PASS_REGULAR_EXPRESSION "\"eval2\".*\"decl_only_9\".*\"sha256_update\""
+    FAIL_REGULAR_EXPRESSION "commented_out_fn|fake_in_raw")
+  add_test(NAME native_indexer_rejects_missing_file
+    COMMAND $<TARGET_FILE:verispec-indexer> ${CMAKE_SOURCE_DIR}/tests/fixtures/__does_not_exist__.cpp)
+  set_tests_properties(native_indexer_rejects_missing_file PROPERTIES
+    WILL_FAIL TRUE)
 endif()
 if(VERISPEC_BUILD_AST_LOCK)
   find_package(LLVM CONFIG QUIET)

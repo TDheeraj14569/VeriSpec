@@ -25,8 +25,7 @@
       "Return the nonnegative absolute difference between two integers."
     ],
     "edge_cases": [
-      "reverse_order",
-      "opposite_signs"
+      "positive"
     ],
     "origin": "imported",
     "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"

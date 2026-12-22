@@ -25,8 +25,7 @@
       "Return how many vector elements equal target."
     ],
     "edge_cases": [
-      "absent",
-      "empty"
+      "twice"
     ],
     "origin": "imported",
     "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"

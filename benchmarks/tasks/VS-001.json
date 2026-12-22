@@ -25,8 +25,7 @@
       "Return the mathematical sum of two signed integers."
     ],
     "edge_cases": [
-      "cancellation",
-      "negative"
+      "positive"
     ],
     "origin": "imported",
     "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"

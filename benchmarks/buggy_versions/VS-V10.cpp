@@ -1,3 +1,4 @@
+#include <cstddef>
 #include <vector>
 int max_frequency(const std::vector<int>& arr) {
     if (arr.empty()) return 1;

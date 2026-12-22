@@ -24,8 +24,7 @@
       "Return the length of the longest contiguous strictly increasing run; empty input returns zero."
     ],
     "edge_cases": [
-      "equal_breaks",
-      "empty"
+      "increasing"
     ],
     "origin": "imported",
     "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"

@@ -105,16 +105,56 @@ class VeriBenchExperimentHelpersTests(unittest.TestCase):
     def test_probes_never_use_hidden_cases_and_cover_all_categories(self):
         seen = set()
         for task in TASKS:
-            probe = _build_contamination_probe(task)
+            probe = _build_contamination_probe(task, seed=42)
             seen.add(probe["probe_category"])
             hidden = task.get("hidden_cases") or []
             visible = task.get("visible_examples") or []
             if probe["probe_case"] is not None:
-                self.assertEqual(probe["probe_case"]["arguments"], visible[0]["arguments"])
+                if probe["contaminated"] and visible:
+                    self.assertNotEqual(probe["probe_case"]["arguments"], visible[0]["arguments"])
                 for case in hidden:
-                    if case["arguments"] != visible[0]["arguments"]:
+                    if not visible or case["arguments"] != visible[0]["arguments"]:
                         self.assertNotEqual(probe["probe_case"]["arguments"], case["arguments"])
         self.assertEqual(seen, {"invalidated", "disguised", "clean", "unreviewed"})
+
+    def test_source_linked_formal_property_verifies_and_falsifies(self):
+        from verispec.proofcraft import check_integer_property
+        from verispec.veribench_experiments import _task_formal_property
+
+        t_clamp = next(t for t in TASKS if t["task_id"] == "VS-005")
+        self.assertIsNone(_task_formal_property(t_clamp["specification"]))
+
+        good_formal = _task_formal_property(t_clamp["specification"], source=t_clamp["corrected_source"])
+        self.assertIsNotNone(good_formal)
+        assert good_formal is not None
+        ok_res = check_integer_property(
+            requirement=good_formal["requirement"],
+            property_expression=good_formal["property_expression"],
+            variable_names=good_formal["variable_names"],
+            assumptions=good_formal["assumptions"],
+            assumptions_validated=True,
+        )
+        self.assertEqual(ok_res["status"], "VERIFIED_FOR_SPECIFIED_PROPERTY")
+        neg_res = check_integer_property(
+            requirement="negative",
+            property_expression=good_formal["negative_control_property"],
+            variable_names=good_formal["variable_names"],
+            assumptions=good_formal["assumptions"],
+            assumptions_validated=True,
+        )
+        self.assertEqual(neg_res["status"], "COUNTEREXAMPLE_FOUND")
+
+        bad_formal = _task_formal_property(t_clamp["specification"], source="int clamp_value(int value, int lower, int upper) { return value; }")
+        self.assertIsNotNone(bad_formal)
+        assert bad_formal is not None
+        bad_res = check_integer_property(
+            requirement=bad_formal["requirement"],
+            property_expression=bad_formal["property_expression"],
+            variable_names=bad_formal["variable_names"],
+            assumptions=bad_formal["assumptions"],
+            assumptions_validated=True,
+        )
+        self.assertEqual(bad_res["status"], "COUNTEREXAMPLE_FOUND")
 
     def test_disguised_probe_is_not_flagged_by_structure_alone(self):
         task = next(t for t in TASKS if _build_contamination_probe(t)["probe_category"] == "disguised")

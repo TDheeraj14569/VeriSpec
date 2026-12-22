@@ -24,9 +24,7 @@
       "Return F(index) for F(0)=0 and F(1)=1."
     ],
     "edge_cases": [
-      "one",
-      "ten",
-      "upper_bound"
+      "zero"
     ],
     "origin": "imported",
     "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"

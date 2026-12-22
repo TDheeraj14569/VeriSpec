@@ -1,5 +1,8 @@
 {
   "benchmark": "VeriBench Leak-Free Empirical Suite (A-G Baselines, 5 Ablations, Blind OracleTrust, Real StrataRoute)",
+  "generated_at": "2026-12-22T13:24:28.155391+00:00",
+  "git_commit": "1c504cc988dfdf276e812b4c2daf63781cb17acc",
+  "probe_design_version": "v2_independent_seed",
   "methodology": {
     "leakage_free": true,
     "shared_repair_cache": false,
@@ -25,7 +28,8 @@
     }
   },
   "oracletrust_evaluation": {
-    "benchmark": "OracleTrust 50-scenario ground-truth evaluation (5 baselines)",
+    "benchmark": "OracleTrust 50-scenario synthetic ground-truth evaluation (5 baselines)",
+    "dataset_provenance": "authored_synthetic_scenario_suite",
     "scenario_count": 50,
     "category_counts": {
       "agrees_with_buggy_no_contract": 5,
@@ -41,6 +45,7 @@
     "baselines": [
       {
         "baseline": "existing_test_only",
+        "baseline_kind": "ablation_or_heuristic_baseline",
         "scenario_count": 50,
         "exact_accuracy": 0.3,
         "exact_matches": 15,
@@ -69,11 +74,12 @@
           "f1": 0.3137
         },
         "false_acceptance_rate": 0.8333,
-        "elapsed_seconds": 0.000118,
+        "elapsed_seconds": 2.7e-05,
         "median_case_latency_seconds": 3e-07
       },
       {
         "baseline": "documentation_only",
+        "baseline_kind": "ablation_or_heuristic_baseline",
         "scenario_count": 50,
         "exact_accuracy": 0.46,
         "exact_matches": 23,
@@ -102,11 +108,12 @@
           "f1": 0.4848
         },
         "false_acceptance_rate": 0.4048,
-        "elapsed_seconds": 0.000188,
-        "median_case_latency_seconds": 7e-07
+        "elapsed_seconds": 6.4e-05,
+        "median_case_latency_seconds": 1.1e-06
       },
       {
         "baseline": "llm_only",
+        "baseline_kind": "synthetic_frequency_heuristic_not_live_llm",
         "scenario_count": 50,
         "exact_accuracy": 0.16,
         "exact_matches": 8,
@@ -135,11 +142,12 @@
           "f1": 0.2308
         },
         "false_acceptance_rate": 0.9048,
-        "elapsed_seconds": 1.9e-05,
-        "median_case_latency_seconds": 2e-07
+        "elapsed_seconds": 2.2e-05,
+        "median_case_latency_seconds": 3e-07
       },
       {
         "baseline": "evidence_rule_basic",
+        "baseline_kind": "ablation_or_heuristic_baseline",
         "scenario_count": 50,
         "exact_accuracy": 0.72,
         "exact_matches": 36,
@@ -168,11 +176,12 @@
           "f1": 0.6957
         },
         "false_acceptance_rate": 0.1667,
-        "elapsed_seconds": 5.3e-05,
-        "median_case_latency_seconds": 8e-07
+        "elapsed_seconds": 0.000132,
+        "median_case_latency_seconds": 1.9e-06
       },
       {
         "baseline": "oracletrust_complete",
+        "baseline_kind": "oracletrust_complete_engine",
         "scenario_count": 50,
         "exact_accuracy": 0.9,
         "exact_matches": 45,
@@ -201,11 +210,11 @@
           "f1": 0.7619
         },
         "false_acceptance_rate": 0.119,
-        "elapsed_seconds": 0.015177,
-        "median_case_latency_seconds": 0.0001165
+        "elapsed_seconds": 0.01745,
+        "median_case_latency_seconds": 0.0001166
       }
     ],
-    "scope_note": "Evaluates deterministic oracle/evidence classification across 50 labeled scenarios (including 5 hard prose-paraphrase boundary cases outside deterministic rules); not an LLM code-generation score."
+    "scope_note": "Evaluates deterministic oracle/evidence classification across an authored synthetic 50-scenario labeled suite (including 5 hard prose-paraphrase boundary cases outside deterministic rules); not an independent external repository sample or general coding accuracy metric."
   },
   "strataroute_evaluation": {
     "mode": "real_sandbox_tool_execution",
@@ -217,9 +226,9 @@
     "strategies": [
       {
         "strategy": "fixed",
-        "defects_detected": 1,
-        "detection_rate": 0.1667,
-        "actual_wall_seconds": 12.0103,
+        "defects_detected": 4,
+        "detection_rate": 0.6667,
+        "actual_wall_seconds": 18.3463,
         "estimated_total_seconds": 270.0,
         "cases": [
           {
@@ -231,15 +240,17 @@
               "unit",
               "boundary"
             ],
-            "detected": false,
-            "detected_by": [],
+            "detected": true,
+            "detected_by": [
+              "static"
+            ],
             "tool_statuses": {
               "compile": "PASS",
               "static": "STATIC_PASS",
               "unit": "NOT_APPLICABLE",
               "boundary": "NOT_APPLICABLE"
             },
-            "wall_seconds": 1.5703
+            "wall_seconds": 1.6414
           },
           {
             "case_id": "signed_overflow_ubsan",
@@ -250,15 +261,17 @@
               "unit",
               "boundary"
             ],
-            "detected": false,
-            "detected_by": [],
+            "detected": true,
+            "detected_by": [
+              "static"
+            ],
             "tool_statuses": {
               "compile": "PASS",
               "static": "STATIC_PASS",
               "unit": "PASS",
               "boundary": "PASS"
             },
-            "wall_seconds": 2.5263
+            "wall_seconds": 3.9671
           },
           {
             "case_id": "differential_diff_of_squares",
@@ -277,7 +290,7 @@
               "unit": "PASS",
               "boundary": "PASS"
             },
-            "wall_seconds": 2.2727
+            "wall_seconds": 3.7107
           },
           {
             "case_id": "parser_crash_fuzz",
@@ -296,7 +309,7 @@
               "unit": "NOT_APPLICABLE",
               "boundary": "NOT_APPLICABLE"
             },
-            "wall_seconds": 0.9002
+            "wall_seconds": 1.4632
           },
           {
             "case_id": "property_abs_overflow",
@@ -307,15 +320,17 @@
               "unit",
               "boundary"
             ],
-            "detected": false,
-            "detected_by": [],
+            "detected": true,
+            "detected_by": [
+              "static"
+            ],
             "tool_statuses": {
               "compile": "PASS",
               "static": "STATIC_PASS",
               "unit": "PASS",
               "boundary": "PASS"
             },
-            "wall_seconds": 2.3199
+            "wall_seconds": 3.7563
           },
           {
             "case_id": "contract_negative_return",
@@ -336,7 +351,7 @@
               "unit": "PASS",
               "boundary": "FAILED"
             },
-            "wall_seconds": 2.4209
+            "wall_seconds": 3.8075
           }
         ]
       },
@@ -344,7 +359,7 @@
         "strategy": "all_available",
         "defects_detected": 5,
         "detection_rate": 0.8333,
-        "actual_wall_seconds": 20.5839,
+        "actual_wall_seconds": 33.9363,
         "estimated_total_seconds": 690.0,
         "cases": [
           {
@@ -362,6 +377,7 @@
             ],
             "detected": true,
             "detected_by": [
+              "static",
               "asan"
             ],
             "tool_statuses": {
@@ -374,7 +390,7 @@
               "asan": "SANITIZER_FINDING",
               "ubsan": "PASS"
             },
-            "wall_seconds": 2.1714
+            "wall_seconds": 3.2838
           },
           {
             "case_id": "signed_overflow_ubsan",
@@ -391,6 +407,7 @@
             ],
             "detected": true,
             "detected_by": [
+              "static",
               "ubsan"
             ],
             "tool_statuses": {
@@ -403,7 +420,7 @@
               "asan": "PASS",
               "ubsan": "SANITIZER_FINDING"
             },
-            "wall_seconds": 3.0382
+            "wall_seconds": 5.1242
           },
           {
             "case_id": "differential_diff_of_squares",
@@ -432,7 +449,7 @@
               "asan": "PASS",
               "ubsan": "PASS"
             },
-            "wall_seconds": 4.9702
+            "wall_seconds": 8.2988
           },
           {
             "case_id": "parser_crash_fuzz",
@@ -459,7 +476,7 @@
               "asan": "PASS",
               "ubsan": "PASS"
             },
-            "wall_seconds": 2.5229
+            "wall_seconds": 3.6279
           },
           {
             "case_id": "property_abs_overflow",
@@ -476,6 +493,7 @@
             ],
             "detected": true,
             "detected_by": [
+              "static",
               "property"
             ],
             "tool_statuses": {
@@ -488,7 +506,7 @@
               "asan": "PASS",
               "ubsan": "PASS"
             },
-            "wall_seconds": 3.94
+            "wall_seconds": 6.8525
           },
           {
             "case_id": "contract_negative_return",
@@ -518,7 +536,7 @@
               "asan": "PASS",
               "ubsan": "PASS"
             },
-            "wall_seconds": 3.9413
+            "wall_seconds": 6.7491
           }
         ]
       },
@@ -526,8 +544,8 @@
         "strategy": "randomized",
         "defects_detected": 4,
         "detection_rate": 0.6667,
-        "actual_wall_seconds": 15.0781,
-        "estimated_total_seconds": 683.0,
+        "actual_wall_seconds": 25.8496,
+        "estimated_total_seconds": 697.0,
         "cases": [
           {
             "case_id": "heap_oob_asan",
@@ -538,23 +556,27 @@
               "unit",
               "boundary",
               "differential",
-              "z3",
               "tsan",
-              "property"
+              "z3",
+              "minimizer",
+              "ubsan"
             ],
-            "detected": false,
-            "detected_by": [],
+            "detected": true,
+            "detected_by": [
+              "static"
+            ],
             "tool_statuses": {
               "compile": "PASS",
               "static": "STATIC_PASS",
               "unit": "NOT_APPLICABLE",
               "boundary": "NOT_APPLICABLE",
               "differential": "NOT_APPLICABLE",
+              "tsan": "PASS",
               "z3": "NOT_APPLICABLE",
-              "tsan": "BLOCKED",
-              "property": "NOT_APPLICABLE"
+              "minimizer": "UNSUPPORTED_IN_BENCH",
+              "ubsan": "PASS"
             },
-            "wall_seconds": 1.4874
+            "wall_seconds": 3.0429
           },
           {
             "case_id": "signed_overflow_ubsan",
@@ -564,12 +586,14 @@
               "static",
               "unit",
               "boundary",
-              "differential",
               "mutation",
-              "z3"
+              "property",
+              "z3",
+              "minimizer"
             ],
             "detected": true,
             "detected_by": [
+              "static",
               "z3"
             ],
             "tool_statuses": {
@@ -577,11 +601,12 @@
               "static": "STATIC_PASS",
               "unit": "PASS",
               "boundary": "PASS",
-              "differential": "NOT_APPLICABLE",
               "mutation": "UNSUPPORTED_IN_BENCH",
-              "z3": "COUNTEREXAMPLE_FOUND"
+              "property": "NOT_APPLICABLE",
+              "z3": "COUNTEREXAMPLE_FOUND",
+              "minimizer": "UNSUPPORTED_IN_BENCH"
             },
-            "wall_seconds": 2.3452
+            "wall_seconds": 3.8678
           },
           {
             "case_id": "differential_diff_of_squares",
@@ -591,24 +616,24 @@
               "static",
               "unit",
               "boundary",
-              "differential",
+              "property",
               "fuzz",
-              "property"
+              "minimizer",
+              "z3"
             ],
-            "detected": true,
-            "detected_by": [
-              "differential"
-            ],
+            "detected": false,
+            "detected_by": [],
             "tool_statuses": {
               "compile": "PASS",
               "static": "STATIC_PASS",
               "unit": "PASS",
               "boundary": "PASS",
-              "differential": "FAILED",
+              "property": "NOT_APPLICABLE",
               "fuzz": "NOT_APPLICABLE",
-              "property": "NOT_APPLICABLE"
+              "minimizer": "UNSUPPORTED_IN_BENCH",
+              "z3": "NOT_APPLICABLE"
             },
-            "wall_seconds": 2.9191
+            "wall_seconds": 3.8336
           },
           {
             "case_id": "parser_crash_fuzz",
@@ -618,9 +643,9 @@
               "static",
               "unit",
               "boundary",
+              "minimizer",
+              "mutation",
               "property",
-              "ubsan",
-              "asan",
               "z3"
             ],
             "detected": false,
@@ -630,12 +655,12 @@
               "static": "STATIC_PASS",
               "unit": "NOT_APPLICABLE",
               "boundary": "NOT_APPLICABLE",
+              "minimizer": "UNSUPPORTED_IN_BENCH",
+              "mutation": "UNSUPPORTED_IN_BENCH",
               "property": "NOT_APPLICABLE",
-              "ubsan": "PASS",
-              "asan": "PASS",
               "z3": "NOT_APPLICABLE"
             },
-            "wall_seconds": 2.7243
+            "wall_seconds": 1.4102
           },
           {
             "case_id": "property_abs_overflow",
@@ -645,12 +670,16 @@
               "static",
               "unit",
               "boundary",
-              "fuzz",
+              "z3",
               "property",
-              "differential"
+              "ubsan",
+              "minimizer",
+              "asan"
             ],
             "detected": true,
             "detected_by": [
+              "static",
+              "z3",
               "property"
             ],
             "tool_statuses": {
@@ -658,11 +687,13 @@
               "static": "STATIC_PASS",
               "unit": "PASS",
               "boundary": "PASS",
-              "fuzz": "NOT_APPLICABLE",
+              "z3": "COUNTEREXAMPLE_FOUND",
               "property": "FAILED",
-              "differential": "NOT_APPLICABLE"
+              "ubsan": "PASS",
+              "minimizer": "UNSUPPORTED_IN_BENCH",
+              "asan": "PASS"
             },
-            "wall_seconds": 3.2226
+            "wall_seconds": 6.8357
           },
           {
             "case_id": "contract_negative_return",
@@ -672,27 +703,27 @@
               "static",
               "unit",
               "boundary",
-              "fuzz",
-              "differential",
-              "z3",
-              "ubsan"
+              "property",
+              "tsan",
+              "ubsan",
+              "minimizer"
             ],
             "detected": true,
             "detected_by": [
               "boundary",
-              "z3"
+              "property"
             ],
             "tool_statuses": {
               "compile": "PASS",
               "static": "STATIC_PASS",
               "unit": "PASS",
               "boundary": "FAILED",
-              "fuzz": "NOT_APPLICABLE",
-              "differential": "NOT_APPLICABLE",
-              "z3": "COUNTEREXAMPLE_FOUND",
-              "ubsan": "PASS"
+              "property": "FAILED",
+              "tsan": "PASS",
+              "ubsan": "PASS",
+              "minimizer": "UNSUPPORTED_IN_BENCH"
             },
-            "wall_seconds": 2.3794
+            "wall_seconds": 6.8595
           }
         ]
       },
@@ -700,8 +731,8 @@
         "strategy": "strataroute_adaptive",
         "defects_detected": 6,
         "detection_rate": 1.0,
-        "actual_wall_seconds": 16.5771,
-        "estimated_total_seconds": 605.0,
+        "actual_wall_seconds": 27.781,
+        "estimated_total_seconds": 607.0,
         "cases": [
           {
             "case_id": "heap_oob_asan",
@@ -718,6 +749,7 @@
             ],
             "detected": true,
             "detected_by": [
+              "static",
               "asan"
             ],
             "tool_statuses": {
@@ -730,7 +762,7 @@
               "asan": "SANITIZER_FINDING",
               "property": "NOT_APPLICABLE"
             },
-            "wall_seconds": 1.8696
+            "wall_seconds": 3.2656
           },
           {
             "case_id": "signed_overflow_ubsan",
@@ -746,6 +778,7 @@
             ],
             "detected": true,
             "detected_by": [
+              "static",
               "z3",
               "ubsan"
             ],
@@ -758,7 +791,7 @@
               "ubsan": "SANITIZER_FINDING",
               "property": "NOT_APPLICABLE"
             },
-            "wall_seconds": 2.5065
+            "wall_seconds": 4.5785
           },
           {
             "case_id": "differential_diff_of_squares",
@@ -769,9 +802,9 @@
               "unit",
               "boundary",
               "z3",
-              "ubsan",
-              "asan",
-              "differential"
+              "differential",
+              "property",
+              "ubsan"
             ],
             "detected": true,
             "detected_by": [
@@ -783,11 +816,11 @@
               "unit": "PASS",
               "boundary": "PASS",
               "z3": "NOT_APPLICABLE",
-              "ubsan": "PASS",
-              "asan": "PASS",
-              "differential": "FAILED"
+              "differential": "FAILED",
+              "property": "NOT_APPLICABLE",
+              "ubsan": "PASS"
             },
-            "wall_seconds": 3.7901
+            "wall_seconds": 6.0399
           },
           {
             "case_id": "parser_crash_fuzz",
@@ -816,7 +849,7 @@
               "ubsan": "PASS",
               "fuzz": "CRASH_FOUND"
             },
-            "wall_seconds": 3.356
+            "wall_seconds": 4.8823
           },
           {
             "case_id": "property_abs_overflow",
@@ -832,6 +865,7 @@
             ],
             "detected": true,
             "detected_by": [
+              "static",
               "z3",
               "property"
             ],
@@ -844,7 +878,7 @@
               "differential": "NOT_APPLICABLE",
               "property": "FAILED"
             },
-            "wall_seconds": 2.93
+            "wall_seconds": 5.1975
           },
           {
             "case_id": "contract_negative_return",
@@ -872,7 +906,7 @@
               "differential": "NOT_APPLICABLE",
               "mutation": "UNSUPPORTED_IN_BENCH"
             },
-            "wall_seconds": 2.1249
+            "wall_seconds": 3.8173
           }
         ]
       }
@@ -883,14 +917,14 @@
     {
       "configuration": "A_raw_model",
       "task_count": 20,
-      "compile_passed": 15,
+      "compile_passed": 16,
       "first_attempt_passed": 14,
       "post_repair_passed": 14,
       "repair_needed_count": 0,
       "repair_succeeded_count": 0,
       "regressions_introduced_count": 0,
-      "false_accepts_count": 1,
-      "first_attempt_compilation_rate": 0.75,
+      "false_accepts_count": 2,
+      "first_attempt_compilation_rate": 0.8,
       "first_attempt_hidden_test_correctness": 0.7,
       "post_repair_correctness": 0.7,
       "post_repair_wilson_95ci": [
@@ -901,416 +935,416 @@
       "regression_introduction_rate": null,
       "fault_probe_tp": 0,
       "fault_probe_fp": 0,
-      "fault_probe_tn": 12,
-      "fault_probe_fn": 8,
+      "fault_probe_tn": 11,
+      "fault_probe_fn": 9,
       "fault_contaminating_test_detection_precision": null,
       "fault_contaminating_test_detection_recall": 0.0,
       "false_positive_rate": 0.0,
       "false_negative_rate": 1.0,
-      "false_acceptance_rate": 0.05,
+      "false_acceptance_rate": 0.1,
       "mean_mutation_score": null,
       "oracle_disagreement_rate": 0.0,
-      "median_latency_seconds": 21.7036,
-      "p95_latency_seconds": 31.5535,
-      "tokens_per_second": 5.1751,
-      "mean_verification_overhead_seconds": 3.6569,
-      "peak_ram_bytes": 8846540800
+      "median_latency_seconds": 16.1645,
+      "p95_latency_seconds": 22.5842,
+      "tokens_per_second": 9.2319,
+      "mean_verification_overhead_seconds": 5.9566,
+      "peak_ram_bytes": 3987083264
     },
     {
       "configuration": "B_spec_extraction",
       "task_count": 20,
-      "compile_passed": 18,
-      "first_attempt_passed": 16,
-      "post_repair_passed": 16,
+      "compile_passed": 19,
+      "first_attempt_passed": 17,
+      "post_repair_passed": 17,
       "repair_needed_count": 0,
       "repair_succeeded_count": 0,
       "regressions_introduced_count": 0,
       "false_accepts_count": 2,
-      "first_attempt_compilation_rate": 0.9,
-      "first_attempt_hidden_test_correctness": 0.8,
-      "post_repair_correctness": 0.8,
+      "first_attempt_compilation_rate": 0.95,
+      "first_attempt_hidden_test_correctness": 0.85,
+      "post_repair_correctness": 0.85,
       "post_repair_wilson_95ci": [
-        0.584,
-        0.9193
+        0.6396,
+        0.9476
       ],
       "repair_success_rate": null,
       "regression_introduction_rate": null,
       "fault_probe_tp": 0,
       "fault_probe_fp": 0,
-      "fault_probe_tn": 12,
-      "fault_probe_fn": 8,
+      "fault_probe_tn": 11,
+      "fault_probe_fn": 9,
       "fault_contaminating_test_detection_precision": null,
       "fault_contaminating_test_detection_recall": 0.0,
       "false_positive_rate": 0.0,
       "false_negative_rate": 1.0,
       "false_acceptance_rate": 0.1,
-      "mean_mutation_score": 0.8554,
+      "mean_mutation_score": 0.8548,
       "oracle_disagreement_rate": 0.0,
-      "median_latency_seconds": 36.8239,
-      "p95_latency_seconds": 53.8221,
-      "tokens_per_second": 3.4379,
-      "mean_verification_overhead_seconds": 11.7367,
-      "peak_ram_bytes": 8846540800
+      "median_latency_seconds": 32.0209,
+      "p95_latency_seconds": 42.0584,
+      "tokens_per_second": 9.5024,
+      "mean_verification_overhead_seconds": 20.6637,
+      "peak_ram_bytes": 3987083264
     },
     {
       "configuration": "C_compiler_feedback",
       "task_count": 20,
-      "compile_passed": 18,
-      "first_attempt_passed": 16,
-      "post_repair_passed": 17,
-      "repair_needed_count": 2,
+      "compile_passed": 19,
+      "first_attempt_passed": 17,
+      "post_repair_passed": 18,
+      "repair_needed_count": 1,
       "repair_succeeded_count": 1,
       "regressions_introduced_count": 0,
       "false_accepts_count": 2,
-      "first_attempt_compilation_rate": 0.9,
-      "first_attempt_hidden_test_correctness": 0.8,
-      "post_repair_correctness": 0.85,
+      "first_attempt_compilation_rate": 0.95,
+      "first_attempt_hidden_test_correctness": 0.85,
+      "post_repair_correctness": 0.9,
       "post_repair_wilson_95ci": [
-        0.6396,
-        0.9476
+        0.699,
+        0.9721
       ],
-      "repair_success_rate": 0.5,
+      "repair_success_rate": 1.0,
       "regression_introduction_rate": 0.0,
       "fault_probe_tp": 0,
       "fault_probe_fp": 0,
-      "fault_probe_tn": 12,
-      "fault_probe_fn": 8,
+      "fault_probe_tn": 11,
+      "fault_probe_fn": 9,
       "fault_contaminating_test_detection_precision": null,
       "fault_contaminating_test_detection_recall": 0.0,
       "false_positive_rate": 0.0,
       "false_negative_rate": 1.0,
       "false_acceptance_rate": 0.1,
-      "mean_mutation_score": 0.8554,
+      "mean_mutation_score": 0.8548,
       "oracle_disagreement_rate": 0.0,
-      "median_latency_seconds": 36.3018,
-      "p95_latency_seconds": 54.5703,
-      "tokens_per_second": 3.3839,
-      "mean_verification_overhead_seconds": 13.5205,
-      "peak_ram_bytes": 8871972864
+      "median_latency_seconds": 31.0894,
+      "p95_latency_seconds": 40.344,
+      "tokens_per_second": 9.4386,
+      "mean_verification_overhead_seconds": 19.3272,
+      "peak_ram_bytes": 4013277184
     },
     {
       "configuration": "D_ordinary_tests",
       "task_count": 20,
-      "compile_passed": 18,
-      "first_attempt_passed": 16,
-      "post_repair_passed": 17,
-      "repair_needed_count": 10,
+      "compile_passed": 19,
+      "first_attempt_passed": 17,
+      "post_repair_passed": 18,
+      "repair_needed_count": 9,
       "repair_succeeded_count": 2,
       "regressions_introduced_count": 0,
-      "false_accepts_count": 1,
-      "first_attempt_compilation_rate": 0.9,
-      "first_attempt_hidden_test_correctness": 0.8,
-      "post_repair_correctness": 0.85,
+      "false_accepts_count": 0,
+      "first_attempt_compilation_rate": 0.95,
+      "first_attempt_hidden_test_correctness": 0.85,
+      "post_repair_correctness": 0.9,
       "post_repair_wilson_95ci": [
-        0.6396,
-        0.9476
+        0.699,
+        0.9721
       ],
-      "repair_success_rate": 0.2,
+      "repair_success_rate": 0.2222,
       "regression_introduction_rate": 0.0,
       "fault_probe_tp": 0,
       "fault_probe_fp": 0,
-      "fault_probe_tn": 12,
-      "fault_probe_fn": 8,
+      "fault_probe_tn": 11,
+      "fault_probe_fn": 9,
       "fault_contaminating_test_detection_precision": null,
       "fault_contaminating_test_detection_recall": 0.0,
       "false_positive_rate": 0.0,
       "false_negative_rate": 1.0,
-      "false_acceptance_rate": 0.05,
-      "mean_mutation_score": 0.8554,
+      "false_acceptance_rate": 0.0,
+      "mean_mutation_score": 0.8548,
       "oracle_disagreement_rate": 0.0,
-      "median_latency_seconds": 45.0118,
-      "p95_latency_seconds": 195.0019,
-      "tokens_per_second": 3.8128,
-      "mean_verification_overhead_seconds": 36.1345,
-      "peak_ram_bytes": 9159639040
+      "median_latency_seconds": 35.6114,
+      "p95_latency_seconds": 64.1048,
+      "tokens_per_second": 9.7562,
+      "mean_verification_overhead_seconds": 22.5226,
+      "peak_ram_bytes": 4330434560
     },
     {
       "configuration": "E_oracletrust",
       "task_count": 20,
-      "compile_passed": 18,
-      "first_attempt_passed": 16,
-      "post_repair_passed": 17,
-      "repair_needed_count": 2,
-      "repair_succeeded_count": 1,
+      "compile_passed": 19,
+      "first_attempt_passed": 17,
+      "post_repair_passed": 18,
+      "repair_needed_count": 5,
+      "repair_succeeded_count": 2,
       "regressions_introduced_count": 0,
-      "false_accepts_count": 2,
-      "first_attempt_compilation_rate": 0.9,
-      "first_attempt_hidden_test_correctness": 0.8,
-      "post_repair_correctness": 0.85,
+      "false_accepts_count": 1,
+      "first_attempt_compilation_rate": 0.95,
+      "first_attempt_hidden_test_correctness": 0.85,
+      "post_repair_correctness": 0.9,
       "post_repair_wilson_95ci": [
-        0.6396,
-        0.9476
+        0.699,
+        0.9721
       ],
-      "repair_success_rate": 0.5,
+      "repair_success_rate": 0.4,
       "regression_introduction_rate": 0.0,
-      "fault_probe_tp": 8,
-      "fault_probe_fp": 0,
-      "fault_probe_tn": 12,
-      "fault_probe_fn": 0,
-      "fault_contaminating_test_detection_precision": 1.0,
-      "fault_contaminating_test_detection_recall": 1.0,
-      "false_positive_rate": 0.0,
-      "false_negative_rate": 0.0,
-      "false_acceptance_rate": 0.1,
-      "mean_mutation_score": 0.8554,
+      "fault_probe_tp": 4,
+      "fault_probe_fp": 6,
+      "fault_probe_tn": 5,
+      "fault_probe_fn": 5,
+      "fault_contaminating_test_detection_precision": 0.4,
+      "fault_contaminating_test_detection_recall": 0.4444,
+      "false_positive_rate": 0.5455,
+      "false_negative_rate": 0.5556,
+      "false_acceptance_rate": 0.05,
+      "mean_mutation_score": 0.8548,
       "oracle_disagreement_rate": 0.0,
-      "median_latency_seconds": 37.2113,
-      "p95_latency_seconds": 55.5044,
-      "tokens_per_second": 3.5421,
-      "mean_verification_overhead_seconds": 13.0714,
-      "peak_ram_bytes": 9159639040
+      "median_latency_seconds": 34.9039,
+      "p95_latency_seconds": 44.7149,
+      "tokens_per_second": 9.8525,
+      "mean_verification_overhead_seconds": 22.133,
+      "peak_ram_bytes": 4330434560
     },
     {
       "configuration": "F_adaptive_verification",
       "task_count": 20,
-      "compile_passed": 18,
-      "first_attempt_passed": 16,
-      "post_repair_passed": 16,
+      "compile_passed": 19,
+      "first_attempt_passed": 17,
+      "post_repair_passed": 17,
       "repair_needed_count": 0,
       "repair_succeeded_count": 0,
       "regressions_introduced_count": 0,
-      "false_accepts_count": 2,
-      "first_attempt_compilation_rate": 0.9,
-      "first_attempt_hidden_test_correctness": 0.8,
-      "post_repair_correctness": 0.8,
+      "false_accepts_count": 1,
+      "first_attempt_compilation_rate": 0.95,
+      "first_attempt_hidden_test_correctness": 0.85,
+      "post_repair_correctness": 0.85,
       "post_repair_wilson_95ci": [
-        0.584,
-        0.9193
+        0.6396,
+        0.9476
       ],
       "repair_success_rate": null,
       "regression_introduction_rate": null,
-      "fault_probe_tp": 8,
-      "fault_probe_fp": 0,
-      "fault_probe_tn": 12,
-      "fault_probe_fn": 0,
-      "fault_contaminating_test_detection_precision": 1.0,
-      "fault_contaminating_test_detection_recall": 1.0,
-      "false_positive_rate": 0.0,
-      "false_negative_rate": 0.0,
-      "false_acceptance_rate": 0.1,
-      "mean_mutation_score": 0.8554,
+      "fault_probe_tp": 4,
+      "fault_probe_fp": 6,
+      "fault_probe_tn": 5,
+      "fault_probe_fn": 5,
+      "fault_contaminating_test_detection_precision": 0.4,
+      "fault_contaminating_test_detection_recall": 0.4444,
+      "false_positive_rate": 0.5455,
+      "false_negative_rate": 0.5556,
+      "false_acceptance_rate": 0.05,
+      "mean_mutation_score": 0.8548,
       "oracle_disagreement_rate": 0.0,
-      "median_latency_seconds": 39.9623,
-      "p95_latency_seconds": 57.2586,
-      "tokens_per_second": 3.4379,
-      "mean_verification_overhead_seconds": 14.7353,
-      "peak_ram_bytes": 9159639040
+      "median_latency_seconds": 38.0433,
+      "p95_latency_seconds": 47.7469,
+      "tokens_per_second": 9.5024,
+      "mean_verification_overhead_seconds": 25.9669,
+      "peak_ram_bytes": 4330434560
     },
     {
       "configuration": "G_complete_system",
       "task_count": 20,
-      "compile_passed": 18,
-      "first_attempt_passed": 16,
-      "post_repair_passed": 17,
-      "repair_needed_count": 2,
-      "repair_succeeded_count": 1,
+      "compile_passed": 19,
+      "first_attempt_passed": 17,
+      "post_repair_passed": 19,
+      "repair_needed_count": 5,
+      "repair_succeeded_count": 3,
       "regressions_introduced_count": 0,
-      "false_accepts_count": 2,
-      "first_attempt_compilation_rate": 0.9,
-      "first_attempt_hidden_test_correctness": 0.8,
-      "post_repair_correctness": 0.85,
+      "false_accepts_count": 1,
+      "first_attempt_compilation_rate": 0.95,
+      "first_attempt_hidden_test_correctness": 0.85,
+      "post_repair_correctness": 0.95,
       "post_repair_wilson_95ci": [
-        0.6396,
-        0.9476
+        0.7639,
+        0.9911
       ],
-      "repair_success_rate": 0.5,
+      "repair_success_rate": 0.6,
       "regression_introduction_rate": 0.0,
-      "fault_probe_tp": 8,
-      "fault_probe_fp": 0,
-      "fault_probe_tn": 12,
-      "fault_probe_fn": 0,
-      "fault_contaminating_test_detection_precision": 1.0,
-      "fault_contaminating_test_detection_recall": 1.0,
-      "false_positive_rate": 0.0,
-      "false_negative_rate": 0.0,
-      "false_acceptance_rate": 0.1,
-      "mean_mutation_score": 0.8554,
+      "fault_probe_tp": 4,
+      "fault_probe_fp": 6,
+      "fault_probe_tn": 5,
+      "fault_probe_fn": 5,
+      "fault_contaminating_test_detection_precision": 0.4,
+      "fault_contaminating_test_detection_recall": 0.4444,
+      "false_positive_rate": 0.5455,
+      "false_negative_rate": 0.5556,
+      "false_acceptance_rate": 0.05,
+      "mean_mutation_score": 0.8548,
       "oracle_disagreement_rate": 0.0,
-      "median_latency_seconds": 41.0658,
-      "p95_latency_seconds": 59.458,
-      "tokens_per_second": 3.4006,
-      "mean_verification_overhead_seconds": 18.207,
-      "peak_ram_bytes": 9159639040
+      "median_latency_seconds": 44.4279,
+      "p95_latency_seconds": 60.9143,
+      "tokens_per_second": 9.7275,
+      "mean_verification_overhead_seconds": 33.4218,
+      "peak_ram_bytes": 4330434560
     },
     {
       "configuration": "ablation_no_oracletrust",
       "task_count": 20,
-      "compile_passed": 18,
-      "first_attempt_passed": 16,
-      "post_repair_passed": 17,
-      "repair_needed_count": 10,
-      "repair_succeeded_count": 2,
+      "compile_passed": 19,
+      "first_attempt_passed": 17,
+      "post_repair_passed": 19,
+      "repair_needed_count": 9,
+      "repair_succeeded_count": 3,
       "regressions_introduced_count": 0,
-      "false_accepts_count": 1,
-      "first_attempt_compilation_rate": 0.9,
-      "first_attempt_hidden_test_correctness": 0.8,
-      "post_repair_correctness": 0.85,
+      "false_accepts_count": 0,
+      "first_attempt_compilation_rate": 0.95,
+      "first_attempt_hidden_test_correctness": 0.85,
+      "post_repair_correctness": 0.95,
       "post_repair_wilson_95ci": [
-        0.6396,
-        0.9476
+        0.7639,
+        0.9911
       ],
-      "repair_success_rate": 0.2,
+      "repair_success_rate": 0.3333,
       "regression_introduction_rate": 0.0,
       "fault_probe_tp": 0,
       "fault_probe_fp": 0,
-      "fault_probe_tn": 12,
-      "fault_probe_fn": 8,
+      "fault_probe_tn": 11,
+      "fault_probe_fn": 9,
       "fault_contaminating_test_detection_precision": null,
       "fault_contaminating_test_detection_recall": 0.0,
       "false_positive_rate": 0.0,
       "false_negative_rate": 1.0,
-      "false_acceptance_rate": 0.05,
-      "mean_mutation_score": 0.8554,
+      "false_acceptance_rate": 0.0,
+      "mean_mutation_score": 0.8548,
       "oracle_disagreement_rate": 0.0,
-      "median_latency_seconds": 48.3318,
-      "p95_latency_seconds": 196.2953,
-      "tokens_per_second": 3.8513,
-      "mean_verification_overhead_seconds": 41.1959,
-      "peak_ram_bytes": 9159639040
+      "median_latency_seconds": 49.9701,
+      "p95_latency_seconds": 79.3652,
+      "tokens_per_second": 10.1676,
+      "mean_verification_overhead_seconds": 34.8766,
+      "peak_ram_bytes": 4330434560
     },
     {
       "configuration": "ablation_no_ast_lock",
       "task_count": 20,
-      "compile_passed": 18,
-      "first_attempt_passed": 16,
-      "post_repair_passed": 17,
-      "repair_needed_count": 2,
-      "repair_succeeded_count": 1,
+      "compile_passed": 19,
+      "first_attempt_passed": 17,
+      "post_repair_passed": 18,
+      "repair_needed_count": 5,
+      "repair_succeeded_count": 2,
       "regressions_introduced_count": 0,
-      "false_accepts_count": 2,
-      "first_attempt_compilation_rate": 0.9,
-      "first_attempt_hidden_test_correctness": 0.8,
-      "post_repair_correctness": 0.85,
+      "false_accepts_count": 1,
+      "first_attempt_compilation_rate": 0.95,
+      "first_attempt_hidden_test_correctness": 0.85,
+      "post_repair_correctness": 0.9,
       "post_repair_wilson_95ci": [
-        0.6396,
-        0.9476
+        0.699,
+        0.9721
       ],
-      "repair_success_rate": 0.5,
+      "repair_success_rate": 0.4,
       "regression_introduction_rate": 0.0,
-      "fault_probe_tp": 8,
-      "fault_probe_fp": 0,
-      "fault_probe_tn": 12,
-      "fault_probe_fn": 0,
-      "fault_contaminating_test_detection_precision": 1.0,
-      "fault_contaminating_test_detection_recall": 1.0,
-      "false_positive_rate": 0.0,
-      "false_negative_rate": 0.0,
-      "false_acceptance_rate": 0.1,
-      "mean_mutation_score": 0.8554,
+      "fault_probe_tp": 4,
+      "fault_probe_fp": 6,
+      "fault_probe_tn": 5,
+      "fault_probe_fn": 5,
+      "fault_contaminating_test_detection_precision": 0.4,
+      "fault_contaminating_test_detection_recall": 0.4444,
+      "false_positive_rate": 0.5455,
+      "false_negative_rate": 0.5556,
+      "false_acceptance_rate": 0.05,
+      "mean_mutation_score": 0.8548,
       "oracle_disagreement_rate": 0.0,
-      "median_latency_seconds": 40.2465,
-      "p95_latency_seconds": 58.9406,
-      "tokens_per_second": 3.4845,
-      "mean_verification_overhead_seconds": 16.5083,
-      "peak_ram_bytes": 9159639040
+      "median_latency_seconds": 39.6794,
+      "p95_latency_seconds": 50.1855,
+      "tokens_per_second": 10.119,
+      "mean_verification_overhead_seconds": 27.1917,
+      "peak_ram_bytes": 4330434560
     },
     {
       "configuration": "ablation_no_testoracle",
       "task_count": 20,
-      "compile_passed": 18,
-      "first_attempt_passed": 16,
-      "post_repair_passed": 17,
-      "repair_needed_count": 2,
+      "compile_passed": 19,
+      "first_attempt_passed": 17,
+      "post_repair_passed": 18,
+      "repair_needed_count": 5,
       "repair_succeeded_count": 1,
       "regressions_introduced_count": 0,
-      "false_accepts_count": 2,
-      "first_attempt_compilation_rate": 0.9,
-      "first_attempt_hidden_test_correctness": 0.8,
-      "post_repair_correctness": 0.85,
+      "false_accepts_count": 1,
+      "first_attempt_compilation_rate": 0.95,
+      "first_attempt_hidden_test_correctness": 0.85,
+      "post_repair_correctness": 0.9,
       "post_repair_wilson_95ci": [
-        0.6396,
-        0.9476
+        0.699,
+        0.9721
       ],
-      "repair_success_rate": 0.5,
+      "repair_success_rate": 0.2,
       "regression_introduction_rate": 0.0,
-      "fault_probe_tp": 8,
-      "fault_probe_fp": 0,
-      "fault_probe_tn": 12,
-      "fault_probe_fn": 0,
-      "fault_contaminating_test_detection_precision": 1.0,
-      "fault_contaminating_test_detection_recall": 1.0,
-      "false_positive_rate": 0.0,
-      "false_negative_rate": 0.0,
-      "false_acceptance_rate": 0.1,
-      "mean_mutation_score": 0.8554,
+      "fault_probe_tp": 4,
+      "fault_probe_fp": 6,
+      "fault_probe_tn": 5,
+      "fault_probe_fn": 5,
+      "fault_contaminating_test_detection_precision": 0.4,
+      "fault_contaminating_test_detection_recall": 0.4444,
+      "false_positive_rate": 0.5455,
+      "false_negative_rate": 0.5556,
+      "false_acceptance_rate": 0.05,
+      "mean_mutation_score": 0.8548,
       "oracle_disagreement_rate": 0.0,
-      "median_latency_seconds": 41.6474,
-      "p95_latency_seconds": 59.7367,
-      "tokens_per_second": 3.4103,
-      "mean_verification_overhead_seconds": 18.2356,
-      "peak_ram_bytes": 9159639040
+      "median_latency_seconds": 40.4515,
+      "p95_latency_seconds": 49.6552,
+      "tokens_per_second": 9.5331,
+      "mean_verification_overhead_seconds": 28.9755,
+      "peak_ram_bytes": 4330434560
     },
     {
       "configuration": "ablation_no_adaptive_verification",
       "task_count": 20,
-      "compile_passed": 18,
-      "first_attempt_passed": 16,
-      "post_repair_passed": 17,
-      "repair_needed_count": 2,
-      "repair_succeeded_count": 1,
+      "compile_passed": 19,
+      "first_attempt_passed": 17,
+      "post_repair_passed": 18,
+      "repair_needed_count": 5,
+      "repair_succeeded_count": 2,
       "regressions_introduced_count": 0,
-      "false_accepts_count": 2,
-      "first_attempt_compilation_rate": 0.9,
-      "first_attempt_hidden_test_correctness": 0.8,
+      "false_accepts_count": 1,
+      "first_attempt_compilation_rate": 0.95,
+      "first_attempt_hidden_test_correctness": 0.85,
+      "post_repair_correctness": 0.9,
+      "post_repair_wilson_95ci": [
+        0.699,
+        0.9721
+      ],
+      "repair_success_rate": 0.4,
+      "regression_introduction_rate": 0.0,
+      "fault_probe_tp": 4,
+      "fault_probe_fp": 6,
+      "fault_probe_tn": 5,
+      "fault_probe_fn": 5,
+      "fault_contaminating_test_detection_precision": 0.4,
+      "fault_contaminating_test_detection_recall": 0.4444,
+      "false_positive_rate": 0.5455,
+      "false_negative_rate": 0.5556,
+      "false_acceptance_rate": 0.05,
+      "mean_mutation_score": 0.8548,
+      "oracle_disagreement_rate": 0.0,
+      "median_latency_seconds": 37.2276,
+      "p95_latency_seconds": 55.4432,
+      "tokens_per_second": 9.7689,
+      "mean_verification_overhead_seconds": 26.4636,
+      "peak_ram_bytes": 4330434560
+    },
+    {
+      "configuration": "ablation_no_repair",
+      "task_count": 20,
+      "compile_passed": 19,
+      "first_attempt_passed": 17,
+      "post_repair_passed": 17,
+      "repair_needed_count": 0,
+      "repair_succeeded_count": 0,
+      "regressions_introduced_count": 0,
+      "false_accepts_count": 1,
+      "first_attempt_compilation_rate": 0.95,
+      "first_attempt_hidden_test_correctness": 0.85,
       "post_repair_correctness": 0.85,
       "post_repair_wilson_95ci": [
         0.6396,
         0.9476
       ],
-      "repair_success_rate": 0.5,
-      "regression_introduction_rate": 0.0,
-      "fault_probe_tp": 8,
-      "fault_probe_fp": 0,
-      "fault_probe_tn": 12,
-      "fault_probe_fn": 0,
-      "fault_contaminating_test_detection_precision": 1.0,
-      "fault_contaminating_test_detection_recall": 1.0,
-      "false_positive_rate": 0.0,
-      "false_negative_rate": 0.0,
-      "false_acceptance_rate": 0.1,
-      "mean_mutation_score": 0.8554,
-      "oracle_disagreement_rate": 0.0,
-      "median_latency_seconds": 37.9557,
-      "p95_latency_seconds": 56.2385,
-      "tokens_per_second": 3.4028,
-      "mean_verification_overhead_seconds": 15.0054,
-      "peak_ram_bytes": 9159639040
-    },
-    {
-      "configuration": "ablation_no_repair",
-      "task_count": 20,
-      "compile_passed": 18,
-      "first_attempt_passed": 16,
-      "post_repair_passed": 16,
-      "repair_needed_count": 0,
-      "repair_succeeded_count": 0,
-      "regressions_introduced_count": 0,
-      "false_accepts_count": 2,
-      "first_attempt_compilation_rate": 0.9,
-      "first_attempt_hidden_test_correctness": 0.8,
-      "post_repair_correctness": 0.8,
-      "post_repair_wilson_95ci": [
-        0.584,
-        0.9193
-      ],
       "repair_success_rate": null,
       "regression_introduction_rate": null,
-      "fault_probe_tp": 8,
-      "fault_probe_fp": 0,
-      "fault_probe_tn": 12,
-      "fault_probe_fn": 0,
-      "fault_contaminating_test_detection_precision": 1.0,
-      "fault_contaminating_test_detection_recall": 1.0,
-      "false_positive_rate": 0.0,
-      "false_negative_rate": 0.0,
-      "false_acceptance_rate": 0.1,
-      "mean_mutation_score": 0.8554,
+      "fault_probe_tp": 4,
+      "fault_probe_fp": 6,
+      "fault_probe_tn": 5,
+      "fault_probe_fn": 5,
+      "fault_contaminating_test_detection_precision": 0.4,
+      "fault_contaminating_test_detection_recall": 0.4444,
+      "false_positive_rate": 0.5455,
+      "false_negative_rate": 0.5556,
+      "false_acceptance_rate": 0.05,
+      "mean_mutation_score": 0.8548,
       "oracle_disagreement_rate": 0.0,
-      "median_latency_seconds": 40.7777,
-      "p95_latency_seconds": 58.0518,
-      "tokens_per_second": 3.4379,
-      "mean_verification_overhead_seconds": 15.4262,
-      "peak_ram_bytes": 9159639040
+      "median_latency_seconds": 40.3803,
+      "p95_latency_seconds": 49.622,
+      "tokens_per_second": 9.5024,
+      "mean_verification_overhead_seconds": 28.2575,
+      "peak_ram_bytes": 4330434560
     }
   ],
   "per_task": {
@@ -1326,8 +1360,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 33.6213,
-        "verification_overhead_seconds": 3.82
+        "total_latency_seconds": 25.5527,
+        "verification_overhead_seconds": 7.484
       },
       {
         "task_id": "VS-022",
@@ -1340,8 +1374,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 10.311,
-        "verification_overhead_seconds": 1.9596
+        "total_latency_seconds": 6.5716,
+        "verification_overhead_seconds": 1.5112
       },
       {
         "task_id": "VS-023",
@@ -1354,8 +1388,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 17.9254,
-        "verification_overhead_seconds": 4.1711
+        "total_latency_seconds": 14.7027,
+        "verification_overhead_seconds": 7.0261
       },
       {
         "task_id": "VS-024",
@@ -1368,22 +1402,22 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 12.5884,
-        "verification_overhead_seconds": 4.12
+        "total_latency_seconds": 12.1964,
+        "verification_overhead_seconds": 6.7944
       },
       {
         "task_id": "VS-025",
         "split": "held_out",
-        "compiled": false,
-        "first_attempt_hidden_pass": false,
-        "post_repair_hidden_pass": false,
-        "config_accepted": false,
+        "compiled": true,
+        "first_attempt_hidden_pass": true,
+        "post_repair_hidden_pass": true,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 31.3724,
-        "verification_overhead_seconds": 2.9702
+        "total_latency_seconds": 22.5842,
+        "verification_overhead_seconds": 6.9649
       },
       {
         "task_id": "VS-026",
@@ -1396,8 +1430,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 22.0713,
-        "verification_overhead_seconds": 1.8551
+        "total_latency_seconds": 12.6742,
+        "verification_overhead_seconds": 1.5026
       },
       {
         "task_id": "VS-027",
@@ -1410,8 +1444,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 27.0208,
-        "verification_overhead_seconds": 4.4237
+        "total_latency_seconds": 19.299,
+        "verification_overhead_seconds": 7.0657
       },
       {
         "task_id": "VS-028",
@@ -1424,8 +1458,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 21.3359,
-        "verification_overhead_seconds": 4.523
+        "total_latency_seconds": 16.6573,
+        "verification_overhead_seconds": 7.4918
       },
       {
         "task_id": "VS-029",
@@ -1438,8 +1472,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 19.422,
-        "verification_overhead_seconds": 4.3704
+        "total_latency_seconds": 15.6117,
+        "verification_overhead_seconds": 7.2196
       },
       {
         "task_id": "VS-030",
@@ -1452,8 +1486,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 22.3408,
-        "verification_overhead_seconds": 4.2718
+        "total_latency_seconds": 17.6205,
+        "verification_overhead_seconds": 7.4101
       },
       {
         "task_id": "VS-V01",
@@ -1466,8 +1500,8 @@
         "regression_introduced": false,
         "false_accepted": true,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 10.1045,
-        "verification_overhead_seconds": 3.5165
+        "total_latency_seconds": 9.6847,
+        "verification_overhead_seconds": 5.7758
       },
       {
         "task_id": "VS-V02",
@@ -1480,8 +1514,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 13.6877,
-        "verification_overhead_seconds": 1.9559
+        "total_latency_seconds": 8.1295,
+        "verification_overhead_seconds": 1.5907
       },
       {
         "task_id": "VS-V03",
@@ -1494,8 +1528,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 14.1857,
-        "verification_overhead_seconds": 4.3209
+        "total_latency_seconds": 12.8484,
+        "verification_overhead_seconds": 7.0879
       },
       {
         "task_id": "VS-V04",
@@ -1508,22 +1542,22 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 26.2685,
-        "verification_overhead_seconds": 3.7859
+        "total_latency_seconds": 19.5835,
+        "verification_overhead_seconds": 7.0016
       },
       {
         "task_id": "VS-V05",
         "split": "validation",
         "compiled": true,
-        "first_attempt_hidden_pass": true,
-        "post_repair_hidden_pass": true,
+        "first_attempt_hidden_pass": false,
+        "post_repair_hidden_pass": false,
         "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
-        "false_accepted": false,
+        "false_accepted": true,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 31.5535,
-        "verification_overhead_seconds": 3.8863
+        "total_latency_seconds": 21.5809,
+        "verification_overhead_seconds": 6.9586
       },
       {
         "task_id": "VS-V06",
@@ -1536,8 +1570,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 22.4457,
-        "verification_overhead_seconds": 4.2199
+        "total_latency_seconds": 17.0439,
+        "verification_overhead_seconds": 7.0054
       },
       {
         "task_id": "VS-V07",
@@ -1550,8 +1584,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 18.864,
-        "verification_overhead_seconds": 3.9676
+        "total_latency_seconds": 15.6718,
+        "verification_overhead_seconds": 7.037
       },
       {
         "task_id": "VS-V08",
@@ -1564,8 +1598,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 22.3324,
-        "verification_overhead_seconds": 4.473
+        "total_latency_seconds": 17.2837,
+        "verification_overhead_seconds": 7.2683
       },
       {
         "task_id": "VS-V09",
@@ -1578,8 +1612,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 18.579,
-        "verification_overhead_seconds": 1.8561
+        "total_latency_seconds": 9.8097,
+        "verification_overhead_seconds": 1.1624
       },
       {
         "task_id": "VS-V10",
@@ -1592,8 +1626,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 24.6268,
-        "verification_overhead_seconds": 4.6716
+        "total_latency_seconds": 18.9917,
+        "verification_overhead_seconds": 7.773
       }
     ],
     "B_spec_extraction": [
@@ -1608,8 +1642,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 53.8221,
-        "verification_overhead_seconds": 14.3044
+        "total_latency_seconds": 42.708,
+        "verification_overhead_seconds": 29.8765
       },
       {
         "task_id": "VS-022",
@@ -1622,8 +1656,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 32.2984,
-        "verification_overhead_seconds": 11.7163
+        "total_latency_seconds": 24.0115,
+        "verification_overhead_seconds": 17.5747
       },
       {
         "task_id": "VS-023",
@@ -1636,8 +1670,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 35.822,
-        "verification_overhead_seconds": 13.2155
+        "total_latency_seconds": 30.6233,
+        "verification_overhead_seconds": 23.0676
       },
       {
         "task_id": "VS-024",
@@ -1650,8 +1684,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 23.6467,
-        "verification_overhead_seconds": 5.6233
+        "total_latency_seconds": 19.7994,
+        "verification_overhead_seconds": 14.1694
       },
       {
         "task_id": "VS-025",
@@ -1664,8 +1698,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 37.5268,
-        "verification_overhead_seconds": 13.3322
+        "total_latency_seconds": 34.6009,
+        "verification_overhead_seconds": 25.9077
       },
       {
         "task_id": "VS-026",
@@ -1678,8 +1712,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 30.7131,
-        "verification_overhead_seconds": 1.8055
+        "total_latency_seconds": 12.0958,
+        "verification_overhead_seconds": 1.5517
       },
       {
         "task_id": "VS-027",
@@ -1692,8 +1726,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 45.5125,
-        "verification_overhead_seconds": 14.4457
+        "total_latency_seconds": 37.7472,
+        "verification_overhead_seconds": 26.0638
       },
       {
         "task_id": "VS-028",
@@ -1706,8 +1740,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 36.3754,
-        "verification_overhead_seconds": 10.8379
+        "total_latency_seconds": 22.4006,
+        "verification_overhead_seconds": 13.3211
       },
       {
         "task_id": "VS-029",
@@ -1720,22 +1754,22 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 36.8126,
-        "verification_overhead_seconds": 13.7168
+        "total_latency_seconds": 35.2528,
+        "verification_overhead_seconds": 27.102
       },
       {
         "task_id": "VS-030",
         "split": "held_out",
-        "compiled": false,
-        "first_attempt_hidden_pass": false,
-        "post_repair_hidden_pass": false,
-        "config_accepted": false,
+        "compiled": true,
+        "first_attempt_hidden_pass": true,
+        "post_repair_hidden_pass": true,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 34.4666,
-        "verification_overhead_seconds": 7.7445
+        "total_latency_seconds": 26.3307,
+        "verification_overhead_seconds": 16.5222
       },
       {
         "task_id": "VS-V01",
@@ -1748,8 +1782,8 @@
         "regression_introduced": false,
         "false_accepted": true,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 26.1939,
-        "verification_overhead_seconds": 8.3391
+        "total_latency_seconds": 18.49,
+        "verification_overhead_seconds": 14.1195
       },
       {
         "task_id": "VS-V02",
@@ -1762,8 +1796,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 43.9273,
-        "verification_overhead_seconds": 14.3338
+        "total_latency_seconds": 35.4334,
+        "verification_overhead_seconds": 24.9939
       },
       {
         "task_id": "VS-V03",
@@ -1776,8 +1810,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 29.3934,
-        "verification_overhead_seconds": 9.3217
+        "total_latency_seconds": 20.3358,
+        "verification_overhead_seconds": 13.5621
       },
       {
         "task_id": "VS-V04",
@@ -1790,8 +1824,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 45.9459,
-        "verification_overhead_seconds": 14.0997
+        "total_latency_seconds": 39.4448,
+        "verification_overhead_seconds": 26.5859
       },
       {
         "task_id": "VS-V05",
@@ -1804,8 +1838,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 55.5041,
-        "verification_overhead_seconds": 14.8467
+        "total_latency_seconds": 42.0584,
+        "verification_overhead_seconds": 25.2679
       },
       {
         "task_id": "VS-V06",
@@ -1818,8 +1852,8 @@
         "regression_introduced": false,
         "false_accepted": true,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 35.3941,
-        "verification_overhead_seconds": 11.5169
+        "total_latency_seconds": 31.3969,
+        "verification_overhead_seconds": 21.7383
       },
       {
         "task_id": "VS-V07",
@@ -1832,8 +1866,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 36.8352,
-        "verification_overhead_seconds": 13.8497
+        "total_latency_seconds": 38.8876,
+        "verification_overhead_seconds": 26.1909
       },
       {
         "task_id": "VS-V08",
@@ -1846,8 +1880,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 39.3394,
-        "verification_overhead_seconds": 13.6403
+        "total_latency_seconds": 35.9422,
+        "verification_overhead_seconds": 26.5546
       },
       {
         "task_id": "VS-V09",
@@ -1860,8 +1894,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 46.2646,
-        "verification_overhead_seconds": 13.3063
+        "total_latency_seconds": 30.4853,
+        "verification_overhead_seconds": 18.7685
       },
       {
         "task_id": "VS-V10",
@@ -1874,8 +1908,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 45.3155,
-        "verification_overhead_seconds": 14.7381
+        "total_latency_seconds": 32.645,
+        "verification_overhead_seconds": 20.3365
       }
     ],
     "C_compiler_feedback": [
@@ -1890,8 +1924,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 52.9381,
-        "verification_overhead_seconds": 13.4204
+        "total_latency_seconds": 40.7504,
+        "verification_overhead_seconds": 27.919
       },
       {
         "task_id": "VS-022",
@@ -1904,8 +1938,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 31.4148,
-        "verification_overhead_seconds": 10.8327
+        "total_latency_seconds": 22.3503,
+        "verification_overhead_seconds": 15.9135
       },
       {
         "task_id": "VS-023",
@@ -1918,8 +1952,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 34.9376,
-        "verification_overhead_seconds": 12.3311
+        "total_latency_seconds": 28.9557,
+        "verification_overhead_seconds": 21.4001
       },
       {
         "task_id": "VS-024",
@@ -1932,8 +1966,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 22.7124,
-        "verification_overhead_seconds": 4.689
+        "total_latency_seconds": 18.1622,
+        "verification_overhead_seconds": 12.5322
       },
       {
         "task_id": "VS-025",
@@ -1946,8 +1980,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 36.642,
-        "verification_overhead_seconds": 12.4475
+        "total_latency_seconds": 32.9872,
+        "verification_overhead_seconds": 24.294
       },
       {
         "task_id": "VS-026",
@@ -1960,8 +1994,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 131.857,
-        "verification_overhead_seconds": 54.3004
+        "total_latency_seconds": 31.6238,
+        "verification_overhead_seconds": 7.8499
       },
       {
         "task_id": "VS-027",
@@ -1974,8 +2008,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 44.5286,
-        "verification_overhead_seconds": 13.4618
+        "total_latency_seconds": 36.048,
+        "verification_overhead_seconds": 24.3646
       },
       {
         "task_id": "VS-028",
@@ -1988,8 +2022,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 35.341,
-        "verification_overhead_seconds": 9.8035
+        "total_latency_seconds": 20.5744,
+        "verification_overhead_seconds": 11.495
       },
       {
         "task_id": "VS-029",
@@ -2002,22 +2036,22 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 35.9616,
-        "verification_overhead_seconds": 12.8659
+        "total_latency_seconds": 33.4443,
+        "verification_overhead_seconds": 25.2934
       },
       {
         "task_id": "VS-030",
         "split": "held_out",
-        "compiled": false,
-        "first_attempt_hidden_pass": false,
-        "post_repair_hidden_pass": false,
-        "config_accepted": false,
+        "compiled": true,
+        "first_attempt_hidden_pass": true,
+        "post_repair_hidden_pass": true,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 34.7833,
-        "verification_overhead_seconds": 8.0612
+        "total_latency_seconds": 24.5374,
+        "verification_overhead_seconds": 14.7289
       },
       {
         "task_id": "VS-V01",
@@ -2030,8 +2064,8 @@
         "regression_introduced": false,
         "false_accepted": true,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 25.3106,
-        "verification_overhead_seconds": 7.4558
+        "total_latency_seconds": 16.9817,
+        "verification_overhead_seconds": 12.6112
       },
       {
         "task_id": "VS-V02",
@@ -2044,8 +2078,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 43.0427,
-        "verification_overhead_seconds": 13.4493
+        "total_latency_seconds": 33.6736,
+        "verification_overhead_seconds": 23.2341
       },
       {
         "task_id": "VS-V03",
@@ -2058,8 +2092,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 28.3041,
-        "verification_overhead_seconds": 8.2323
+        "total_latency_seconds": 18.5431,
+        "verification_overhead_seconds": 11.7694
       },
       {
         "task_id": "VS-V04",
@@ -2072,8 +2106,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 44.9621,
-        "verification_overhead_seconds": 13.1159
+        "total_latency_seconds": 37.6739,
+        "verification_overhead_seconds": 24.8151
       },
       {
         "task_id": "VS-V05",
@@ -2086,8 +2120,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 54.5703,
-        "verification_overhead_seconds": 13.9129
+        "total_latency_seconds": 40.344,
+        "verification_overhead_seconds": 23.5535
       },
       {
         "task_id": "VS-V06",
@@ -2100,8 +2134,8 @@
         "regression_introduced": false,
         "false_accepted": true,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 34.3598,
-        "verification_overhead_seconds": 10.4826
+        "total_latency_seconds": 29.6808,
+        "verification_overhead_seconds": 20.0222
       },
       {
         "task_id": "VS-V07",
@@ -2114,8 +2148,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 35.9017,
-        "verification_overhead_seconds": 12.9161
+        "total_latency_seconds": 37.1571,
+        "verification_overhead_seconds": 24.4604
       },
       {
         "task_id": "VS-V08",
@@ -2128,8 +2162,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 38.3555,
-        "verification_overhead_seconds": 12.6564
+        "total_latency_seconds": 34.1754,
+        "verification_overhead_seconds": 24.7878
       },
       {
         "task_id": "VS-V09",
@@ -2142,8 +2176,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 45.3309,
-        "verification_overhead_seconds": 12.3726
+        "total_latency_seconds": 28.9703,
+        "verification_overhead_seconds": 17.2534
       },
       {
         "task_id": "VS-V10",
@@ -2156,8 +2190,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 44.1794,
-        "verification_overhead_seconds": 13.602
+        "total_latency_seconds": 30.555,
+        "verification_overhead_seconds": 18.2465
       }
     ],
     "D_ordinary_tests": [
@@ -2167,13 +2201,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": false,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 195.0019,
-        "verification_overhead_seconds": 85.4016
+        "total_latency_seconds": 42.5696,
+        "verification_overhead_seconds": 29.7381
       },
       {
         "task_id": "VS-022",
@@ -2186,8 +2220,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 32.349,
-        "verification_overhead_seconds": 11.7669
+        "total_latency_seconds": 23.9825,
+        "verification_overhead_seconds": 17.5457
       },
       {
         "task_id": "VS-023",
@@ -2195,13 +2229,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 35.8215,
-        "verification_overhead_seconds": 13.2149
+        "total_latency_seconds": 46.824,
+        "verification_overhead_seconds": 24.6959
       },
       {
         "task_id": "VS-024",
@@ -2214,8 +2248,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 23.6023,
-        "verification_overhead_seconds": 5.5789
+        "total_latency_seconds": 19.8082,
+        "verification_overhead_seconds": 14.1782
       },
       {
         "task_id": "VS-025",
@@ -2223,13 +2257,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": false,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 122.3584,
-        "verification_overhead_seconds": 56.2238
+        "total_latency_seconds": 34.5971,
+        "verification_overhead_seconds": 25.9039
       },
       {
         "task_id": "VS-026",
@@ -2242,8 +2276,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 108.4821,
-        "verification_overhead_seconds": 43.4963
+        "total_latency_seconds": 35.252,
+        "verification_overhead_seconds": 10.6051
       },
       {
         "task_id": "VS-027",
@@ -2252,12 +2286,12 @@
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
         "config_accepted": false,
-        "repaired": false,
+        "repaired": true,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 159.4894,
-        "verification_overhead_seconds": 72.0644
+        "total_latency_seconds": 71.0977,
+        "verification_overhead_seconds": 35.1778
       },
       {
         "task_id": "VS-028",
@@ -2270,8 +2304,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 36.4266,
-        "verification_overhead_seconds": 10.8891
+        "total_latency_seconds": 22.2522,
+        "verification_overhead_seconds": 13.1727
       },
       {
         "task_id": "VS-029",
@@ -2284,22 +2318,22 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 36.8959,
-        "verification_overhead_seconds": 13.8001
+        "total_latency_seconds": 35.2237,
+        "verification_overhead_seconds": 27.0729
       },
       {
         "task_id": "VS-030",
         "split": "held_out",
-        "compiled": false,
-        "first_attempt_hidden_pass": false,
-        "post_repair_hidden_pass": false,
-        "config_accepted": false,
+        "compiled": true,
+        "first_attempt_hidden_pass": true,
+        "post_repair_hidden_pass": true,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 35.3016,
-        "verification_overhead_seconds": 8.5795
+        "total_latency_seconds": 26.308,
+        "verification_overhead_seconds": 16.4995
       },
       {
         "task_id": "VS-V01",
@@ -2312,8 +2346,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 84.8859,
-        "verification_overhead_seconds": 40.1468
+        "total_latency_seconds": 37.9967,
+        "verification_overhead_seconds": 23.5719
       },
       {
         "task_id": "VS-V02",
@@ -2326,39 +2360,11 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 44.128,
-        "verification_overhead_seconds": 14.5346
+        "total_latency_seconds": 35.3235,
+        "verification_overhead_seconds": 24.884
       },
       {
         "task_id": "VS-V03",
-        "split": "validation",
-        "compiled": true,
-        "first_attempt_hidden_pass": true,
-        "post_repair_hidden_pass": true,
-        "config_accepted": true,
-        "repaired": false,
-        "regression_introduced": false,
-        "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 29.3889,
-        "verification_overhead_seconds": 9.3171
-      },
-      {
-        "task_id": "VS-V04",
-        "split": "validation",
-        "compiled": true,
-        "first_attempt_hidden_pass": true,
-        "post_repair_hidden_pass": true,
-        "config_accepted": true,
-        "repaired": false,
-        "regression_introduced": false,
-        "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 45.8957,
-        "verification_overhead_seconds": 14.0495
-      },
-      {
-        "task_id": "VS-V05",
         "split": "validation",
         "compiled": true,
         "first_attempt_hidden_pass": true,
@@ -2368,8 +2374,36 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 208.8421,
-        "verification_overhead_seconds": 92.169
+        "total_latency_seconds": 34.5425,
+        "verification_overhead_seconds": 15.3764
+      },
+      {
+        "task_id": "VS-V04",
+        "split": "validation",
+        "compiled": true,
+        "first_attempt_hidden_pass": true,
+        "post_repair_hidden_pass": true,
+        "config_accepted": false,
+        "repaired": false,
+        "regression_introduced": false,
+        "false_accepted": false,
+        "probe_flagged_contaminated": false,
+        "total_latency_seconds": 64.1048,
+        "verification_overhead_seconds": 28.316
+      },
+      {
+        "task_id": "VS-V05",
+        "split": "validation",
+        "compiled": true,
+        "first_attempt_hidden_pass": true,
+        "post_repair_hidden_pass": true,
+        "config_accepted": true,
+        "repaired": false,
+        "regression_introduced": false,
+        "false_accepted": false,
+        "probe_flagged_contaminated": false,
+        "total_latency_seconds": 42.0572,
+        "verification_overhead_seconds": 25.2667
       },
       {
         "task_id": "VS-V06",
@@ -2377,13 +2411,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": false,
         "post_repair_hidden_pass": false,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
-        "false_accepted": true,
+        "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 35.345,
-        "verification_overhead_seconds": 11.4678
+        "total_latency_seconds": 51.7093,
+        "verification_overhead_seconds": 23.5266
       },
       {
         "task_id": "VS-V07",
@@ -2396,8 +2430,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 117.9571,
-        "verification_overhead_seconds": 54.9359
+        "total_latency_seconds": 56.5902,
+        "verification_overhead_seconds": 27.9575
       },
       {
         "task_id": "VS-V08",
@@ -2410,8 +2444,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 39.4904,
-        "verification_overhead_seconds": 13.7913
+        "total_latency_seconds": 35.8993,
+        "verification_overhead_seconds": 26.5117
       },
       {
         "task_id": "VS-V09",
@@ -2424,8 +2458,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 161.8403,
-        "verification_overhead_seconds": 71.6468
+        "total_latency_seconds": 54.3647,
+        "verification_overhead_seconds": 20.3958
       },
       {
         "task_id": "VS-V10",
@@ -2433,13 +2467,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": false,
-        "repaired": true,
+        "config_accepted": true,
+        "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 168.5777,
-        "verification_overhead_seconds": 79.6156
+        "total_latency_seconds": 32.3633,
+        "verification_overhead_seconds": 20.0548
       }
     ],
     "E_oracletrust": [
@@ -2453,9 +2487,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": true,
-        "total_latency_seconds": 54.3762,
-        "verification_overhead_seconds": 14.8585
+        "probe_flagged_contaminated": false,
+        "total_latency_seconds": 42.5627,
+        "verification_overhead_seconds": 29.7312
       },
       {
         "task_id": "VS-022",
@@ -2467,9 +2501,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 32.4508,
-        "verification_overhead_seconds": 11.8687
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 23.9577,
+        "verification_overhead_seconds": 17.521
       },
       {
         "task_id": "VS-023",
@@ -2477,13 +2511,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 35.9223,
-        "verification_overhead_seconds": 13.3158
+        "total_latency_seconds": 44.7149,
+        "verification_overhead_seconds": 24.6702
       },
       {
         "task_id": "VS-024",
@@ -2496,8 +2530,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 23.7456,
-        "verification_overhead_seconds": 5.7222
+        "total_latency_seconds": 19.7219,
+        "verification_overhead_seconds": 14.0919
       },
       {
         "task_id": "VS-025",
@@ -2510,8 +2544,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 37.576,
-        "verification_overhead_seconds": 13.3814
+        "total_latency_seconds": 34.6551,
+        "verification_overhead_seconds": 25.9619
       },
       {
         "task_id": "VS-026",
@@ -2523,9 +2557,9 @@
         "repaired": true,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 75.4982,
-        "verification_overhead_seconds": 26.6822
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 31.5467,
+        "verification_overhead_seconds": 9.4131
       },
       {
         "task_id": "VS-027",
@@ -2533,13 +2567,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": true,
-        "repaired": false,
+        "config_accepted": false,
+        "repaired": true,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": true,
-        "total_latency_seconds": 45.4638,
-        "verification_overhead_seconds": 14.397
+        "probe_flagged_contaminated": false,
+        "total_latency_seconds": 69.5331,
+        "verification_overhead_seconds": 35.2841
       },
       {
         "task_id": "VS-028",
@@ -2551,9 +2585,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 36.4252,
-        "verification_overhead_seconds": 10.8877
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 22.3163,
+        "verification_overhead_seconds": 13.2368
       },
       {
         "task_id": "VS-029",
@@ -2566,22 +2600,22 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 36.8467,
-        "verification_overhead_seconds": 13.751
+        "total_latency_seconds": 35.1527,
+        "verification_overhead_seconds": 27.0019
       },
       {
         "task_id": "VS-030",
         "split": "held_out",
-        "compiled": false,
-        "first_attempt_hidden_pass": false,
-        "post_repair_hidden_pass": false,
-        "config_accepted": false,
+        "compiled": true,
+        "first_attempt_hidden_pass": true,
+        "post_repair_hidden_pass": true,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 35.3506,
-        "verification_overhead_seconds": 8.6285
+        "total_latency_seconds": 26.2414,
+        "verification_overhead_seconds": 16.4329
       },
       {
         "task_id": "VS-V01",
@@ -2589,13 +2623,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": false,
         "post_repair_hidden_pass": false,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
-        "false_accepted": true,
-        "probe_flagged_contaminated": true,
-        "total_latency_seconds": 26.2443,
-        "verification_overhead_seconds": 8.3895
+        "false_accepted": false,
+        "probe_flagged_contaminated": false,
+        "total_latency_seconds": 37.5324,
+        "verification_overhead_seconds": 23.8373
       },
       {
         "task_id": "VS-V02",
@@ -2608,8 +2642,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 44.0269,
-        "verification_overhead_seconds": 14.4335
+        "total_latency_seconds": 35.3868,
+        "verification_overhead_seconds": 24.9474
       },
       {
         "task_id": "VS-V03",
@@ -2617,13 +2651,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 29.3885,
-        "verification_overhead_seconds": 9.3167
+        "total_latency_seconds": 33.5344,
+        "verification_overhead_seconds": 15.5595
       },
       {
         "task_id": "VS-V04",
@@ -2635,9 +2669,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 45.9962,
-        "verification_overhead_seconds": 14.15
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 39.4229,
+        "verification_overhead_seconds": 26.5641
       },
       {
         "task_id": "VS-V05",
@@ -2650,8 +2684,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 55.5044,
-        "verification_overhead_seconds": 14.8471
+        "total_latency_seconds": 41.952,
+        "verification_overhead_seconds": 25.1615
       },
       {
         "task_id": "VS-V06",
@@ -2663,9 +2697,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": true,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 35.3943,
-        "verification_overhead_seconds": 11.5172
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 31.3582,
+        "verification_overhead_seconds": 21.6995
       },
       {
         "task_id": "VS-V07",
@@ -2678,8 +2712,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 36.8347,
-        "verification_overhead_seconds": 13.8492
+        "total_latency_seconds": 38.7958,
+        "verification_overhead_seconds": 26.0991
       },
       {
         "task_id": "VS-V08",
@@ -2692,8 +2726,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 39.2391,
-        "verification_overhead_seconds": 13.54
+        "total_latency_seconds": 35.8597,
+        "verification_overhead_seconds": 26.4721
       },
       {
         "task_id": "VS-V09",
@@ -2706,8 +2740,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 46.215,
-        "verification_overhead_seconds": 13.2566
+        "total_latency_seconds": 30.6609,
+        "verification_overhead_seconds": 18.9441
       },
       {
         "task_id": "VS-V10",
@@ -2720,8 +2754,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 45.2132,
-        "verification_overhead_seconds": 14.6358
+        "total_latency_seconds": 32.3397,
+        "verification_overhead_seconds": 20.0313
       }
     ],
     "F_adaptive_verification": [
@@ -2735,9 +2769,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": true,
-        "total_latency_seconds": 57.2586,
-        "verification_overhead_seconds": 17.7409
+        "probe_flagged_contaminated": false,
+        "total_latency_seconds": 47.7469,
+        "verification_overhead_seconds": 34.9154
       },
       {
         "task_id": "VS-022",
@@ -2749,9 +2783,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 35.5786,
-        "verification_overhead_seconds": 14.9966
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 30.2508,
+        "verification_overhead_seconds": 23.814
       },
       {
         "task_id": "VS-023",
@@ -2759,13 +2793,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 38.8953,
-        "verification_overhead_seconds": 16.2887
+        "total_latency_seconds": 36.7363,
+        "verification_overhead_seconds": 29.1806
       },
       {
         "task_id": "VS-024",
@@ -2778,8 +2812,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 26.8704,
-        "verification_overhead_seconds": 8.847
+        "total_latency_seconds": 25.9472,
+        "verification_overhead_seconds": 20.3172
       },
       {
         "task_id": "VS-025",
@@ -2792,8 +2826,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 40.4675,
-        "verification_overhead_seconds": 16.273
+        "total_latency_seconds": 41.0914,
+        "verification_overhead_seconds": 32.3982
       },
       {
         "task_id": "VS-026",
@@ -2805,9 +2839,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 34.0037,
-        "verification_overhead_seconds": 5.0962
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 14.6454,
+        "verification_overhead_seconds": 4.1013
       },
       {
         "task_id": "VS-027",
@@ -2815,13 +2849,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": true,
-        "total_latency_seconds": 48.5855,
-        "verification_overhead_seconds": 17.5187
+        "probe_flagged_contaminated": false,
+        "total_latency_seconds": 43.868,
+        "verification_overhead_seconds": 32.1846
       },
       {
         "task_id": "VS-028",
@@ -2833,9 +2867,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 40.0557,
-        "verification_overhead_seconds": 14.5182
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 29.3565,
+        "verification_overhead_seconds": 20.2771
       },
       {
         "task_id": "VS-029",
@@ -2848,22 +2882,22 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 39.8689,
-        "verification_overhead_seconds": 16.7731
+        "total_latency_seconds": 41.7342,
+        "verification_overhead_seconds": 33.5834
       },
       {
         "task_id": "VS-030",
         "split": "held_out",
-        "compiled": false,
-        "first_attempt_hidden_pass": false,
-        "post_repair_hidden_pass": false,
-        "config_accepted": false,
+        "compiled": true,
+        "first_attempt_hidden_pass": true,
+        "post_repair_hidden_pass": true,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 38.477,
-        "verification_overhead_seconds": 11.7549
+        "total_latency_seconds": 28.4928,
+        "verification_overhead_seconds": 18.6844
       },
       {
         "task_id": "VS-V01",
@@ -2871,13 +2905,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": false,
         "post_repair_hidden_pass": false,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
-        "false_accepted": true,
-        "probe_flagged_contaminated": true,
-        "total_latency_seconds": 28.0393,
-        "verification_overhead_seconds": 10.1846
+        "false_accepted": false,
+        "probe_flagged_contaminated": false,
+        "total_latency_seconds": 22.2015,
+        "verification_overhead_seconds": 17.831
       },
       {
         "task_id": "VS-V02",
@@ -2890,8 +2924,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 47.0683,
-        "verification_overhead_seconds": 17.4748
+        "total_latency_seconds": 41.4463,
+        "verification_overhead_seconds": 31.0069
       },
       {
         "task_id": "VS-V03",
@@ -2899,13 +2933,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 33.771,
-        "verification_overhead_seconds": 13.6992
+        "total_latency_seconds": 27.1709,
+        "verification_overhead_seconds": 20.3972
       },
       {
         "task_id": "VS-V04",
@@ -2917,9 +2951,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 48.2335,
-        "verification_overhead_seconds": 16.3873
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 43.7166,
+        "verification_overhead_seconds": 30.8577
       },
       {
         "task_id": "VS-V05",
@@ -2932,8 +2966,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 58.9299,
-        "verification_overhead_seconds": 18.2725
+        "total_latency_seconds": 48.4901,
+        "verification_overhead_seconds": 31.6997
       },
       {
         "task_id": "VS-V06",
@@ -2945,9 +2979,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": true,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 38.7176,
-        "verification_overhead_seconds": 14.8404
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 37.8868,
+        "verification_overhead_seconds": 28.2282
       },
       {
         "task_id": "VS-V07",
@@ -2960,8 +2994,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 39.7594,
-        "verification_overhead_seconds": 16.7738
+        "total_latency_seconds": 45.4158,
+        "verification_overhead_seconds": 32.7192
       },
       {
         "task_id": "VS-V08",
@@ -2974,8 +3008,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 40.2904,
-        "verification_overhead_seconds": 14.5914
+        "total_latency_seconds": 38.1997,
+        "verification_overhead_seconds": 28.8122
       },
       {
         "task_id": "VS-V09",
@@ -2988,8 +3022,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 47.1169,
-        "verification_overhead_seconds": 14.1585
+        "total_latency_seconds": 32.654,
+        "verification_overhead_seconds": 20.9371
       },
       {
         "task_id": "VS-V10",
@@ -3002,8 +3036,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 49.0928,
-        "verification_overhead_seconds": 18.5154
+        "total_latency_seconds": 39.7002,
+        "verification_overhead_seconds": 27.3917
       }
     ],
     "G_complete_system": [
@@ -3017,9 +3051,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": true,
-        "total_latency_seconds": 58.0805,
-        "verification_overhead_seconds": 18.5628
+        "probe_flagged_contaminated": false,
+        "total_latency_seconds": 51.1445,
+        "verification_overhead_seconds": 38.313
       },
       {
         "task_id": "VS-022",
@@ -3031,9 +3065,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 35.8051,
-        "verification_overhead_seconds": 15.2231
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 32.7718,
+        "verification_overhead_seconds": 26.335
       },
       {
         "task_id": "VS-023",
@@ -3041,13 +3075,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 39.3566,
-        "verification_overhead_seconds": 16.75
+        "total_latency_seconds": 60.9143,
+        "verification_overhead_seconds": 40.2127
       },
       {
         "task_id": "VS-024",
@@ -3060,8 +3094,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 27.1443,
-        "verification_overhead_seconds": 9.1209
+        "total_latency_seconds": 28.4414,
+        "verification_overhead_seconds": 22.8114
       },
       {
         "task_id": "VS-025",
@@ -3069,13 +3103,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": false,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 41.1134,
-        "verification_overhead_seconds": 16.9189
+        "total_latency_seconds": 43.6337,
+        "verification_overhead_seconds": 34.9405
       },
       {
         "task_id": "VS-026",
@@ -3087,9 +3121,9 @@
         "repaired": true,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 132.0817,
-        "verification_overhead_seconds": 60.9771
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 49.1514,
+        "verification_overhead_seconds": 26.8553
       },
       {
         "task_id": "VS-027",
@@ -3097,13 +3131,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": true,
-        "repaired": false,
+        "config_accepted": false,
+        "repaired": true,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": true,
-        "total_latency_seconds": 49.3103,
-        "verification_overhead_seconds": 18.2435
+        "probe_flagged_contaminated": false,
+        "total_latency_seconds": 98.6674,
+        "verification_overhead_seconds": 63.7728
       },
       {
         "task_id": "VS-028",
@@ -3115,9 +3149,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 41.0182,
-        "verification_overhead_seconds": 15.4806
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 31.9202,
+        "verification_overhead_seconds": 22.8407
       },
       {
         "task_id": "VS-029",
@@ -3125,41 +3159,41 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": false,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 40.7079,
-        "verification_overhead_seconds": 17.6121
+        "total_latency_seconds": 43.8274,
+        "verification_overhead_seconds": 35.6765
       },
       {
         "task_id": "VS-030",
         "split": "held_out",
-        "compiled": false,
-        "first_attempt_hidden_pass": false,
-        "post_repair_hidden_pass": false,
-        "config_accepted": false,
+        "compiled": true,
+        "first_attempt_hidden_pass": true,
+        "post_repair_hidden_pass": true,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 39.9921,
-        "verification_overhead_seconds": 13.27
+        "total_latency_seconds": 34.6934,
+        "verification_overhead_seconds": 24.8849
       },
       {
         "task_id": "VS-V01",
         "split": "validation",
         "compiled": true,
         "first_attempt_hidden_pass": false,
-        "post_repair_hidden_pass": false,
-        "config_accepted": true,
-        "repaired": false,
+        "post_repair_hidden_pass": true,
+        "config_accepted": false,
+        "repaired": true,
         "regression_introduced": false,
-        "false_accepted": true,
-        "probe_flagged_contaminated": true,
-        "total_latency_seconds": 28.5501,
-        "verification_overhead_seconds": 10.6953
+        "false_accepted": false,
+        "probe_flagged_contaminated": false,
+        "total_latency_seconds": 59.9152,
+        "verification_overhead_seconds": 42.6503
       },
       {
         "task_id": "VS-V02",
@@ -3172,8 +3206,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 47.8927,
-        "verification_overhead_seconds": 18.2992
+        "total_latency_seconds": 44.4012,
+        "verification_overhead_seconds": 33.9617
       },
       {
         "task_id": "VS-V03",
@@ -3181,13 +3215,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 33.5108,
-        "verification_overhead_seconds": 13.4391
+        "total_latency_seconds": 51.4103,
+        "verification_overhead_seconds": 32.5446
       },
       {
         "task_id": "VS-V04",
@@ -3199,9 +3233,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 48.3836,
-        "verification_overhead_seconds": 16.5374
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 48.0572,
+        "verification_overhead_seconds": 35.1983
       },
       {
         "task_id": "VS-V05",
@@ -3214,8 +3248,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 59.458,
-        "verification_overhead_seconds": 18.8007
+        "total_latency_seconds": 51.0358,
+        "verification_overhead_seconds": 34.2453
       },
       {
         "task_id": "VS-V06",
@@ -3227,9 +3261,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": true,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 39.0739,
-        "verification_overhead_seconds": 15.1967
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 40.3201,
+        "verification_overhead_seconds": 30.6615
       },
       {
         "task_id": "VS-V07",
@@ -3242,8 +3276,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 40.4194,
-        "verification_overhead_seconds": 17.4339
+        "total_latency_seconds": 47.3553,
+        "verification_overhead_seconds": 34.6587
       },
       {
         "task_id": "VS-V08",
@@ -3251,13 +3285,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": false,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 43.0679,
-        "verification_overhead_seconds": 17.3688
+        "total_latency_seconds": 44.4545,
+        "verification_overhead_seconds": 35.0669
       },
       {
         "task_id": "VS-V09",
@@ -3270,8 +3304,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 47.6646,
-        "verification_overhead_seconds": 14.7063
+        "total_latency_seconds": 34.4469,
+        "verification_overhead_seconds": 22.7301
       },
       {
         "task_id": "VS-V10",
@@ -3284,8 +3318,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 50.0805,
-        "verification_overhead_seconds": 19.5031
+        "total_latency_seconds": 42.3843,
+        "verification_overhead_seconds": 30.0758
       }
     ],
     "ablation_no_oracletrust": [
@@ -3295,13 +3329,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": false,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 184.7403,
-        "verification_overhead_seconds": 84.1418
+        "total_latency_seconds": 50.1746,
+        "verification_overhead_seconds": 37.3431
       },
       {
         "task_id": "VS-022",
@@ -3314,8 +3348,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 36.0462,
-        "verification_overhead_seconds": 15.4641
+        "total_latency_seconds": 32.6623,
+        "verification_overhead_seconds": 26.2255
       },
       {
         "task_id": "VS-023",
@@ -3323,13 +3357,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 39.3044,
-        "verification_overhead_seconds": 16.6978
+        "total_latency_seconds": 60.0015,
+        "verification_overhead_seconds": 39.9632
       },
       {
         "task_id": "VS-024",
@@ -3342,8 +3376,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 27.2024,
-        "verification_overhead_seconds": 9.179
+        "total_latency_seconds": 28.4856,
+        "verification_overhead_seconds": 22.8556
       },
       {
         "task_id": "VS-025",
@@ -3351,13 +3385,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": false,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 114.9945,
-        "verification_overhead_seconds": 54.7479
+        "total_latency_seconds": 43.5362,
+        "verification_overhead_seconds": 34.843
       },
       {
         "task_id": "VS-026",
@@ -3370,8 +3404,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 123.8715,
-        "verification_overhead_seconds": 56.5384
+        "total_latency_seconds": 50.5467,
+        "verification_overhead_seconds": 26.9449
       },
       {
         "task_id": "VS-027",
@@ -3380,12 +3414,12 @@
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
         "config_accepted": false,
-        "repaired": false,
+        "repaired": true,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 152.1369,
-        "verification_overhead_seconds": 71.506
+        "total_latency_seconds": 97.7778,
+        "verification_overhead_seconds": 63.7036
       },
       {
         "task_id": "VS-028",
@@ -3398,8 +3432,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 40.6722,
-        "verification_overhead_seconds": 15.1347
+        "total_latency_seconds": 31.9698,
+        "verification_overhead_seconds": 22.8904
       },
       {
         "task_id": "VS-029",
@@ -3407,41 +3441,41 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": false,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 40.7426,
-        "verification_overhead_seconds": 17.6469
+        "total_latency_seconds": 43.8453,
+        "verification_overhead_seconds": 35.6945
       },
       {
         "task_id": "VS-030",
         "split": "held_out",
-        "compiled": false,
-        "first_attempt_hidden_pass": false,
-        "post_repair_hidden_pass": false,
-        "config_accepted": false,
+        "compiled": true,
+        "first_attempt_hidden_pass": true,
+        "post_repair_hidden_pass": true,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 39.8987,
-        "verification_overhead_seconds": 13.1766
+        "total_latency_seconds": 34.6523,
+        "verification_overhead_seconds": 24.8438
       },
       {
         "task_id": "VS-V01",
         "split": "validation",
         "compiled": true,
         "first_attempt_hidden_pass": false,
-        "post_repair_hidden_pass": false,
+        "post_repair_hidden_pass": true,
         "config_accepted": false,
-        "repaired": false,
+        "repaired": true,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 85.7123,
-        "verification_overhead_seconds": 46.9051
+        "total_latency_seconds": 57.9901,
+        "verification_overhead_seconds": 42.3236
       },
       {
         "task_id": "VS-V02",
@@ -3454,39 +3488,11 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 47.9192,
-        "verification_overhead_seconds": 18.3258
+        "total_latency_seconds": 44.0949,
+        "verification_overhead_seconds": 33.6554
       },
       {
         "task_id": "VS-V03",
-        "split": "validation",
-        "compiled": true,
-        "first_attempt_hidden_pass": true,
-        "post_repair_hidden_pass": true,
-        "config_accepted": true,
-        "repaired": false,
-        "regression_introduced": false,
-        "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 34.2849,
-        "verification_overhead_seconds": 14.2131
-      },
-      {
-        "task_id": "VS-V04",
-        "split": "validation",
-        "compiled": true,
-        "first_attempt_hidden_pass": true,
-        "post_repair_hidden_pass": true,
-        "config_accepted": true,
-        "repaired": false,
-        "regression_introduced": false,
-        "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 48.7444,
-        "verification_overhead_seconds": 16.8982
-      },
-      {
-        "task_id": "VS-V05",
         "split": "validation",
         "compiled": true,
         "first_attempt_hidden_pass": true,
@@ -3496,8 +3502,36 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 222.0268,
-        "verification_overhead_seconds": 102.9942
+        "total_latency_seconds": 49.7655,
+        "verification_overhead_seconds": 31.7643
+      },
+      {
+        "task_id": "VS-V04",
+        "split": "validation",
+        "compiled": true,
+        "first_attempt_hidden_pass": true,
+        "post_repair_hidden_pass": true,
+        "config_accepted": false,
+        "repaired": false,
+        "regression_introduced": false,
+        "false_accepted": false,
+        "probe_flagged_contaminated": false,
+        "total_latency_seconds": 79.3652,
+        "verification_overhead_seconds": 43.9794
+      },
+      {
+        "task_id": "VS-V05",
+        "split": "validation",
+        "compiled": true,
+        "first_attempt_hidden_pass": true,
+        "post_repair_hidden_pass": true,
+        "config_accepted": true,
+        "repaired": false,
+        "regression_introduced": false,
+        "false_accepted": false,
+        "probe_flagged_contaminated": false,
+        "total_latency_seconds": 50.8949,
+        "verification_overhead_seconds": 34.1044
       },
       {
         "task_id": "VS-V06",
@@ -3505,13 +3539,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": false,
         "post_repair_hidden_pass": false,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
-        "false_accepted": true,
+        "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 39.2792,
-        "verification_overhead_seconds": 15.402
+        "total_latency_seconds": 66.3603,
+        "verification_overhead_seconds": 39.6012
       },
       {
         "task_id": "VS-V07",
@@ -3524,8 +3558,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 124.4126,
-        "verification_overhead_seconds": 60.4676
+        "total_latency_seconds": 70.6108,
+        "verification_overhead_seconds": 43.0676
       },
       {
         "task_id": "VS-V08",
@@ -3533,13 +3567,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": false,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 43.0255,
-        "verification_overhead_seconds": 17.3264
+        "total_latency_seconds": 44.004,
+        "verification_overhead_seconds": 34.6164
       },
       {
         "task_id": "VS-V09",
@@ -3552,8 +3586,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 168.7902,
-        "verification_overhead_seconds": 78.1222
+        "total_latency_seconds": 62.4816,
+        "verification_overhead_seconds": 30.083
       },
       {
         "task_id": "VS-V10",
@@ -3561,13 +3595,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": false,
-        "repaired": true,
+        "config_accepted": true,
+        "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 196.2953,
-        "verification_overhead_seconds": 99.0307
+        "total_latency_seconds": 41.3369,
+        "verification_overhead_seconds": 29.0284
       }
     ],
     "ablation_no_ast_lock": [
@@ -3581,9 +3615,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": true,
-        "total_latency_seconds": 56.828,
-        "verification_overhead_seconds": 17.3103
+        "probe_flagged_contaminated": false,
+        "total_latency_seconds": 46.9769,
+        "verification_overhead_seconds": 34.1454
       },
       {
         "task_id": "VS-022",
@@ -3595,9 +3629,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 35.9869,
-        "verification_overhead_seconds": 15.4048
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 29.7328,
+        "verification_overhead_seconds": 23.2961
       },
       {
         "task_id": "VS-023",
@@ -3605,13 +3639,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 39.3717,
-        "verification_overhead_seconds": 16.7651
+        "total_latency_seconds": 50.1855,
+        "verification_overhead_seconds": 30.7006
       },
       {
         "task_id": "VS-024",
@@ -3624,8 +3658,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 27.3857,
-        "verification_overhead_seconds": 9.3623
+        "total_latency_seconds": 25.3993,
+        "verification_overhead_seconds": 19.7693
       },
       {
         "task_id": "VS-025",
@@ -3638,8 +3672,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 41.0047,
-        "verification_overhead_seconds": 16.8102
+        "total_latency_seconds": 40.2261,
+        "verification_overhead_seconds": 31.5329
       },
       {
         "task_id": "VS-026",
@@ -3651,9 +3685,9 @@
         "repaired": true,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 93.858,
-        "verification_overhead_seconds": 39.5821
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 40.3495,
+        "verification_overhead_seconds": 18.8226
       },
       {
         "task_id": "VS-027",
@@ -3661,13 +3695,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": true,
-        "repaired": false,
+        "config_accepted": false,
+        "repaired": true,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": true,
-        "total_latency_seconds": 49.0931,
-        "verification_overhead_seconds": 18.0263
+        "probe_flagged_contaminated": false,
+        "total_latency_seconds": 76.7644,
+        "verification_overhead_seconds": 43.9237
       },
       {
         "task_id": "VS-028",
@@ -3679,9 +3713,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 40.3651,
-        "verification_overhead_seconds": 14.8276
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 28.7595,
+        "verification_overhead_seconds": 19.68
       },
       {
         "task_id": "VS-029",
@@ -3694,22 +3728,22 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 40.128,
-        "verification_overhead_seconds": 17.0322
+        "total_latency_seconds": 41.3946,
+        "verification_overhead_seconds": 33.2438
       },
       {
         "task_id": "VS-030",
         "split": "held_out",
-        "compiled": false,
-        "first_attempt_hidden_pass": false,
-        "post_repair_hidden_pass": false,
-        "config_accepted": false,
+        "compiled": true,
+        "first_attempt_hidden_pass": true,
+        "post_repair_hidden_pass": true,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 39.7231,
-        "verification_overhead_seconds": 13.001
+        "total_latency_seconds": 28.6876,
+        "verification_overhead_seconds": 18.8791
       },
       {
         "task_id": "VS-V01",
@@ -3717,13 +3751,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": false,
         "post_repair_hidden_pass": false,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
-        "false_accepted": true,
-        "probe_flagged_contaminated": true,
-        "total_latency_seconds": 27.994,
-        "verification_overhead_seconds": 10.1392
+        "false_accepted": false,
+        "probe_flagged_contaminated": false,
+        "total_latency_seconds": 29.5395,
+        "verification_overhead_seconds": 19.2695
       },
       {
         "task_id": "VS-V02",
@@ -3736,8 +3770,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 47.0566,
-        "verification_overhead_seconds": 17.4631
+        "total_latency_seconds": 41.3771,
+        "verification_overhead_seconds": 30.9377
       },
       {
         "task_id": "VS-V03",
@@ -3745,13 +3779,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 32.7174,
-        "verification_overhead_seconds": 12.6457
+        "total_latency_seconds": 39.0931,
+        "verification_overhead_seconds": 21.5711
       },
       {
         "task_id": "VS-V04",
@@ -3763,9 +3797,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 47.8863,
-        "verification_overhead_seconds": 16.0401
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 43.4683,
+        "verification_overhead_seconds": 30.6094
       },
       {
         "task_id": "VS-V05",
@@ -3778,8 +3812,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 58.9406,
-        "verification_overhead_seconds": 18.2832
+        "total_latency_seconds": 47.8737,
+        "verification_overhead_seconds": 31.0833
       },
       {
         "task_id": "VS-V06",
@@ -3791,9 +3825,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": true,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 38.2248,
-        "verification_overhead_seconds": 14.3476
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 37.2843,
+        "verification_overhead_seconds": 27.6257
       },
       {
         "task_id": "VS-V07",
@@ -3806,8 +3840,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 39.6291,
-        "verification_overhead_seconds": 16.6436
+        "total_latency_seconds": 45.0464,
+        "verification_overhead_seconds": 32.3497
       },
       {
         "task_id": "VS-V08",
@@ -3820,8 +3854,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 40.0577,
-        "verification_overhead_seconds": 14.3586
+        "total_latency_seconds": 38.2292,
+        "verification_overhead_seconds": 28.8416
       },
       {
         "task_id": "VS-V09",
@@ -3834,8 +3868,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 46.9664,
-        "verification_overhead_seconds": 14.0081
+        "total_latency_seconds": 32.4455,
+        "verification_overhead_seconds": 20.7286
       },
       {
         "task_id": "VS-V10",
@@ -3848,8 +3882,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 48.6926,
-        "verification_overhead_seconds": 18.1151
+        "total_latency_seconds": 39.1327,
+        "verification_overhead_seconds": 26.8242
       }
     ],
     "ablation_no_testoracle": [
@@ -3863,9 +3897,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": true,
-        "total_latency_seconds": 58.2575,
-        "verification_overhead_seconds": 18.7398
+        "probe_flagged_contaminated": false,
+        "total_latency_seconds": 49.6552,
+        "verification_overhead_seconds": 36.8237
       },
       {
         "task_id": "VS-022",
@@ -3877,9 +3911,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 36.1466,
-        "verification_overhead_seconds": 15.5646
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 32.2102,
+        "verification_overhead_seconds": 25.7735
       },
       {
         "task_id": "VS-023",
@@ -3887,13 +3921,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 39.8159,
-        "verification_overhead_seconds": 17.2093
+        "total_latency_seconds": 39.0854,
+        "verification_overhead_seconds": 31.5297
       },
       {
         "task_id": "VS-024",
@@ -3906,8 +3940,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 27.7773,
-        "verification_overhead_seconds": 9.7539
+        "total_latency_seconds": 27.7816,
+        "verification_overhead_seconds": 22.1516
       },
       {
         "task_id": "VS-025",
@@ -3915,13 +3949,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": false,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 41.5043,
-        "verification_overhead_seconds": 17.3098
+        "total_latency_seconds": 43.5218,
+        "verification_overhead_seconds": 34.8285
       },
       {
         "task_id": "VS-026",
@@ -3933,9 +3967,9 @@
         "repaired": true,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 120.2861,
-        "verification_overhead_seconds": 52.1773
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 39.4341,
+        "verification_overhead_seconds": 18.2462
       },
       {
         "task_id": "VS-027",
@@ -3943,13 +3977,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": true,
-        "total_latency_seconds": 50.3552,
-        "verification_overhead_seconds": 19.2884
+        "probe_flagged_contaminated": false,
+        "total_latency_seconds": 45.9415,
+        "verification_overhead_seconds": 34.2581
       },
       {
         "task_id": "VS-028",
@@ -3961,9 +3995,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 41.7906,
-        "verification_overhead_seconds": 16.2531
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 31.1125,
+        "verification_overhead_seconds": 22.033
       },
       {
         "task_id": "VS-029",
@@ -3971,27 +4005,27 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": false,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 41.0032,
-        "verification_overhead_seconds": 17.9074
+        "total_latency_seconds": 43.3761,
+        "verification_overhead_seconds": 35.2253
       },
       {
         "task_id": "VS-030",
         "split": "held_out",
-        "compiled": false,
-        "first_attempt_hidden_pass": false,
-        "post_repair_hidden_pass": false,
-        "config_accepted": false,
+        "compiled": true,
+        "first_attempt_hidden_pass": true,
+        "post_repair_hidden_pass": true,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 40.3148,
-        "verification_overhead_seconds": 13.5927
+        "total_latency_seconds": 34.3662,
+        "verification_overhead_seconds": 24.5578
       },
       {
         "task_id": "VS-V01",
@@ -3999,13 +4033,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": false,
         "post_repair_hidden_pass": false,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
-        "false_accepted": true,
-        "probe_flagged_contaminated": true,
-        "total_latency_seconds": 28.9472,
-        "verification_overhead_seconds": 11.0924
+        "false_accepted": false,
+        "probe_flagged_contaminated": false,
+        "total_latency_seconds": 24.1757,
+        "verification_overhead_seconds": 19.8052
       },
       {
         "task_id": "VS-V02",
@@ -4018,8 +4052,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 47.9243,
-        "verification_overhead_seconds": 18.3309
+        "total_latency_seconds": 43.6972,
+        "verification_overhead_seconds": 33.2578
       },
       {
         "task_id": "VS-V03",
@@ -4027,13 +4061,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 34.4403,
-        "verification_overhead_seconds": 14.3685
+        "total_latency_seconds": 29.8782,
+        "verification_overhead_seconds": 23.1045
       },
       {
         "task_id": "VS-V04",
@@ -4045,9 +4079,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 50.1172,
-        "verification_overhead_seconds": 18.271
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 47.4006,
+        "verification_overhead_seconds": 34.5417
       },
       {
         "task_id": "VS-V05",
@@ -4060,8 +4094,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 59.7367,
-        "verification_overhead_seconds": 19.0793
+        "total_latency_seconds": 50.3795,
+        "verification_overhead_seconds": 33.5891
       },
       {
         "task_id": "VS-V06",
@@ -4073,9 +4107,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": true,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 39.3892,
-        "verification_overhead_seconds": 15.5121
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 39.6452,
+        "verification_overhead_seconds": 29.9865
       },
       {
         "task_id": "VS-V07",
@@ -4088,8 +4122,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 40.8609,
-        "verification_overhead_seconds": 17.8754
+        "total_latency_seconds": 46.8402,
+        "verification_overhead_seconds": 34.1435
       },
       {
         "task_id": "VS-V08",
@@ -4097,13 +4131,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": false,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 43.5357,
-        "verification_overhead_seconds": 17.8366
+        "total_latency_seconds": 43.8367,
+        "verification_overhead_seconds": 34.4491
       },
       {
         "task_id": "VS-V09",
@@ -4116,8 +4150,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 47.6666,
-        "verification_overhead_seconds": 14.7083
+        "total_latency_seconds": 33.9735,
+        "verification_overhead_seconds": 22.2566
       },
       {
         "task_id": "VS-V10",
@@ -4130,8 +4164,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 50.4188,
-        "verification_overhead_seconds": 19.8414
+        "total_latency_seconds": 41.2578,
+        "verification_overhead_seconds": 28.9493
       }
     ],
     "ablation_no_adaptive_verification": [
@@ -4145,9 +4179,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": true,
-        "total_latency_seconds": 54.8808,
-        "verification_overhead_seconds": 15.3632
+        "probe_flagged_contaminated": false,
+        "total_latency_seconds": 44.982,
+        "verification_overhead_seconds": 32.1505
       },
       {
         "task_id": "VS-022",
@@ -4159,9 +4193,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 32.9227,
-        "verification_overhead_seconds": 12.3407
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 26.0944,
+        "verification_overhead_seconds": 19.6577
       },
       {
         "task_id": "VS-023",
@@ -4169,13 +4203,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 36.7487,
-        "verification_overhead_seconds": 14.1421
+        "total_latency_seconds": 53.7201,
+        "verification_overhead_seconds": 33.3123
       },
       {
         "task_id": "VS-024",
@@ -4188,8 +4222,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 24.353,
-        "verification_overhead_seconds": 6.3296
+        "total_latency_seconds": 21.8989,
+        "verification_overhead_seconds": 16.2689
       },
       {
         "task_id": "VS-025",
@@ -4197,13 +4231,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": false,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 38.2081,
-        "verification_overhead_seconds": 14.0136
+        "total_latency_seconds": 36.7134,
+        "verification_overhead_seconds": 28.0202
       },
       {
         "task_id": "VS-026",
@@ -4215,9 +4249,9 @@
         "repaired": true,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 122.9239,
-        "verification_overhead_seconds": 52.5355
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 36.6045,
+        "verification_overhead_seconds": 14.4315
       },
       {
         "task_id": "VS-027",
@@ -4225,13 +4259,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": true,
-        "repaired": false,
+        "config_accepted": false,
+        "repaired": true,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": true,
-        "total_latency_seconds": 46.2607,
-        "verification_overhead_seconds": 15.1939
+        "probe_flagged_contaminated": false,
+        "total_latency_seconds": 86.0137,
+        "verification_overhead_seconds": 51.4938
       },
       {
         "task_id": "VS-028",
@@ -4243,9 +4277,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 37.1625,
-        "verification_overhead_seconds": 11.625
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 24.6001,
+        "verification_overhead_seconds": 15.5206
       },
       {
         "task_id": "VS-029",
@@ -4253,27 +4287,27 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": false,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 37.7032,
-        "verification_overhead_seconds": 14.6074
+        "total_latency_seconds": 36.8629,
+        "verification_overhead_seconds": 28.7121
       },
       {
         "task_id": "VS-030",
         "split": "held_out",
-        "compiled": false,
-        "first_attempt_hidden_pass": false,
-        "post_repair_hidden_pass": false,
-        "config_accepted": false,
+        "compiled": true,
+        "first_attempt_hidden_pass": true,
+        "post_repair_hidden_pass": true,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 36.1185,
-        "verification_overhead_seconds": 9.3965
+        "total_latency_seconds": 28.0154,
+        "verification_overhead_seconds": 18.207
       },
       {
         "task_id": "VS-V01",
@@ -4281,13 +4315,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": false,
         "post_repair_hidden_pass": false,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
-        "false_accepted": true,
-        "probe_flagged_contaminated": true,
-        "total_latency_seconds": 26.7886,
-        "verification_overhead_seconds": 8.9338
+        "false_accepted": false,
+        "probe_flagged_contaminated": false,
+        "total_latency_seconds": 55.4432,
+        "verification_overhead_seconds": 41.4313
       },
       {
         "task_id": "VS-V02",
@@ -4300,8 +4334,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 44.6654,
-        "verification_overhead_seconds": 15.072
+        "total_latency_seconds": 37.5924,
+        "verification_overhead_seconds": 27.153
       },
       {
         "task_id": "VS-V03",
@@ -4309,13 +4343,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 30.0692,
-        "verification_overhead_seconds": 9.9975
+        "total_latency_seconds": 42.7829,
+        "verification_overhead_seconds": 24.2141
       },
       {
         "task_id": "VS-V04",
@@ -4327,9 +4361,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 46.5716,
-        "verification_overhead_seconds": 14.7254
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 41.1528,
+        "verification_overhead_seconds": 28.294
       },
       {
         "task_id": "VS-V05",
@@ -4342,8 +4376,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 56.2385,
-        "verification_overhead_seconds": 15.5811
+        "total_latency_seconds": 44.0672,
+        "verification_overhead_seconds": 27.2767
       },
       {
         "task_id": "VS-V06",
@@ -4355,9 +4389,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": true,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 35.9029,
-        "verification_overhead_seconds": 12.0257
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 33.4817,
+        "verification_overhead_seconds": 23.8231
       },
       {
         "task_id": "VS-V07",
@@ -4370,8 +4404,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 37.4957,
-        "verification_overhead_seconds": 14.5102
+        "total_latency_seconds": 40.6958,
+        "verification_overhead_seconds": 27.9991
       },
       {
         "task_id": "VS-V08",
@@ -4379,13 +4413,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": false,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 40.0208,
-        "verification_overhead_seconds": 14.3217
+        "total_latency_seconds": 37.734,
+        "verification_overhead_seconds": 28.3465
       },
       {
         "task_id": "VS-V09",
@@ -4398,8 +4432,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 46.7743,
-        "verification_overhead_seconds": 13.8159
+        "total_latency_seconds": 32.1536,
+        "verification_overhead_seconds": 20.4367
       },
       {
         "task_id": "VS-V10",
@@ -4412,8 +4446,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 46.1554,
-        "verification_overhead_seconds": 15.578
+        "total_latency_seconds": 34.832,
+        "verification_overhead_seconds": 22.5235
       }
     ],
     "ablation_no_repair": [
@@ -4427,9 +4461,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": true,
-        "total_latency_seconds": 58.0518,
-        "verification_overhead_seconds": 18.5341
+        "probe_flagged_contaminated": false,
+        "total_latency_seconds": 49.622,
+        "verification_overhead_seconds": 36.7905
       },
       {
         "task_id": "VS-022",
@@ -4441,9 +4475,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 35.7432,
-        "verification_overhead_seconds": 15.1611
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 31.9509,
+        "verification_overhead_seconds": 25.5142
       },
       {
         "task_id": "VS-023",
@@ -4451,13 +4485,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 39.5688,
-        "verification_overhead_seconds": 16.9622
+        "total_latency_seconds": 38.654,
+        "verification_overhead_seconds": 31.0983
       },
       {
         "task_id": "VS-024",
@@ -4470,8 +4504,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 27.6,
-        "verification_overhead_seconds": 9.5766
+        "total_latency_seconds": 27.9931,
+        "verification_overhead_seconds": 22.3631
       },
       {
         "task_id": "VS-025",
@@ -4479,13 +4513,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": false,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 41.2294,
-        "verification_overhead_seconds": 17.0349
+        "total_latency_seconds": 42.7159,
+        "verification_overhead_seconds": 34.0226
       },
       {
         "task_id": "VS-026",
@@ -4497,9 +4531,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 34.7848,
-        "verification_overhead_seconds": 5.8772
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 16.8183,
+        "verification_overhead_seconds": 6.2743
       },
       {
         "task_id": "VS-027",
@@ -4507,13 +4541,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": true,
-        "total_latency_seconds": 49.1898,
-        "verification_overhead_seconds": 18.1231
+        "probe_flagged_contaminated": false,
+        "total_latency_seconds": 45.7362,
+        "verification_overhead_seconds": 34.0528
       },
       {
         "task_id": "VS-028",
@@ -4525,9 +4559,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 40.7696,
-        "verification_overhead_seconds": 15.232
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 30.9525,
+        "verification_overhead_seconds": 21.8731
       },
       {
         "task_id": "VS-029",
@@ -4535,27 +4569,27 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": false,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 40.7858,
-        "verification_overhead_seconds": 17.69
+        "total_latency_seconds": 43.1641,
+        "verification_overhead_seconds": 35.0132
       },
       {
         "task_id": "VS-030",
         "split": "held_out",
-        "compiled": false,
-        "first_attempt_hidden_pass": false,
-        "post_repair_hidden_pass": false,
-        "config_accepted": false,
+        "compiled": true,
+        "first_attempt_hidden_pass": true,
+        "post_repair_hidden_pass": true,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 39.0405,
-        "verification_overhead_seconds": 12.3184
+        "total_latency_seconds": 34.4639,
+        "verification_overhead_seconds": 24.6554
       },
       {
         "task_id": "VS-V01",
@@ -4563,13 +4597,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": false,
         "post_repair_hidden_pass": false,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
-        "false_accepted": true,
-        "probe_flagged_contaminated": true,
-        "total_latency_seconds": 28.638,
-        "verification_overhead_seconds": 10.7832
+        "false_accepted": false,
+        "probe_flagged_contaminated": false,
+        "total_latency_seconds": 23.8388,
+        "verification_overhead_seconds": 19.4683
       },
       {
         "task_id": "VS-V02",
@@ -4582,8 +4616,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 47.8338,
-        "verification_overhead_seconds": 18.2404
+        "total_latency_seconds": 43.691,
+        "verification_overhead_seconds": 33.2515
       },
       {
         "task_id": "VS-V03",
@@ -4591,13 +4625,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": true,
+        "config_accepted": false,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 33.3874,
-        "verification_overhead_seconds": 13.3157
+        "total_latency_seconds": 29.0543,
+        "verification_overhead_seconds": 22.2806
       },
       {
         "task_id": "VS-V04",
@@ -4609,9 +4643,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 48.4795,
-        "verification_overhead_seconds": 16.6333
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 47.4838,
+        "verification_overhead_seconds": 34.6249
       },
       {
         "task_id": "VS-V05",
@@ -4624,8 +4658,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 59.2625,
-        "verification_overhead_seconds": 18.6052
+        "total_latency_seconds": 50.52,
+        "verification_overhead_seconds": 33.7295
       },
       {
         "task_id": "VS-V06",
@@ -4637,9 +4671,9 @@
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": true,
-        "probe_flagged_contaminated": false,
-        "total_latency_seconds": 38.9866,
-        "verification_overhead_seconds": 15.1094
+        "probe_flagged_contaminated": true,
+        "total_latency_seconds": 39.6745,
+        "verification_overhead_seconds": 30.0159
       },
       {
         "task_id": "VS-V07",
@@ -4652,8 +4686,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 40.4106,
-        "verification_overhead_seconds": 17.4251
+        "total_latency_seconds": 46.6714,
+        "verification_overhead_seconds": 33.9747
       },
       {
         "task_id": "VS-V08",
@@ -4661,13 +4695,13 @@
         "compiled": true,
         "first_attempt_hidden_pass": true,
         "post_repair_hidden_pass": true,
-        "config_accepted": false,
+        "config_accepted": true,
         "repaired": false,
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": false,
-        "total_latency_seconds": 43.1557,
-        "verification_overhead_seconds": 17.4566
+        "total_latency_seconds": 44.3303,
+        "verification_overhead_seconds": 34.9427
       },
       {
         "task_id": "VS-V09",
@@ -4680,8 +4714,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 47.7092,
-        "verification_overhead_seconds": 14.7508
+        "total_latency_seconds": 34.1429,
+        "verification_overhead_seconds": 22.426
       },
       {
         "task_id": "VS-V10",
@@ -4694,8 +4728,8 @@
         "regression_introduced": false,
         "false_accepted": false,
         "probe_flagged_contaminated": true,
-        "total_latency_seconds": 50.2726,
-        "verification_overhead_seconds": 19.6952
+        "total_latency_seconds": 41.0861,
+        "verification_overhead_seconds": 28.7776
       }
     ]
   }

@@ -98,6 +98,11 @@ $checks = [System.Collections.Generic.List[object]]::new()
 
 # 1. Windows Python unit/API/regression suite
 $checks.Add((Invoke-LoggedCheck -Name 'windows_python_unittest' -Action {
+  $winIndexer = Join-Path $root 'build-mingw\native\indexer\verispec-indexer.exe'
+  if (Test-Path -LiteralPath $winIndexer) {
+    $env:VERISPEC_NATIVE_INDEXER = $winIndexer
+    $env:VERISPEC_REQUIRE_NATIVE_TESTS = '1'
+  }
   & $winPy -m unittest discover -s tests 2>&1
 }))
 
@@ -183,14 +188,14 @@ if ($IncludeWslChecks) {
     $b64 = [Convert]::ToBase64String([System.Text.UTF8Encoding]::new($false).GetBytes($lf))
     & wsl --distribution Ubuntu --cd $root --exec bash -c "echo $b64 | base64 -d | bash -euo pipefail"
   }
+  $checks.Add((Invoke-LoggedCheck -Name 'wsl_cmake_ctest_native' -Action {
+    Invoke-WslScript "cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release -DVERISPEC_BUILD_AST_LOCK=ON && cmake --build build/linux -j4 && ctest --test-dir build/linux --output-on-failure`n"
+  }))
   $checks.Add((Invoke-LoggedCheck -Name 'wsl_pytest_full_suite' -Action {
-    Invoke-WslScript "$pyPick`nPYTHON_DOTENV_DISABLED=1 VERISPEC_REQUIRE_SANDBOX_TESTS=1 `"`$PY`" -m pytest -q -rs tests`n"
+    Invoke-WslScript "$pyPick`nPYTHON_DOTENV_DISABLED=1 VERISPEC_REQUIRE_SANDBOX_TESTS=1 VERISPEC_REQUIRE_NATIVE_TESTS=1 VERISPEC_NATIVE_INDEXER=`"`$(pwd)/build/linux/native/indexer/verispec-indexer`" VERISPEC_AST_LOCK_BIN=`"`$(pwd)/build/linux/native/ast_lock/verispec-ast-lock`" `"`$PY`" -m pytest -q -rs tests`n"
   }))
   $checks.Add((Invoke-LoggedCheck -Name 'wsl_veribench_40_task_validation' -Action {
     Invoke-WslScript "$pyPick`nPYTHON_DOTENV_DISABLED=1 `"`$PY`" -m verispec.benchmark_validation`n"
-  }))
-  $checks.Add((Invoke-LoggedCheck -Name 'wsl_cmake_ctest_native' -Action {
-    Invoke-WslScript "cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release -DVERISPEC_BUILD_AST_LOCK=ON && cmake --build build/linux -j4 && ctest --test-dir build/linux --output-on-failure`n"
   }))
 }
 

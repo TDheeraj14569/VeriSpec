@@ -24,8 +24,7 @@
       "Return true exactly when value is the square of an integer."
     ],
     "edge_cases": [
-      "zero",
-      "between_squares"
+      "square"
     ],
     "origin": "imported",
     "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"

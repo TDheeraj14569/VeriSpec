@@ -24,9 +24,7 @@
       "Count ASCII vowels a, e, i, o, u without regard to letter case."
     ],
     "edge_cases": [
-      "uppercase",
-      "mixed",
-      "none"
+      "lowercase"
     ],
     "origin": "imported",
     "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"

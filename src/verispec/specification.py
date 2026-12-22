@@ -259,6 +259,46 @@ def classify_requirement_provenance(
     }
 
 
+def _contract_answers_ambiguity(payload: SpecCreate, prompt: str) -> bool:
+    """Return True when structured contract/domain/error fields already answer a description-inferred prompt."""
+    contract_text = " \n ".join(
+        part
+        for part in [
+            payload.output_contract or "",
+            payload.input_domain or "",
+            *payload.preconditions,
+            *payload.postconditions,
+            *payload.invariants,
+            *payload.edge_cases,
+            *payload.error_conditions,
+            payload.concurrency_constraints or "",
+        ]
+        if part
+    ).casefold()
+    if not contract_text.strip():
+        return False
+    low = prompt.casefold()
+    if "empty" in low:
+        return bool(re.search(r"\b(?:empty|size\(\)\s*==\s*0|length\s*==\s*0|\"\"|\[\])\b", contract_text))
+    if "duplicate" in low:
+        return bool(re.search(r"\b(?:duplicate|distinct|unique|deduplicat|frequency)\w*\b", contract_text))
+    if "negative" in low:
+        input_only = " \n ".join(
+            part for part in [payload.input_domain or "", *payload.preconditions] if part
+        ).casefold()
+        return bool(
+            re.search(r"\b(?:negative|non[- ]?negative)\b|>=\s*0|<\s*0", input_only)
+            or re.search(r"\b(?:negative\s+(?:values?|inputs?|numbers?)|non[- ]?negative\s+(?:values?|inputs?))\b", contract_text)
+        )
+    if "overflow" in low or "limit" in low:
+        return bool(re.search(r"\b(?:overflow|clamp|saturat|int_max|llong|long\s+long|2147483647|bound|limit|maximum|minimum)\w*\b|\[\s*-?\d+\s*,\s*-?\d+\s*\]", contract_text))
+    if "concurren" in low:
+        return bool(payload.concurrency_constraints or re.search(r"\b(?:thread|mutex|atomic|reentrant|single[- ]thread)\w*\b", contract_text))
+    if "error signal" in low or "invalid input" in low:
+        return bool(payload.error_conditions or re.search(r"\b(?:throw|invalid|return\s+-1|error)\w*\b", contract_text))
+    return False
+
+
 def build_spec(payload: SpecCreate) -> tuple[Specification, list[str]]:
     data: dict[str, Any] = payload.model_dump()
     issues: list[str] = []
@@ -271,7 +311,11 @@ def build_spec(payload: SpecCreate) -> tuple[Specification, list[str]]:
     issues.extend(detect_spec_contradictions(payload))
 
     confirmed_map = _extract_confirmed_field_map(payload.user_confirmed_decisions)
-    raw_ambiguities = sorted(set(payload.ambiguity_items + infer_ambiguities(payload.description)))
+    inferred_unanswered = [
+        item for item in infer_ambiguities(payload.description)
+        if not _contract_answers_ambiguity(payload, item)
+    ]
+    raw_ambiguities = sorted(set(payload.ambiguity_items + inferred_unanswered))
     unresolved_ambiguities = [
         item for item in raw_ambiguities
         if item.casefold() not in confirmed_map

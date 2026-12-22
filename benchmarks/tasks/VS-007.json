@@ -25,8 +25,7 @@
       "Return the nonnegative greatest common divisor of two nonnegative integers."
     ],
     "edge_cases": [
-      "right_zero",
-      "both_zero"
+      "common_factor"
     ],
     "origin": "imported",
     "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"

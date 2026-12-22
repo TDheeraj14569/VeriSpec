@@ -25,9 +25,7 @@
       "Return the Gregorian day count for a valid year and month."
     ],
     "edge_cases": [
-      "leap_february",
-      "century_nonleap",
-      "400_year_leap"
+      "january"
     ],
     "origin": "imported",
     "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"

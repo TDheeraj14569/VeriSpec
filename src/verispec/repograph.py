@@ -270,6 +270,22 @@ def _scan_cpp_lexical(
                 i = stop
                 at_line_start = False
                 continue
+        # C++ string/char literal prefixes (must run before generic identifier scan)
+        has_lit_prefix = (
+            text.startswith(('u8"', "u8'"), i)
+            or (ch in {"L", "u", "U"} and i + 1 < n and text[i + 1] in {'"', "'"})
+        )
+        if not has_lit_prefix and (ch.isalpha() or ch == "_"):
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            if _in_inactive_branch():
+                out.extend(" " * (j - i))
+            else:
+                out.append(text[i:j])
+            i = j
+            at_line_start = False
+            continue
         # C++17 numeric literal (consuming optional ' digit separators & exponents so 1'000'007 never starts a char literal)
         if ch.isdigit() or (ch == "." and i + 1 < n and text[i + 1].isdigit()):
             out.append(" ")
@@ -333,6 +349,54 @@ def _extract_includes_lexical(text: str) -> list[str]:
     """Extract preprocessor #include targets outside comments and string literals."""
     _, includes = _scan_cpp_lexical(text)
     return includes
+
+
+def _split_windows_command_line(cmd: str) -> list[str]:
+    """Parse a Windows compiler command string following CRT CommandLineToArgvW quote/backslash rules."""
+    args: list[str] = []
+    buf: list[str] = []
+    in_quotes = False
+    i = 0
+    n = len(cmd)
+    while i < n and cmd[i].isspace():
+        i += 1
+    while i < n:
+        ch = cmd[i]
+        if ch.isspace() and not in_quotes:
+            if buf:
+                args.append("".join(buf))
+                buf.clear()
+            while i < n and cmd[i].isspace():
+                i += 1
+            continue
+        if ch == "\\":
+            bs = 0
+            while i < n and cmd[i] == "\\":
+                bs += 1
+                i += 1
+            if i < n and cmd[i] == '"':
+                buf.append("\\" * (bs // 2))
+                if bs % 2 == 1:
+                    buf.append('"')
+                else:
+                    in_quotes = not in_quotes
+                i += 1
+            else:
+                buf.append("\\" * bs)
+            continue
+        if ch == '"':
+            if in_quotes and i + 1 < n and cmd[i + 1] == '"':
+                buf.append('"')
+                i += 2
+            else:
+                in_quotes = not in_quotes
+                i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    if buf or in_quotes:
+        args.append("".join(buf))
+    return args
 
 
 def _find_native_indexer(project_root: Path) -> Path | None:
@@ -493,7 +557,7 @@ def _load_compile_database(
                     continue
                 win_cmd = os.name == "nt" or bool(re.search(r"[A-Za-z]:\\|\\\\", cmd_field))
                 try:
-                    raw_args = [tok.strip('"') if win_cmd else tok for tok in shlex.split(cmd_field, posix=not win_cmd)]
+                    raw_args = _split_windows_command_line(cmd_field) if win_cmd else shlex.split(cmd_field, posix=True)
                 except ValueError:
                     raw_args = cmd_field.split()
         except (OSError, TypeError, ValueError):

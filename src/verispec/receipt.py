@@ -332,7 +332,20 @@ def build_proof_receipt(
         end_to_end_s = round((total_gen_s or 0.0) + total_verif_s, 6)
 
     model_rss = gen.get("peak_rss_bytes") if isinstance(gen.get("peak_rss_bytes"), int) else None
-    sandbox_rss = comp.get("peak_rss_bytes") if isinstance(comp.get("peak_rss_bytes"), int) else None
+    sandbox_rss_candidates: list[int] = []
+    for rec in (comp, static, *sanitizers.values(), *tests.values()):
+        if not isinstance(rec, dict):
+            continue
+        direct_rss = rec.get("peak_rss_bytes")
+        if isinstance(direct_rss, int) and direct_rss > 0:
+            sandbox_rss_candidates.append(direct_rss)
+        meas = rec.get("resource_measurements")
+        if isinstance(meas, dict):
+            for rss_k in ("peak_child_rss_bytes", "peak_process_tree_rss_bytes"):
+                r_val = meas.get(rss_k)
+                if isinstance(r_val, int) and r_val > 0:
+                    sandbox_rss_candidates.append(r_val)
+    sandbox_rss = max(sandbox_rss_candidates) if sandbox_rss_candidates else None
     rss_candidates = [x for x in (model_rss, sandbox_rss) if isinstance(x, int)]
     peak_mem = max(rss_candidates) if rss_candidates else None
 

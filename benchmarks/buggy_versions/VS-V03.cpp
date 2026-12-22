@@ -1,3 +1,4 @@
+#include <cstddef>
 #include <vector>
 int count_unique_values(const std::vector<int>& arr) {
     int uniq = 1;

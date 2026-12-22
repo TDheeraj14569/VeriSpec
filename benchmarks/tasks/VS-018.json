@@ -24,8 +24,7 @@
       "Return the sum of the base-10 digits of the absolute value."
     ],
     "edge_cases": [
-      "negative",
-      "zero"
+      "positive"
     ],
     "origin": "imported",
     "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"

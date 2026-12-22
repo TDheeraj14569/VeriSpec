@@ -886,6 +886,7 @@ class AuditV3HardeningAndCorrectnessTests(unittest.TestCase):
                 return _P()
 
             with (
+                mock.patch("verispec.ast_lock._bwrap_ast_available", return_value="/usr/bin/bwrap"),
                 mock.patch("verispec.ast_lock.find_libtooling_binary", return_value=None),
                 mock.patch("verispec.ast_lock.find_clangxx", return_value="clang++"),
                 mock.patch("verispec.ast_lock.subprocess.Popen", side_effect=_fake_oversize_popen),

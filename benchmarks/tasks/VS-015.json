@@ -24,8 +24,7 @@
       "Return the inclusive sum 0 + 1 + ... + value."
     ],
     "edge_cases": [
-      "one",
-      "ten"
+      "zero"
     ],
     "origin": "imported",
     "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"

@@ -100,7 +100,7 @@ from .testoracle import (
 from .veribench import run_oracletrust_microbench
 from .veribench_tasks import development_catalog, evaluate_development_task, get_development_task, public_task
 
-logging.basicConfig(level=os.getenv("VERISPEC_LOG_LEVEL", "INFO"))
+logging.basicConfig(level=os.getenv("VERISPEC_LOG_LEVEL", "INFO").strip().upper() or "INFO")
 load_workspace_dotenv()
 logger = logging.getLogger("verispec")
 
@@ -442,6 +442,29 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return await call_next(request)
 
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=trusted_hosts)
+
+    @app.middleware("http")
+    async def validate_host_port_and_ipv6(request: Request, call_next):
+        """Normalize unbracketed IPv6 loopback and reject out-of-range Host header ports before TrustedHost."""
+        raw_host = (request.headers.get("host") or "").strip()
+        if raw_host:
+            if raw_host.startswith("["):
+                close_idx = raw_host.find("]")
+                if close_idx == -1:
+                    return JSONResponse({"detail": "Invalid Host header"}, status_code=400)
+                port_part = raw_host[close_idx + 1:]
+                if port_part:
+                    if not port_part.startswith(":") or not port_part[1:].isdigit() or not (1 <= int(port_part[1:]) <= 65535):
+                        return JSONResponse({"detail": "Invalid Host port"}, status_code=400)
+            elif raw_host.count(":") == 1:
+                _hname, port_txt = raw_host.split(":", 1)
+                if not port_txt.isdigit() or not (1 <= int(port_txt) <= 65535):
+                    return JSONResponse({"detail": "Invalid Host port"}, status_code=400)
+            elif raw_host.lower() == "::1":
+                # Starlette TrustedHostMiddleware requires bracketed IPv6 literals; normalize bare ::1 to [::1].
+                updated_headers = [(k, b"[::1]" if k.lower() == b"host" else v) for k, v in request.scope["headers"]]
+                request.scope["headers"] = updated_headers
+        return await call_next(request)
     app.add_middleware(CORSMiddleware, allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
                        allow_credentials=False, allow_methods=["GET", "POST"],
                        allow_headers=["Content-Type", "X-VeriSpec-Operator-Token"])
@@ -911,7 +934,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 "compiler": find_cpp_compiler(), "bubblewrap": shutil.which("bwrap")}}
         if reason:
             receipt["reason"] = reason
-        return receipt
+        return finalize_receipt_digest(receipt)
 
     def analyze_job_evidence(job_id: str, evidence_ids: list[str]) -> dict[str, Any]:
         analysis_id = str(uuid4())
@@ -1089,7 +1112,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                       "input_domain:string or null, output_contract:string or null, preconditions:array of strings, "
                       "postconditions:array of strings, invariants:array of strings, edge_cases:array of strings, "
                       "error_conditions:array of strings, memory_constraints:string or null, time_constraints:string or null, "
-                      "complexity_constraints:string or null, concurrency_constraints:string or null, user_assumptions:array of strings, "
+                      "complexity_constraints:string or null, concurrency_constraints:string or null, performance_requirements:string or null, existing_api_constraints:array of strings, user_assumptions:array of strings, "
                       "model_assumptions:array of strings, ambiguity_items:array of strings, source_references:array of strings. "
                       "Do not turn parameter_types into a string. Mark consequential ambiguity rather than guessing. "
                       "Keep every edge_case inside the stated input_domain. If source references are present, each must be a string in the exact form "
@@ -1330,9 +1353,23 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     "WHERE created_at >= datetime('now','-30 days') ORDER BY created_at DESC LIMIT 1000"
                 ).fetchall()
             from statistics import median
+            tool_aliases = {
+                "g++": "compile",
+                "g++_compile": "compile",
+                "compiler": "compile",
+                "cpp_compile": "compile",
+                "clang-tidy": "static",
+                "cpp_static": "static",
+                "static_analysis": "static",
+                "address_sanitizer": "asan",
+                "ub_sanitizer": "ubsan",
+                "thread_sanitizer": "tsan",
+                "proofcraft": "z3",
+            }
             grouped_costs: dict[str, list[float]] = {}
             for metric in metrics_rows:
-                grouped_costs.setdefault(metric["tool"], []).append(float(metric["duration_seconds"]))
+                raw_tool = str(metric["tool"])
+                grouped_costs.setdefault(tool_aliases.get(raw_tool, raw_tool), []).append(float(metric["duration_seconds"]))
             for tool_name, values in grouped_costs.items():
                 history[tool_name] = {"median_seconds": median(values), "sample_count": len(values)}
 
@@ -1987,7 +2024,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=503, detail="Load a configured local model before requesting repair.")
         cases = [case.model_dump() for case in payload.cases]
         repair_request_id = f"repair-{uuid4()}"
-        repair_deadline = time.monotonic() + min(180, payload.timeout_seconds * payload.max_attempts + 60)
+        repair_deadline = time.monotonic() + min(900, payload.timeout_seconds * payload.max_attempts + 60)
 
         def test_candidate(source: str) -> dict:
             rem = max(1, min(payload.timeout_seconds, int(repair_deadline - time.monotonic())))
@@ -2008,7 +2045,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                       f"Observed stdout: {str(diagnostics.get('stdout', ''))[:8000]}\n"
                       f"Failed cases: {failure.get('case_results', [])}\n"
                       f"Attempt: {attempt}\nCurrent source:\n{previous_source}")
-            rem_gen = max(1, min(180, int(repair_deadline - time.monotonic())))
+            rem_gen = max(1, min(600, int(repair_deadline - time.monotonic())))
             generated = model.generate(
                 prompt,
                 max_tokens=4096,
@@ -2283,6 +2320,18 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=422, detail=f"Saved benchmark report is unreadable or invalid JSON: {exc}") from exc
         if not isinstance(data, dict):
             raise HTTPException(status_code=422, detail="Saved benchmark report JSON root must be an object.")
+        if "report_freshness" not in data:
+            is_fresh = bool(data.get("generated_at") and data.get("probe_design_version") == "v2_independent_seed")
+            data = {
+                **data,
+                "report_freshness": {
+                    "stale": not is_fresh,
+                    "generated_at": data.get("generated_at"),
+                    "git_commit": data.get("git_commit"),
+                    "probe_design_version": data.get("probe_design_version") or "legacy",
+                    "report_source_path": str(report_path),
+                },
+            }
         return data
 
     @app.get("/api/v1/benchmarks/tasks")

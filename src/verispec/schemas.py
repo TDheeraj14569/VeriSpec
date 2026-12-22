@@ -305,7 +305,14 @@ class InputTransformation(StrictModel):
     value: int = Field(ge=-(2**31), le=2**31 - 1)
 
 
-class MetamorphicSuiteRequest(PropertySuiteRequest):
+class MetamorphicSuiteRequest(StrictModel):
+    specification_id: str
+    source: str = Field(min_length=1, max_length=100_000)
+    parameter_ranges: list[IntegerRange] = Field(min_length=1, max_length=32)
+    property_expression: str | None = Field(default=None, min_length=1, max_length=1024)
+    examples: int = Field(default=100, ge=1, le=2000)
+    seed: int = Field(default=0, ge=-(2**31), le=2**31 - 1)
+    timeout_seconds: int = Field(default=30, ge=1, le=120)
     transformations: list[InputTransformation] = Field(min_length=1, max_length=32)
     relation_expression: str = Field(min_length=1, max_length=1024)
     justification: str = Field(min_length=20, max_length=4000)

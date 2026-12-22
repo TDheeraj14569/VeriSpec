@@ -23,7 +23,11 @@ from .resources import ResourceUnavailable
 from .schemas import ProofCraftRequest, ReceiptStatus, RepairCandidate
 from .specification import split_cpp_parameters
 from .strataroute import escalate_on_failure, plan_verification
-from .testoracle import TestOracleError, build_unit_harness
+from .testoracle import (
+    TestOracleError,
+    build_boundary_sanitizer_harness,
+    build_unit_harness,
+)
 
 ACTION_TO_CANONICAL_CHECK: dict[str, str] = {
     "compile": "compile",
@@ -244,11 +248,22 @@ def detect_contract_drift(approved_spec: dict[str, Any], generated_spec: Any) ->
                     drifts.append(f"interface altered from '{app_iface}' to '{gen_iface}'")
 
     prose_scalars = (
+        "output_contract",
         "performance_requirements",
     )
     for field in prose_scalars:
-        app_val = _normalize_token(approved_spec.get(field)).casefold()
-        gen_val = _normalize_token(gen_dict.get(field)).casefold()
+        raw_app = _normalize_token(approved_spec.get(field))
+        raw_gen = _normalize_token(gen_dict.get(field))
+        if field == "output_contract":
+            app_val = raw_app.rstrip(". ")
+            gen_val = raw_gen.rstrip(". ")
+            if " " in app_val:
+                app_val = app_val[:1].casefold() + app_val[1:]
+            if " " in gen_val:
+                gen_val = gen_val[:1].casefold() + gen_val[1:]
+        else:
+            app_val = raw_app.casefold()
+            gen_val = raw_gen.casefold()
         if app_val and gen_val != app_val:
             if not gen_val:
                 drifts.append(f"{field} omitted relative to approved specification")
@@ -256,7 +271,6 @@ def detect_contract_drift(approved_spec: dict[str, Any], generated_spec: Any) ->
                 drifts.append(f"{field} differs from approved specification ('{approved_spec.get(field)}' vs '{gen_dict.get(field)}')")
 
     expr_scalars = (
-        "output_contract",
         "input_domain",
         "memory_constraints",
         "time_constraints",
@@ -777,12 +791,27 @@ def evaluate_job_acceptance(
             or mut_res.get("coverage_strength") == "INSUFFICIENT_NO_VALID_MUTANTS"
             or mut_valid <= 0
         )
+        raw_mut_score = mut_res.get("mutation_score")
+        min_mut_raw = os.getenv("VERISPEC_MIN_MUTATION_SCORE", "0.5").strip() or "0.5"
+        try:
+            min_mut_score = max(0.0, min(1.0, float(min_mut_raw)))
+        except ValueError:
+            min_mut_score = 0.5
+        low_mutation_score = (
+            mut_status == "COMPLETED"
+            and not zero_valid_mutants
+            and isinstance(raw_mut_score, (int, float))
+            and not isinstance(raw_mut_score, bool)
+            and float(raw_mut_score) < min_mut_score
+        )
         if mut_status == "COMPLETED" and zero_valid_mutants:
             outcomes["mutation"] = "INSUFFICIENT_NO_VALID_MUTANTS"
+        elif low_mutation_score:
+            outcomes["mutation"] = "LOW_MUTATION_SCORE"
         if mut_status == "BASELINE_NOT_PASSING":
             # Behavioral failure would already return FAILED above; without a recorded behavioral fail, fail safely as INCONCLUSIVE.
             return ReceiptStatus.INCONCLUSIVE.value, outcomes
-        if mut_status == "PARTIAL":
+        if mut_status == "PARTIAL" or low_mutation_score:
             return ReceiptStatus.PARTIALLY_VERIFIED.value, outcomes
         if mut_status not in {"COMPLETED", "UNSUPPORTED"}:
             return ReceiptStatus.PARTIALLY_VERIFIED.value, outcomes
@@ -802,7 +831,7 @@ def evaluate_job_acceptance(
                 if st not in {"PASS", "COMPILE_ONLY"}:
                     return ReceiptStatus.PARTIALLY_VERIFIED.value, outcomes
             elif req == "mutation":
-                if mut_status != "COMPLETED" or zero_valid_mutants:
+                if mut_status != "COMPLETED" or zero_valid_mutants or outcomes.get("mutation") == "LOW_MUTATION_SCORE":
                     return ReceiptStatus.PARTIALLY_VERIFIED.value, outcomes
             elif st not in ACCEPTED_PASS_STATUSES:
                 return ReceiptStatus.PARTIALLY_VERIFIED.value, outcomes
@@ -868,7 +897,19 @@ def _build_repair_channel_test_result(
     diagnostics_parts = []
     for ch_name, ch_status, ch_obj in failure_reasons:
         msg = ch_obj.get("reason") or ch_obj.get("stderr") or (ch_obj.get("execution") or {}).get("stderr") or ""
-        diagnostics_parts.append(f"[{ch_name}:{ch_status}] {str(msg)[:600]}")
+        failing_cases = [
+            {
+                k: r[k]
+                for k in ("case_id", "status", "arguments", "expected", "actual", "reason")
+                if k in r
+            }
+            for r in (ch_obj.get("case_results") or [])
+            if isinstance(r, dict) and r.get("status") != "PASS"
+        ][:6]
+        case_snippet = f" failing_cases={json.dumps(failing_cases, default=str)[:800]}" if failing_cases else ""
+        exec_err = (ch_obj.get("execution") or {}).get("stderr") or ch_obj.get("stderr") or ""
+        extra_err = f" stderr={str(exec_err)[:600]}" if exec_err and str(exec_err)[:100] not in str(msg) else ""
+        diagnostics_parts.append(f"[{ch_name}:{ch_status}] {str(msg)[:400]}{case_snippet}{extra_err}")
 
     return {
         **compile_or_unit_res,
@@ -949,7 +990,7 @@ def _collect_all_requested_checks(
                 else:
                     checks = compile_only
         checks["resource_measurements"] = measurements
-        record_metric_fn("compile_and_run", measurements, checks.get("status", "UNKNOWN"))
+        record_metric_fn("compile", measurements, checks.get("status", "UNKNOWN"))
     except ResourceUnavailable as exc:
         checks = {
             "status": "BLOCKED",
@@ -1054,6 +1095,7 @@ def _execute_planned_extras(
     job_deadline: float,
     app_state: Any,
     supplied_cases: list[dict[str, Any]],
+    record_metric_fn: Callable[[str, dict[str, Any], str], Any],
     runners: dict[str, Callable[..., dict[str, Any]]],
     allow_escalation: bool,
 ) -> list[str]:
@@ -1092,6 +1134,7 @@ def _execute_planned_extras(
                 with app_state.resources.track("static_analysis") as s_meas:
                     raw_static = static_fn(source, timeout_seconds=max(1, min(20, int(job_deadline - time.monotonic()))))
                 raw_static["resource_measurements"] = s_meas
+                record_metric_fn("static", s_meas, raw_static.get("status", "UNKNOWN"))
                 stamped_static = stamp_check_result("static", raw_static, source_sha256=source_sha, specification_sha256=spec_sha)
                 stage["static_result"] = stamped_static
                 check_records["static"] = stamped_static
@@ -1104,42 +1147,52 @@ def _execute_planned_extras(
                 check_records["static"] = stamped_static
 
         san_harness: str | None = None
-        if checks.get("status") == "COMPILE_ONLY" and supplied_cases:
-            try:
-                san_harness, _ = build_unit_harness(specification_json, supplied_cases[:6], candidate_source=source)
-            except TestOracleError:
-                san_harness = None
-        san_accepts_harness = False
-        if san_harness is not None:
-            try:
-                sig_s = inspect.signature(sanitized_fn)
-                san_accepts_harness = "harness_source" in sig_s.parameters or any(
-                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_s.parameters.values()
-                )
-            except (TypeError, ValueError):
-                san_accepts_harness = False
+        san_anchor: str | None = None
+        san_linkage_hint: str | None = None
+        if checks.get("status") == "COMPILE_ONLY":
+            if supplied_cases:
+                try:
+                    san_harness, _ = build_unit_harness(specification_json, supplied_cases[:6], candidate_source=source)
+                except TestOracleError:
+                    san_harness = None
+            elif specification_json.get("function_name") and isinstance(specification_json.get("parameter_types"), list):
+                try:
+                    san_harness, san_anchor, san_linkage_hint = build_boundary_sanitizer_harness(
+                        specification_json, candidate_source=source
+                    )
+                except TestOracleError:
+                    san_harness = None
+        san_accepts_harness = _supports_kwarg(sanitized_fn, "harness_source") if san_harness is not None else False
+        san_accepts_anchor = _supports_kwarg(sanitized_fn, "inline_anchor_code")
 
         for san_tool, san_mode in (("asan", "address"), ("ubsan", "undefined")):
             if san_tool in planned_names:
-                rem_san = int(job_deadline - time.monotonic())
-                if rem_san > 12:
-                    try:
-                        with app_state.resources.track(f"sanitizer_{san_mode}") as san_meas:
-                            if san_accepts_harness and san_harness is not None:
-                                san_res = sanitized_fn(
-                                    source,
-                                    san_mode,
-                                    harness_source=san_harness,
-                                    timeout_seconds=min(25, rem_san),
-                                    run_seconds=8,
-                                )
-                            else:
-                                san_res = sanitized_fn(source, san_mode, timeout_seconds=min(25, rem_san), run_seconds=8)
-                        san_res["resource_measurements"] = san_meas
-                    except ResourceUnavailable as exc:
-                        san_res = {"status": "BLOCKED", "reason": str(exc)}
+                if checks.get("status") == "COMPILE_ONLY" and san_harness is None:
+                    san_res = {
+                        "status": "UNSUPPORTED",
+                        "reason": "Function-only source lacks main() and callable boundary signature/cases for runtime sanitizer execution.",
+                    }
                 else:
-                    san_res = {"status": "TIMEOUT", "reason": f"Insufficient remaining time budget for {san_tool}."}
+                    rem_san = int(job_deadline - time.monotonic())
+                    if rem_san > 12:
+                        try:
+                            with app_state.resources.track(f"sanitizer_{san_mode}") as san_meas:
+                                s_kw: dict[str, Any] = {
+                                    "timeout_seconds": min(25, rem_san),
+                                    "run_seconds": 8,
+                                }
+                                if san_accepts_harness and san_harness is not None:
+                                    s_kw["harness_source"] = san_harness
+                                if san_accepts_anchor and san_anchor is not None:
+                                    s_kw["inline_anchor_code"] = san_anchor
+                                    s_kw["linkage_hint"] = san_linkage_hint
+                                san_res = sanitized_fn(source, san_mode, **s_kw)
+                            san_res["resource_measurements"] = san_meas
+                            record_metric_fn(san_tool, san_meas, san_res.get("status", "UNKNOWN"))
+                        except ResourceUnavailable as exc:
+                            san_res = {"status": "BLOCKED", "reason": str(exc)}
+                    else:
+                        san_res = {"status": "TIMEOUT", "reason": f"Insufficient remaining time budget for {san_tool}."}
                 stamped_san = stamp_check_result(san_tool, san_res, source_sha256=source_sha, specification_sha256=spec_sha)
                 sanitizer_results[san_mode] = stamped_san
                 check_records[san_tool] = stamped_san
@@ -1412,6 +1465,7 @@ def execute_verification_pipeline(
         job_deadline=job_deadline,
         app_state=app_state,
         supplied_cases=supplied_cases,
+        record_metric_fn=record_metric_fn,
         runners=runners,
         allow_escalation=True,
     )
@@ -1549,41 +1603,48 @@ def execute_verification_pipeline(
                 return {"status": "TIMEOUT", "reason": "Deadline exceeded before extra repair verification."}
             extra_outcomes: dict[str, dict[str, Any]] = {}
             san_harness: str | None = None
-            if checks.get("status") == "COMPILE_ONLY" and supplied_cases and (had_asan or had_ubsan):
-                try:
-                    san_harness, _ = build_unit_harness(specification_json, supplied_cases[:6], candidate_source=candidate_src)
-                except TestOracleError:
-                    san_harness = None
-            san_accepts_harness = False
-            if san_harness is not None:
-                try:
-                    sig_s = inspect.signature(sanitized_fn)
-                    san_accepts_harness = "harness_source" in sig_s.parameters or any(
-                        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_s.parameters.values()
-                    )
-                except (TypeError, ValueError):
-                    san_accepts_harness = False
+            san_anchor: str | None = None
+            san_linkage_hint: str | None = None
+            if checks.get("status") == "COMPILE_ONLY" and (had_asan or had_ubsan):
+                if supplied_cases:
+                    try:
+                        san_harness, _ = build_unit_harness(specification_json, supplied_cases[:6], candidate_source=candidate_src)
+                    except TestOracleError:
+                        san_harness = None
+                elif specification_json.get("function_name") and isinstance(specification_json.get("parameter_types"), list):
+                    try:
+                        san_harness, san_anchor, san_linkage_hint = build_boundary_sanitizer_harness(
+                            specification_json, candidate_source=candidate_src
+                        )
+                    except TestOracleError:
+                        san_harness = None
+            san_accepts_harness = _supports_kwarg(sanitized_fn, "harness_source") if san_harness is not None else False
+            san_accepts_anchor = _supports_kwarg(sanitized_fn, "inline_anchor_code")
             try:
                 if had_static:
                     extra_outcomes["static"] = static_fn(candidate_src, timeout_seconds=min(rem_extra, 20))
                 if isolated and had_asan:
-                    if san_accepts_harness and san_harness is not None:
-                        extra_outcomes["address"] = sanitized_fn(
-                            candidate_src, "address", harness_source=san_harness, timeout_seconds=min(25, rem_extra), run_seconds=8
-                        )
+                    if checks.get("status") == "COMPILE_ONLY" and san_harness is None:
+                        extra_outcomes["address"] = {"status": "UNSUPPORTED", "reason": "No main() or callable boundary harness."}
                     else:
-                        extra_outcomes["address"] = sanitized_fn(
-                            candidate_src, "address", timeout_seconds=min(25, rem_extra), run_seconds=8
-                        )
+                        a_kw: dict[str, Any] = {"timeout_seconds": min(25, rem_extra), "run_seconds": 8}
+                        if san_accepts_harness and san_harness is not None:
+                            a_kw["harness_source"] = san_harness
+                        if san_accepts_anchor and san_anchor is not None:
+                            a_kw["inline_anchor_code"] = san_anchor
+                            a_kw["linkage_hint"] = san_linkage_hint
+                        extra_outcomes["address"] = sanitized_fn(candidate_src, "address", **a_kw)
                 if isolated and had_ubsan:
-                    if san_accepts_harness and san_harness is not None:
-                        extra_outcomes["undefined"] = sanitized_fn(
-                            candidate_src, "undefined", harness_source=san_harness, timeout_seconds=min(25, rem_extra), run_seconds=8
-                        )
+                    if checks.get("status") == "COMPILE_ONLY" and san_harness is None:
+                        extra_outcomes["undefined"] = {"status": "UNSUPPORTED", "reason": "No main() or callable boundary harness."}
                     else:
-                        extra_outcomes["undefined"] = sanitized_fn(
-                            candidate_src, "undefined", timeout_seconds=min(25, rem_extra), run_seconds=8
-                        )
+                        u_kw: dict[str, Any] = {"timeout_seconds": min(25, rem_extra), "run_seconds": 8}
+                        if san_accepts_harness and san_harness is not None:
+                            u_kw["harness_source"] = san_harness
+                        if san_accepts_anchor and san_anchor is not None:
+                            u_kw["inline_anchor_code"] = san_anchor
+                            u_kw["linkage_hint"] = san_linkage_hint
+                        extra_outcomes["undefined"] = sanitized_fn(candidate_src, "undefined", **u_kw)
             except ResourceUnavailable as exc:
                 return {"status": "BLOCKED", "reason": str(exc)}
             if not extra_outcomes:
@@ -1591,17 +1652,33 @@ def execute_verification_pipeline(
             statuses = [str(v.get("status") or "UNKNOWN") for v in extra_outcomes.values()]
             if any(st in BLOCKING_TOOL_STATUSES for st in statuses):
                 overall = next(st for st in statuses if st in BLOCKING_TOOL_STATUSES)
-            elif all(st in {"PASS", "STATIC_PASS"} for st in statuses):
+            elif all(st in {"PASS", "STATIC_PASS", "UNSUPPORTED"} for st in statuses):
                 overall = "PASS"
             else:
-                overall = next((st for st in statuses if st not in {"PASS", "STATIC_PASS"}), "FAILED")
-            return {"status": overall, "details": extra_outcomes}
+                overall = next((st for st in statuses if st not in {"PASS", "STATIC_PASS", "UNSUPPORTED"}), "FAILED")
+            extra_err_parts = [
+                f"[{k}:{v.get('status')}] {str(v.get('stderr') or v.get('reason') or '')[:800]}"
+                for k, v in extra_outcomes.items()
+                if str(v.get("status") or "") not in {"PASS", "STATIC_PASS", "UNSUPPORTED"}
+            ]
+            return {"status": overall, "details": extra_outcomes, "stderr": "\n".join(extra_err_parts)}
 
         def _job_gen(prev_src: str, failure_info: dict[str, Any], attempt: int) -> dict[str, Any]:
             if cancelled_fn():
                 return {"source_code": None, "patch_summary": "Cancelled."}
             latest_ast = (failure_info.get("channel_results") or {}).get("ast_lock") or ast_lock_result
             precond_txt = "; ".join(spec.preconditions) if getattr(spec, "preconditions", None) else "none"
+            extra_err = str(failure_info.get("stderr") or "").strip()
+            case_fail_rows = [
+                {
+                    k: r[k]
+                    for k in ("case_id", "status", "arguments", "expected", "actual", "reason")
+                    if k in r
+                }
+                for r in (failure_info.get("case_results") or [])
+                if isinstance(r, dict) and r.get("status") != "PASS"
+            ][:6]
+            case_diag = f"\nFailing test cases: {json.dumps(case_fail_rows, default=str)[:2000]}" if case_fail_rows else ""
             repair_prompt = (
                 "Return exactly one JSON object with source_code, patch_summary, and assumptions. "
                 "Repair this C++17 source file while preserving the specification.\n"
@@ -1609,7 +1686,7 @@ def execute_verification_pipeline(
                 f"Preconditions: {precond_txt}\n"
                 f"Contract: {spec.output_contract}\n"
                 f"AST-Lock diagnostics: {latest_ast.get('signature_mismatches', [])}\n"
-                f"Failure ({failure_info.get('status')}): {str(failure_info.get('stderr', ''))[:8000]}\n"
+                f"Failure ({failure_info.get('status')}): {extra_err[:8000]}{case_diag}\n"
                 f"Attempt {attempt}\nSource:\n{prev_src}"
             )
             rem_timeout = max(1, min(180, int(job_deadline - time.monotonic())))
@@ -1723,6 +1800,7 @@ def execute_verification_pipeline(
                 job_deadline=job_deadline,
                 app_state=app_state,
                 supplied_cases=supplied_cases,
+                record_metric_fn=record_metric_fn,
                 runners=runners,
                 allow_escalation=False,
             )

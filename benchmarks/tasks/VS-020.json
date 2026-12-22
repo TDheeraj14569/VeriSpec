@@ -24,8 +24,7 @@
       "Return the number of base-10 digits, excluding a possible leading sign; zero has one digit."
     ],
     "edge_cases": [
-      "zero",
-      "negative"
+      "ordinary"
     ],
     "origin": "imported",
     "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"

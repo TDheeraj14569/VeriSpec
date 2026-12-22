@@ -1,3 +1,4 @@
+#include <cstddef>
 #include <string>
 int count_runs(const std::string& text) {
     if (text.empty()) return 0;

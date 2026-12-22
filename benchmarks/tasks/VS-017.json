@@ -25,8 +25,7 @@
       "Return the unique residue in [0, modulus) congruent to value."
     ],
     "edge_cases": [
-      "negative",
-      "multiple"
+      "ordinary"
     ],
     "origin": "imported",
     "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"

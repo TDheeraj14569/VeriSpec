@@ -24,9 +24,9 @@
       "Returns true for empty string or expressions without parentheses."
     ],
     "edge_cases": [
-      "')(' -> false",
-      "'' -> true",
-      "'a+(b*c)' -> true"
+      "closing parenthesis at zero depth is invalid",
+      "empty string is balanced",
+      "non-parenthesis characters are ignored"
     ],
     "origin": "user",
     "validation_state": "VALIDATED"

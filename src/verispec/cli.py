@@ -91,13 +91,29 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "config":
         return _print_json(load_config().model_dump())
     if args.command == "ast":
-        result = index_translation_unit(Path(args.path))
+        try:
+            result = index_translation_unit(Path(args.path))
+        except (OSError, ValueError) as exc:
+            print(f"Error indexing AST: {exc}", file=sys.stderr)
+            return 2
         _print_json(result)
         return 0 if result.get("status") == "PASS" else 1
     if args.command == "repograph":
-        return _print_json(index_repository(Path(args.path).resolve()))
+        target = Path(args.path).resolve()
+        if not target.exists():
+            print(f"Error: repository path does not exist: {target}", file=sys.stderr)
+            return 2
+        try:
+            return _print_json(index_repository(target))
+        except (OSError, ValueError) as exc:
+            print(f"Error indexing repository: {exc}", file=sys.stderr)
+            return 2
     if args.command == "verify":
-        source = Path(args.path).read_text(encoding="utf-8")
+        try:
+            source = Path(args.path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            print(f"Error reading C++ source: {exc}", file=sys.stderr)
+            return 2
         result = verify_cpp(source, timeout_seconds=args.timeout)
         _print_json(result)
         return 0 if result.get("status") == "PASS" else 1
@@ -114,7 +130,9 @@ def main(argv: list[str] | None = None) -> int:
         _print_json(result)
         return 0 if result.get("status") == "VERIFIED_FOR_SPECIFIED_PROPERTY" else 1
     if args.command == "bench-oracletrust":
-        return _print_json(run_oracletrust_microbench())
+        result = run_oracletrust_microbench()
+        _print_json(result)
+        return 0 if int(result.get("failed", 0) or 0) == 0 else 1
     parser.print_help(sys.stderr)
     return 2
 

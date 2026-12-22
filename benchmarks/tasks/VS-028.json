@@ -24,8 +24,7 @@
       "Return each distinct value once, in the order of its first occurrence."
     ],
     "edge_cases": [
-      "order",
-      "empty"
+      "repeat"
     ],
     "origin": "imported",
     "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"

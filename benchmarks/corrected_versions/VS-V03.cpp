@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstddef>
 #include <vector>
 int count_unique_values(const std::vector<int>& arr) {
     if (arr.empty()) return 0;

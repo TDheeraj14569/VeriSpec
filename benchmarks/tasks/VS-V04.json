@@ -24,10 +24,10 @@
       "result >= -1"
     ],
     "edge_cases": [
-      "empty string -> -1",
-      "'007' -> 7",
-      "'2147483648' -> -1",
-      "'12a' -> -1"
+      "empty string returns -1",
+      "leading zeros allowed",
+      "32-bit signed overflow returns -1",
+      "non-digit or sign characters return -1"
     ],
     "origin": "user",
     "validation_state": "VALIDATED"

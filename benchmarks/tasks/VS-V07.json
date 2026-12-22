@@ -24,9 +24,9 @@
       "0 <= result <= text.size()"
     ],
     "edge_cases": [
-      "empty string -> 0",
-      "single char -> 1",
-      "'aaabbaa' -> 3"
+      "empty string returns 0",
+      "single character string returns 1",
+      "case differences start separate runs"
     ],
     "origin": "user",
     "validation_state": "VALIDATED"

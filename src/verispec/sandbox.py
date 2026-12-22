@@ -296,6 +296,38 @@ def _preflight_sandbox(
     return compiler, bwrap, None
 
 
+def ro_bind_system_usr_args(*tool_paths: str | None) -> list[str]:
+    """Bind required /usr toolchain/runtime directories read-only without exposing arbitrary /usr/local trees."""
+    args: list[str] = ["--tmpfs", "/usr"]
+    bound: set[str] = set()
+    for subdir in ("/usr/bin", "/usr/lib", "/usr/lib64", "/usr/lib32", "/usr/include", "/usr/share", "/usr/libexec"):
+        if Path(subdir).exists() and subdir not in bound:
+            args += ["--ro-bind", subdir, subdir]
+            bound.add(subdir)
+    for tool in tool_paths:
+        if not tool or not str(tool).startswith("/usr/local/"):
+            continue
+        p = Path(str(tool))
+        try:
+            rp = p.resolve()
+        except OSError:
+            rp = p
+        parent = str(rp.parent)
+        if Path(parent).is_dir() and parent not in bound:
+            args += ["--ro-bind", parent, parent]
+            bound.add(parent)
+        local_lib = "/usr/local/lib"
+        if Path(local_lib).is_dir() and local_lib not in bound:
+            args += ["--ro-bind", local_lib, local_lib]
+            bound.add(local_lib)
+    args += ["--remount-ro", "/usr"]
+    for sp in ("/bin", "/lib", "/lib64"):
+        if Path(sp).exists() and sp not in bound:
+            args += ["--ro-bind", sp, sp]
+            bound.add(sp)
+    return args
+
+
 def _sandbox_prefix(
     bwrap: str,
     work: Path,
@@ -305,6 +337,7 @@ def _sandbox_prefix(
     info_fd: int | None = None,
     read_only_work: bool = False,
     extra_env: dict[str, str] | None = None,
+    tool_paths: tuple[str | None, ...] = (),
 ) -> list[str]:
     args = [
         bwrap,
@@ -313,15 +346,10 @@ def _sandbox_prefix(
         "--cap-drop",
         "ALL",
         "--new-session",
-        "--ro-bind",
-        "/usr",
-        "/usr",
+        *ro_bind_system_usr_args(*tool_paths),
     ]
     if info_fd is not None:
         args += ["--info-fd", str(info_fd)]
-    for system_path in ("/bin", "/lib", "/lib64"):
-        if Path(system_path).exists():
-            args += ["--ro-bind", system_path, system_path]
     if rapidcheck_root and rapidcheck_root.is_dir():
         args += ["--ro-bind", str(rapidcheck_root), "/opt/rapidcheck"]
     work_flag = "--ro-bind" if read_only_work else "--bind"
@@ -364,28 +392,39 @@ def _sandbox_prefix(
     ]
 
 
+def _extract_compiler_warnings(stderr_text: str) -> list[str]:
+    warnings: list[str] = []
+    for line in (stderr_text or "").splitlines():
+        if ": warning:" in line.lower():
+            warnings.append(line.strip())
+            if len(warnings) >= 100:
+                break
+    return warnings
+
+
 def _with_prlimit(
     command: list[str],
     *,
     cpu_seconds: int,
     file_size_bytes: int,
     address_space_bytes: int,
+    include_address_space: bool = True,
 ) -> list[str]:
     """Apply per-process OS resource limits inside the sandbox without unsafe preexec_fn."""
     _, _, nofile_limit = _sandbox_limits()
     prlimit = shutil.which("prlimit")
     if not prlimit:
         raise FileNotFoundError("prlimit (util-linux) is required to enforce per-process CPU, memory, and file limits")
-    return [
+    cmd = [
         prlimit,
         f"--cpu={max(1, cpu_seconds)}:{max(2, cpu_seconds + 1)}",
-        f"--as={address_space_bytes}:{address_space_bytes}",
         f"--fsize={file_size_bytes}:{file_size_bytes}",
         f"--nofile={nofile_limit}:{nofile_limit}",
         "--core=0:0",
-        "--",
-        *command,
     ]
+    if include_address_space:
+        cmd.insert(2, f"--as={address_space_bytes}:{address_space_bytes}")
+    return [*cmd, "--", *command]
 
 
 def _drain_info_fd(r_fd: int) -> bool:
@@ -446,6 +485,7 @@ def _run_sandboxed(
     cpu_seconds: int,
     file_size_bytes: int | None = None,
     address_space_bytes: int | None = None,
+    include_address_space: bool = True,
     memory_scope: bool = True,
     rapidcheck_root: Path | None = None,
     read_only_work: bool = False,
@@ -481,6 +521,7 @@ def _run_sandboxed(
             cpu_seconds=cpu_seconds,
             file_size_bytes=resolved_fsize,
             address_space_bytes=resolved_as,
+            include_address_space=include_address_space,
         )
         full_cmd = _sandbox_prefix(
             bwrap,
@@ -490,6 +531,7 @@ def _run_sandboxed(
             info_fd=w_fd,
             read_only_work=read_only_work,
             extra_env=merged_env or None,
+            tool_paths=(command[0],) if command else (),
         ) + limited_cmd
     except (OSError, FileNotFoundError) as exc:
         _close_fd_quiet(w_fd)
@@ -572,11 +614,18 @@ def _run_sandboxed(
                         return None, False, "CANCELLED"
                     continue
     except OSError as exc:
+        if proc is not None and proc.poll() is None:
+            _terminate_proc_group(proc)
+            _safe_wait_killed(proc)
         return None, False, f"OSERROR:{type(exc).__name__}"
     finally:
-        if proc is not None and ctx is not None:
-            with ctx["lock"]:
-                ctx["procs"].discard(proc)
+        if proc is not None:
+            if proc.poll() is None:
+                _terminate_proc_group(proc)
+                _safe_wait_killed(proc)
+            if ctx is not None:
+                with ctx["lock"]:
+                    ctx["procs"].discard(proc)
         _close_fd_quiet(w_fd)
         _close_fd_quiet(w_res)
         if drain_thread is not None:
@@ -1149,6 +1198,8 @@ def verify_cpp_sanitized(
     timeout_seconds: int = 30,
     run_seconds: int = 10,
     deadline_monotonic: float | None = None,
+    inline_anchor_code: str | None = None,
+    linkage_hint: str | None = None,
 ) -> dict:
     """Run the same fail-closed pipeline with one fixed compiler sanitizer."""
     if sanitizer not in {"address", "undefined", "thread"}:
@@ -1169,6 +1220,8 @@ def verify_cpp_sanitized(
         sanitizer,
         harness_source=harness_source,
         deadline_monotonic=deadline_monotonic,
+        inline_anchor_code=inline_anchor_code,
+        linkage_hint=linkage_hint,
     )
 
 
@@ -1312,7 +1365,7 @@ def _verify_cpp_rapidcheck_dual(
 
             worker_cmd = _sandbox_prefix(
                 bwrap, worker_run, memory_scope=True, info_fd=w_info_w, read_only_work=True,
-                extra_env={"VERISPEC_RESULT_FD": str(w_w2o)},
+                extra_env={"VERISPEC_RESULT_FD": str(w_w2o)}, tool_paths=(compiler,),
             ) + _with_prlimit(
                 ["/work/worker"],
                 cpu_seconds=run_sec,
@@ -1322,6 +1375,7 @@ def _verify_cpp_rapidcheck_dual(
             oracle_cmd = _sandbox_prefix(
                 bwrap, oracle_run, memory_scope=True, rapidcheck_root=mount_rc, info_fd=w_info_o, read_only_work=True,
                 extra_env={"VERISPEC_TO_WORKER_FD": str(w_o2w), "VERISPEC_FROM_WORKER_FD": str(r_w2o)},
+                tool_paths=(compiler,),
             ) + _with_prlimit(
                 ["/work/oracle"],
                 cpu_seconds=run_sec,
@@ -1389,9 +1443,13 @@ def _verify_cpp_rapidcheck_dual(
             err_kind = f"OSERROR:{type(exc).__name__}"
         finally:
             for p_ref in (oracle_proc, worker_proc):
-                if p_ref is not None and ctx is not None:
-                    with ctx["lock"]:
-                        ctx["procs"].discard(p_ref)
+                if p_ref is not None:
+                    if p_ref.poll() is None:
+                        _terminate_proc_group(p_ref)
+                        _safe_wait_killed(p_ref)
+                    if ctx is not None:
+                        with ctx["lock"]:
+                            ctx["procs"].discard(p_ref)
             for p_fd in (r_o2w, w_o2w, r_w2o, w_w2o, w_info_w, w_info_o):
                 _close_fd_quiet(p_fd)
             worker_entered = _drain_info_fd(r_info_w) if r_info_w >= 0 else False
@@ -1580,6 +1638,8 @@ def _verify_cpp_with_flags(
     compile_only: bool = False,
     harness_source: str | None = None,
     deadline_monotonic: float | None = None,
+    inline_anchor_code: str | None = None,
+    linkage_hint: str | None = None,
 ) -> dict:
     started = time.perf_counter()
     compile_flags = ["-std=c++17", "-Wall", "-Wextra", "-Wpedantic", *extra_flags]
@@ -1607,6 +1667,8 @@ def _verify_cpp_with_flags(
                 harness_stage="sanitized harness compilation",
                 link_stage="sanitized link",
                 fail_prefix="source",
+                inline_anchor_code=inline_anchor_code,
+                linkage_hint=linkage_hint,
             )
             if err_res is not None or prog_path is None:
                 return err_res or asdict(RunResult("COMPILE_FAILED", "Sanitized separate build failed.", sanitizer=sanitizer))
@@ -1642,17 +1704,25 @@ def _verify_cpp_with_flags(
             if infra:
                 return infra
             if rc:
-                return asdict(RunResult(
+                static_err = _read_limited(compile_err)
+                out_res = asdict(RunResult(
                     "COMPILE_FAILED", "Sanitized compilation rejected the source.", rc,
-                    time.perf_counter() - started, _read_limited(compile_out), _read_limited(compile_err),
+                    time.perf_counter() - started, _read_limited(compile_out), static_err,
                     compiler, compile_flags, sanitizer,
                 ))
+                if compile_only:
+                    out_res["warnings"] = _extract_compiler_warnings(static_err)
+                return out_res
             if compile_only:
-                return asdict(RunResult(
-                    "STATIC_PASS", "Configured compiler diagnostics completed; source was not executed.",
-                    0, time.perf_counter() - started, _read_limited(compile_out), _read_limited(compile_err),
-                    compiler, compile_flags, sanitizer,
-                ))
+                static_err = _read_limited(compile_err)
+                return {
+                    **asdict(RunResult(
+                        "STATIC_PASS", "Configured compiler diagnostics completed; source was not executed.",
+                        0, time.perf_counter() - started, _read_limited(compile_out), static_err,
+                        compiler, compile_flags, sanitizer,
+                    )),
+                    "warnings": _extract_compiler_warnings(static_err),
+                }
             prog_path = build_dir / "program"
         shutil.copy2(prog_path, run_dir / "program")
         os.chmod(run_dir / "program", 0o755)  # noqa: S103
@@ -1677,6 +1747,7 @@ def _verify_cpp_with_flags(
             timeout_seconds=run_sec,
             cpu_seconds=run_sec,
             address_space_bytes=san_as if memory_scope else mem_limit,
+            include_address_space=(sanitizer != "thread"),
             memory_scope=memory_scope,
             read_only_work=True,
         )

@@ -220,10 +220,21 @@ def _literal(value: Any, type_name: str, *, target_abi: str = "LP64") -> str:
     raise TestOracleError(f"Unsupported C++ test type: {type_name!r}.")
 
 
+_RESERVED_GLOBAL_CPP_NAMES = {
+    "main", "div", "ldiv", "lldiv", "div_t", "ldiv_t", "lldiv_t",
+    "std", "abs", "labs", "llabs", "exit", "abort",
+}
+
+
 def _specification_fields(spec: dict[str, Any]) -> tuple[str, list[str], str]:
     function = spec.get("function_name")
     if not isinstance(function, str) or not _FUNCTION_RE.fullmatch(function):
         raise TestOracleError("The specification must contain a simple C++ function_name.")
+    if "::" not in function and function in _RESERVED_GLOBAL_CPP_NAMES:
+        raise TestOracleError(
+            f"Unqualified function name {function!r} collides with C/C++ standard runtime symbols in the global namespace; "
+            "rename the function or place it inside a namespace."
+        )
     parameter_types = spec.get("parameter_types")
     if not isinstance(parameter_types, list):
         raise TestOracleError("The specification parameter_types must be a list.")
@@ -2011,34 +2022,118 @@ def _vector_boundary_candidates(elem: str) -> list[list[Any]]:
     raise TestOracleError(f"Unsupported boundary vector element type: {elem!r}.")
 
 
+def _parse_numeric_constraints(spec: dict[str, Any]) -> tuple[int | None, int | None]:
+    """Extract conservative lower/upper integer constraints declared in input_domain and preconditions."""
+    clauses = " ; ".join(
+        str(x)
+        for x in [spec.get("input_domain") or "", *(spec.get("preconditions") or [])]
+        if x
+    ).casefold()
+    low_bound: int | None = None
+    high_bound: int | None = None
+    if re.search(r"\bnon[- ]?negative\b", clauses) or re.search(r">=\s*0\b", clauses):
+        low_bound = 0
+    if re.search(r"\bpositive\b|>\s*0\b", clauses) and not re.search(r"\bnon[- ]?positive\b", clauses):
+        low_bound = 1 if low_bound is None else max(low_bound, 1)
+    for m in re.finditer(r"(?:in|range|domain|bounds|within)\s*\[\s*(-?\d+)\s*,\s*(-?\d+)\s*\]", clauses):
+        lo_v, hi_v = int(m.group(1)), int(m.group(2))
+        if lo_v <= hi_v:
+            low_bound = lo_v if low_bound is None else max(low_bound, lo_v)
+            high_bound = hi_v if high_bound is None else min(high_bound, hi_v)
+    return low_bound, high_bound
+
+
 def generate_standard_boundary_inputs(spec: dict[str, Any]) -> list[list[Any]]:
-    """Generate deterministic normal, empty, boundary, duplicate, and type-safe extreme inputs."""
+    """Generate deterministic normal, empty, domain-respecting boundary, duplicate, and extreme inputs."""
     _, parameter_types, _ = _specification_fields(spec)
+    low_bound, high_bound = _parse_numeric_constraints(spec)
     per_param_candidates: list[list[Any]] = []
     for kind in parameter_types:
         elem = _vector_element(kind)
         if elem:
-            per_param_candidates.append(_vector_boundary_candidates(elem))
+            vecs = _vector_boundary_candidates(elem)
+            if low_bound is not None and elem in _INT_LIMITS:
+                vecs = [
+                    [max(low_bound, min(high_bound if high_bound is not None else 10**18, v)) for v in row]
+                    if row else row
+                    for row in vecs
+                ]
+            per_param_candidates.append(vecs)
         elif kind in _STRING_TYPES:
             per_param_candidates.append(["", "a", "abba", "Aa", "verispec_123"])
         elif kind in _BOOL_TYPES:
             per_param_candidates.append([False, True])
         elif kind in _INT_LIMITS:
             low, high = _INT_LIMITS[kind]
-            if low < 0:
-                per_param_candidates.append([0, 1, -1, 7, -7, max(low, -100), min(high, 100), low, high])
-            else:
-                per_param_candidates.append([0, 1, 2, 12, min(high, 100), high])
+            eff_lo = low if low_bound is None else max(low, low_bound)
+            eff_hi = high if high_bound is None else min(high, high_bound)
+            if eff_lo > eff_hi:
+                eff_lo, eff_hi = low, high
+            raw_cands = [0, 1, -1, 7, -7, max(eff_lo, -100), min(eff_hi, 100), eff_lo, eff_hi]
+            filtered: list[int] = []
+            seen_i: set[int] = set()
+            for v in raw_cands:
+                if eff_lo <= v <= eff_hi and v not in seen_i:
+                    filtered.append(v)
+                    seen_i.add(v)
+            per_param_candidates.append(filtered or [eff_lo, eff_hi])
         else:
-            per_param_candidates.append([0.0, 1.0, -1.5, 3.25])
+            f_cands: list[float] = [0.0, 1.0, -1.5, 3.25]
+            if low_bound is not None:
+                f_cands = [v for v in f_cands if v >= low_bound]
+                if float(low_bound) not in f_cands:
+                    f_cands.insert(0, float(low_bound))
+            else:
+                f_cands.extend([math.inf, -math.inf, math.nan])
+            per_param_candidates.append(f_cands or [0.0])
 
     if not per_param_candidates:
         return [[]]
     max_len = max(len(c) for c in per_param_candidates)
     cases: list[list[Any]] = []
+    # Keep row 0 as the baseline minimal/zero tuple, then stagger later indices so same-type parameters vary independently.
     for idx in range(max_len):
-        cases.append([c[idx % len(c)] for c in per_param_candidates])
+        if idx == 0:
+            row = [c[0] for c in per_param_candidates]
+        else:
+            row = [c[(idx + p_idx * 2) % len(c)] for p_idx, c in enumerate(per_param_candidates)]
+        if row not in cases:
+            cases.append(row)
+    if len(per_param_candidates) >= 2 and all(len(c) >= 2 for c in per_param_candidates):
+        asym_a = [c[-1 if p_idx % 2 else 0] for p_idx, c in enumerate(per_param_candidates)]
+        asym_b = [c[0 if p_idx % 2 else -1] for p_idx, c in enumerate(per_param_candidates)]
+        for extra in (asym_a, asym_b):
+            if extra not in cases:
+                cases.append(extra)
     return cases
+
+
+def build_boundary_sanitizer_harness(
+    spec: dict[str, Any],
+    *,
+    candidate_source: str | None = None,
+    max_vectors: int = 4,
+) -> tuple[str, str | None, str | None]:
+    """Build an entrypoint harness calling the candidate on safe boundary vectors so sanitizers run on function-only code."""
+    function, parameter_types, _ = _resolved_signature_parts(spec, candidate_source)
+    vectors = generate_standard_boundary_inputs(spec)[:max_vectors]
+    forward_decl = _forward_declaration(spec, candidate_source)
+    call_stmts: list[str] = []
+    for idx, args in enumerate(vectors):
+        lit_args = [_literal(val, ptype) for val, ptype in zip(args, parameter_types, strict=True)]
+        call_stmts.append(f"  try {{ volatile auto r_{idx} = {function}({', '.join(lit_args)}); (void)r_{idx}; }} catch (...) {{}}")
+    harness = "\n".join([
+        "#include <limits>",
+        "#include <string>",
+        "#include <vector>",
+        forward_decl,
+        "int main() {",
+        *call_stmts,
+        "  return 0;",
+        "}",
+    ])
+    inline_anchor, linkage_hint = _candidate_linkage_anchor(spec, candidate_source)
+    return _check_harness_size(harness), inline_anchor, linkage_hint
 
 
 def run_boundary_suite(

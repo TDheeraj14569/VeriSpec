@@ -66,6 +66,52 @@ class ClaimSignature:
     assertions: tuple[tuple[str, str, str], ...]
 
 
+_DOMAIN_CONTEXT_WORDS = {
+    "in", "within", "range", "domain", "interval", "bounds", "between", "from", "valid", "clamp", "satisfy",
+}
+
+
+def _normalize_assert_args(raw_args: str) -> str:
+    """Normalize whitespace OUTSIDE string/char literals while preserving spaces inside quotes."""
+    out: list[str] = []
+    i = 0
+    n = len(raw_args)
+    while i < n:
+        ch = raw_args[i]
+        if ch in {'"', "'"}:
+            quote = ch
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = raw_args[i]
+                out.append(c)
+                i += 1
+                if c == "\\" and i < n:
+                    out.append(raw_args[i])
+                    i += 1
+                    continue
+                if c == quote:
+                    break
+            continue
+        if not ch.isspace():
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _assertion_values_differ(exp_a: str, exp_b: str) -> bool:
+    if exp_a == exp_b:
+        return False
+    try:
+        fa = float(exp_a)
+        fb = float(exp_b)
+        if math.isfinite(fa) and math.isfinite(fb):
+            return not math.isclose(fa, fb, rel_tol=1e-12, abs_tol=1e-12)
+    except ValueError:
+        pass
+    return True
+
+
 def _extract_subject(node: dict[str, Any], assertions: list[tuple[str, str, str]]) -> tuple[str, str]:
     """Identify the specification_id and case-sensitive C++ function/symbol subject."""
     raw_meta = node.get("metadata")
@@ -106,6 +152,10 @@ def extract_claim_signature(node: dict[str, Any]) -> ClaimSignature:
     intervals: list[tuple[str, int, int]] = []
     for m in _RANGE_RE.finditer(text):
         prefix_tokens = re.findall(r"[A-Za-z_]\w*", m.group(1) or "")
+        low_tokens = [t.casefold() for t in prefix_tokens]
+        # Ignore array literals / subscripts unless preceded by an explicit domain/range cue.
+        if not any(t in _DOMAIN_CONTEXT_WORDS for t in low_tokens):
+            continue
         param_label = "_domain"
         for tok in reversed(prefix_tokens):
             t_low = tok.casefold()
@@ -185,7 +235,7 @@ def extract_claim_signature(node: dict[str, Any]) -> ClaimSignature:
     assertions: list[tuple[str, str, str]] = []
     for match in _ASSERT_RE.finditer(raw_content):
         fn_name = match.group(1)
-        args = re.sub(r"\s+", "", match.group(2))
+        args = _normalize_assert_args(match.group(2))
         expected = match.group(3).strip()
         assertions.append((fn_name, args, expected))
 
@@ -342,7 +392,7 @@ def detect_claim_contradictions(
             if reason is None and sig_a.assertions and sig_b.assertions:
                 for fn_a, args_a, exp_a in sig_a.assertions:
                     for fn_b, args_b, exp_b in sig_b.assertions:
-                        if fn_a == fn_b and args_a == args_b and exp_a != exp_b:
+                        if fn_a == fn_b and args_a == args_b and _assertion_values_differ(exp_a, exp_b):
                             reason = f"Conflicting expected outputs for {fn_a}({args_a}): {exp_a} vs {exp_b}"
                             conflict_kind = "ORACLE_ASSERTION_MISMATCH"
                             break
@@ -437,14 +487,34 @@ def analyze_provenance_graph(
                 queue.append(dst)
     while queue:
         current = queue.popleft()
+        cur_type = str((node_map.get(current) or {}).get("node_type") or "")
+        cur_tier = AUTHORITY_TIER.get(cur_type, 7)
         for rel in outgoing.get(current, []):
-            if rel.get("relationship_type") in {RelationType.DERIVED_FROM.value, RelationType.REFINES.value}:
-                nxt = str(rel.get("target_node", ""))
-                if nxt in node_map and nxt not in transitively_stale:
+            if rel.get("validation_state") != "VALIDATED":
+                continue
+            rtype = rel.get("relationship_type")
+            nxt = str(rel.get("target_node", ""))
+            if nxt not in node_map or nxt in transitively_stale:
+                continue
+            if rtype == RelationType.REFINES.value:
+                transitively_stale.add(nxt)
+                queue.append(nxt)
+            elif rtype == RelationType.DERIVED_FROM.value:
+                nxt_type = str(node_map[nxt].get("node_type") or "")
+                nxt_tier = AUTHORITY_TIER.get(nxt_type, 7)
+                # Never taint a higher-authority specification/contract root when a child derivative turns stale.
+                if nxt_tier >= cur_tier and nxt_type not in {
+                    EvidenceType.CONTRACT.value,
+                    EvidenceType.REQUIREMENT.value,
+                    EvidenceType.DOCUMENTATION.value,
+                    EvidenceType.REFERENCE_BEHAVIOUR.value,
+                }:
                     transitively_stale.add(nxt)
                     queue.append(nxt)
         for rel in incoming.get(current, []):
-            if rel.get("relationship_type") == RelationType.DERIVED_FROM.value:
+            if rel.get("validation_state") != "VALIDATED":
+                continue
+            if rel.get("relationship_type") in {RelationType.DERIVED_FROM.value, RelationType.REFINES.value}:
                 dependent = str(rel.get("source_node", ""))
                 if dependent in node_map and dependent not in transitively_stale:
                     transitively_stale.add(dependent)

@@ -27,9 +27,9 @@
       "result >= 0"
     ],
     "edge_cases": [
-      "disjoint -> 0",
-      "inverted interval -> 0",
-      "negative span (-10^9 to 10^9) -> 2*10^9"
+      "disjoint intervals return 0",
+      "inverted interval (a > b) returns 0",
+      "wide negative-to-positive spans avoid 32-bit overflow"
     ],
     "origin": "user",
     "validation_state": "VALIDATED"

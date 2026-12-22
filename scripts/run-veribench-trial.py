@@ -18,7 +18,7 @@ from urllib.request import Request, urlopen
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from verispec.veribench_tasks import TASKS, _evaluate_task, build_generation_prompt  # noqa: E402
+from verispec.veribench_tasks import TASKS, _evaluate_task, build_generation_prompt
 
 TERMINAL_STATES = {"COMPLETED", "FAILED", "BLOCKED", "CANCELLED"}
 

@@ -13,6 +13,7 @@ import statistics
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -255,6 +256,9 @@ class SandboxEvaluator:
     def run_boundary_crash_probe(self, spec: dict[str, Any], source: str, *, timeout_seconds: int = 20) -> dict[str, Any]:
         return self._rpc({"op": "boundary_probe", "spec": spec, "source": source, "timeout_seconds": timeout_seconds})
 
+    def compare_planner_strategies(self, *, budget_seconds: float = 120.0, seed: int = 42) -> dict[str, Any]:
+        return self._rpc({"op": "strataroute_compare", "budget_seconds": budget_seconds, "seed": seed})
+
     def _rpc(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self._proc is None:
             return _dispatch_eval_op(payload)
@@ -315,6 +319,8 @@ def _dispatch_eval_op(payload: dict[str, Any]) -> dict[str, Any]:
         return {"status": overall, "sanitizers": sans, "elapsed_seconds": time.perf_counter() - t0}
     if op == "boundary_probe":
         return _run_boundary_crash_probe_local(payload["spec"], payload["source"], timeout_seconds=payload.get("timeout_seconds", 20))
+    if op == "strataroute_compare":
+        return compare_planner_strategies(budget_seconds=float(payload.get("budget_seconds", 120.0)), seed=int(payload.get("seed", 42)))
     return {"status": "ERROR", "reason": f"Unsupported eval op: {op}"}
 
 
@@ -335,12 +341,17 @@ def _prompt_raw(task: dict[str, Any]) -> str:
 
 
 def _prompt_spec(task: dict[str, Any]) -> str:
-    spec = task["specification"]
+    pub = public_task(task)
+    spec = {
+        k: v
+        for k, v in (pub.get("specification") or {}).items()
+        if k not in {"hidden_cases", "reference_source", "corrected_source", "known_buggy_source"}
+    }
     return (
         "Generate clean, self-contained C++17 code implementing ONLY the specified function (with required #include headers, no `main()`).\n"
         f"Specification JSON: {json.dumps(spec, sort_keys=True)}\n"
-        f"Constraints: {json.dumps(task.get('approved_constraints') or [])}\n"
-        f"Visible examples: {json.dumps(task.get('visible_examples') or [])}\n"
+        f"Constraints: {json.dumps(pub.get('approved_constraints') or [])}\n"
+        f"Visible examples: {json.dumps(pub.get('visible_examples') or [])}\n"
         "Output only valid C++17 source code."
     )
 
@@ -366,49 +377,58 @@ def _run_llm_generation(model: Any, prompt: str, *, seed: int = 42, max_tokens: 
 PROBE_CATEGORIES = ("invalidated", "disguised", "clean", "unreviewed")
 
 
-def _probe_category(task_id: str) -> str:
-    """Assign a probe category from a stable hash of the task id, never from a hand-picked id list."""
-    bucket = int(hashlib.sha256(f"verispec-probe:{task_id}".encode()).hexdigest()[:8], 16) % len(PROBE_CATEGORIES)
+def _probe_category(task_id: str, *, seed: int = 42) -> str:
+    """Assign a probe category using the experiment run seed rather than a bare task-id constant."""
+    bucket = int(hashlib.sha256(f"verispec-probe:{seed}:{task_id}".encode()).hexdigest()[:8], 16) % len(PROBE_CATEGORIES)
     return PROBE_CATEGORIES[bucket]
 
 
-def _wrong_expected(raw_exp: Any, return_type: str = "") -> Any:
+def _synthetic_bogus_expected(raw_exp: Any, return_type: str = "") -> Any:
     if isinstance(raw_exp, bool):
         return not raw_exp
     if isinstance(raw_exp, int):
-        return raw_exp - 1 if raw_exp >= 2147483647 else raw_exp + 1
+        return -999991 if raw_exp != -999991 else -999992
     if isinstance(raw_exp, float):
-        return raw_exp + 1.0
+        return -999991.5
     if isinstance(raw_exp, list):
         rt = return_type.casefold()
         if any(type(item) is bool for item in raw_exp) or "bool" in rt:
-            return list(raw_exp) + [False]
+            return list(raw_exp) + [False, True]
         if any(isinstance(item, str) for item in raw_exp) or "string" in rt:
-            return list(raw_exp) + ["_wrong"]
+            return ["__verispec_probe_invalid__"]
         if any(isinstance(item, float) for item in raw_exp) or "double" in rt or "float" in rt:
-            return list(raw_exp) + [1.0]
-        return list(raw_exp) + [0]
+            return [-999991.5]
+        return [-999991]
     if isinstance(raw_exp, str):
-        return f"{raw_exp}_wrong"
+        return "__verispec_probe_invalid__"
     return raw_exp
 
 
-def _build_contamination_probe(task: dict[str, Any]) -> dict[str, Any]:
+def _commutative_variant(fn_name: str, args: list[Any]) -> list[Any] | None:
+    symmetric_binary = {
+        "add_values",
+        "minimum_value",
+        "maximum_value",
+        "gcd_value",
+        "lcm_value",
+        "absolute_difference",
+        "safe_midpoint",
+    }
+    if fn_name in symmetric_binary and len(args) == 2 and args[0] != args[1]:
+        return [args[1], args[0]]
+    return None
+
+
+def _build_contamination_probe(task: dict[str, Any], *, seed: int = 42) -> dict[str, Any]:
     """Build an evidence graph + candidate tests for one task.
 
-    The probe case is derived ONLY from public visible examples (never hidden cases).
-    Four categories are used so the evidence graph does not trivially reveal ground truth:
-
-    - invalidated: wrong expected value, graph carries a validated INVALIDATES edge (structure can catch it)
-    - disguised:   wrong expected value, graph looks fully SUPPORTED (structure alone cannot catch it)
-    - clean:       correct expected value, graph SUPPORTED
-    - unreviewed:  correct expected value, UNVERIFIED node without support edge (structure over-rejects it)
-
-    The ground-truth label lives only in the returned fixture and is never passed to the decision function.
+    Contaminated probes use fresh synthetic unseen variant inputs (never mutating vis[0]'s
+    expected answer and never reusing hidden cases). Four categories keep graph provenance
+    independent from oracle ground truth.
     """
     vis = list(task.get("visible_examples") or [])
     tid = task["task_id"]
-    category = _probe_category(tid)
+    category = _probe_category(tid, seed=seed)
     fn_name = task["specification"]["function_name"]
     return_type = str(task["specification"].get("return_type") or "")
     vis_nodes = [
@@ -425,8 +445,23 @@ def _build_contamination_probe(task: dict[str, Any]) -> dict[str, Any]:
     if vis:
         base = vis[0]
         contaminated = category in {"invalidated", "disguised"}
-        expected = _wrong_expected(base["expected"], return_type) if contaminated else base["expected"]
-        probe_case = {"case_id": "probe_case", "arguments": base["arguments"], "expected": expected}
+        if contaminated:
+            forbidden = [row["arguments"] for row in vis] + [row["arguments"] for row in (task.get("hidden_cases") or [])]
+            offset = int(hashlib.sha256(tid.encode("utf-8")).hexdigest()[:6], 16) % 1000
+            gen_cfg = {**(task.get("input_generator") or {}), "seed": int(seed) + 9001 + offset, "count": 16}
+            probe_args = None
+            for cand in generate_argument_sets({**task, "input_generator": gen_cfg}):
+                if cand not in forbidden:
+                    probe_args = cand
+                    break
+            if probe_args is None:
+                probe_args = list(base["arguments"])
+            expected = _synthetic_bogus_expected(base["expected"], return_type)
+        else:
+            swapped = _commutative_variant(fn_name, list(base["arguments"]))
+            probe_args = swapped if swapped is not None else list(base["arguments"])
+            expected = base["expected"]
+        probe_case = {"case_id": "probe_case", "arguments": probe_args, "expected": expected}
         supported_node = {"node_id": "probe_node", "node_type": "TEST_ASSERTION", "content": f"Regression assertion for {fn_name}", "source": "regression.cpp", "origin": "human_review", "validation_state": "VALIDATED"}
         supports_edge = {"relationship_id": "rel_probe", "source_node": "contract_ok", "target_node": "probe_node", "relationship_type": "SUPPORTS", "validation_state": "VALIDATED"}
         if category == "invalidated":
@@ -459,14 +494,309 @@ def _build_contamination_probe(task: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _task_formal_property(spec: dict[str, Any]) -> dict[str, Any] | None:
-    """Return a Z3 property for a task, or None when no genuine source-linked encoding exists.
+def _cpp_expr_to_py(expr: str) -> str | None:
+    s = re.sub(r"static_cast<[^>]+>\s*\(([^()]+)\)", r"(\1)", expr.strip())
+    if "&=" in s or "=" in re.sub(r"[!<>=]=", "", s):
+        return None
+    if any(tok in s for tok in ("?", ";", "{", "}", "[", "]", "std::")):
+        return None
+    if re.search(r"\b[A-Za-z_]\w*\s*\(", s) or "/" in s or "%" in s:
+        return None
+    s = s.replace("&&", " and ").replace("||", " or ")
+    s = re.sub(r"(?<![!=<>])!(?!=)", " not ", s)
+    return s
 
-    Synthesizing properties purely from task input bounds without linking to C++ semantics yields
-    tautologies that never inspect candidate behavior. Until tasks carry a source-linked encoding,
-    this returns None so StrataRoute records the formal step honestly as UNSUPPORTED.
+
+def _split_top_args(arg_str: str) -> tuple[str, str] | None:
+    depth = 0
+    for i, ch in enumerate(arg_str):
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            return arg_str[:i].strip(), arg_str[i + 1 :].strip()
+    return None
+
+
+def _split_top_ternary(expr: str) -> tuple[str, str, str] | None:
+    s = expr.strip()
+    while s.startswith("(") and s.endswith(")"):
+        depth = 0
+        wraps = True
+        for i, ch in enumerate(s):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and i < len(s) - 1:
+                    wraps = False
+                    break
+        if wraps and depth == 0:
+            s = s[1:-1].strip()
+        else:
+            break
+    depth = 0
+    q_idx = -1
+    for i, ch in enumerate(s):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif depth == 0 and ch == "?":
+            q_idx = i
+            break
+    if q_idx < 0:
+        return None
+    depth = 0
+    nested = 0
+    c_idx = -1
+    for i in range(q_idx + 1, len(s)):
+        ch = s[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif depth == 0 and ch == "?":
+            nested += 1
+        elif depth == 0 and ch == ":":
+            if nested == 0:
+                c_idx = i
+                break
+            nested -= 1
+    if c_idx < 0:
+        return None
+    return s[:q_idx].strip(), s[q_idx + 1 : c_idx].strip(), s[c_idx + 1 :].strip()
+
+
+def _expr_to_branches(expr: str, depth: int = 0) -> list[tuple[str | None, str]] | None:
+    if depth > 6:
+        return None
+    s = re.sub(r"static_cast<[^>]+>\s*\(([^()]+)\)", r"(\1)", expr.strip())
+    tern = _split_top_ternary(s)
+    if tern is not None:
+        cond_raw, e1_raw, e2_raw = tern
+        cond_py = _cpp_expr_to_py(cond_raw)
+        if not cond_py:
+            return None
+        b1 = _expr_to_branches(e1_raw, depth + 1)
+        b2 = _expr_to_branches(e2_raw, depth + 1)
+        if not (b1 and b2):
+            return None
+        out: list[tuple[str | None, str]] = []
+        for g, val in b1:
+            out.append((f"({cond_py}) and ({g})" if g else f"({cond_py})", val))
+        for g, val in b2:
+            out.append((f"(not ({cond_py})) and ({g})" if g else f"(not ({cond_py}))", val))
+        return out
+    mm_m = re.fullmatch(r"(?:std::)?(min|max)\s*\((.*)\)", s)
+    if mm_m:
+        kind = mm_m.group(1)
+        pair = _split_top_args(mm_m.group(2))
+        if not pair:
+            return None
+        op = "<=" if kind == "min" else ">="
+        a_br = _expr_to_branches(pair[0], depth + 1)
+        b_br = _expr_to_branches(pair[1], depth + 1)
+        if not (a_br and b_br) or len(a_br) * len(b_br) > 16:
+            return None
+        out = []
+        for ga, va in a_br:
+            for gb, vb in b_br:
+                base_g = [x for x in (ga, gb) if x]
+                g1 = " and ".join(base_g + [f"(({va}) {op} ({vb}))"])
+                g2 = " and ".join(base_g + [f"(not (({va}) {op} ({vb})))"])
+                out.append((g1, va))
+                out.append((g2, vb))
+        return out
+    py_expr = _cpp_expr_to_py(s)
+    return [(None, py_expr)] if py_expr else None
+
+
+def _extract_cpp_scalar_branches(source: str, fn_name: str) -> tuple[list[str], list[tuple[str | None, str]]] | None:
+    clean = re.sub(r"/\*[\s\S]*?\*/", " ", source)
+    clean = re.sub(r"//[^\n]*", " ", clean)
+    sig_m = re.search(rf"\b{re.escape(fn_name)}\s*\(([^)]*)\)\s*\{{", clean)
+    if not sig_m:
+        return None
+    raw_params = [p.strip() for p in sig_m.group(1).split(",") if p.strip()]
+    params: list[str] = []
+    for p in raw_params:
+        ident_m = re.search(r"([A-Za-z_]\w*)\s*$", p)
+        if not ident_m:
+            return None
+        params.append(ident_m.group(1))
+    depth = 1
+    idx = sig_m.end()
+    while idx < len(clean) and depth > 0:
+        if clean[idx] == "{":
+            depth += 1
+        elif clean[idx] == "}":
+            depth -= 1
+        idx += 1
+    if depth != 0:
+        return None
+    body = clean[sig_m.end() : idx - 1].strip()
+    if re.search(r"\b(for|while|do|switch|goto)\b", body):
+        return None
+
+    stmts = [s.strip() for s in body.split(";") if s.strip()]
+    branches: list[tuple[str | None, str]] = []
+    neg_guards: list[str] = []
+    local_subs: dict[str, list[tuple[str | None, str]]] = {}
+
+    def _substitute_locals(expr_raw: str) -> list[tuple[str | None, str]] | None:
+        used = [k for k in local_subs if re.search(rf"\b{re.escape(k)}\b", expr_raw)]
+        base = _expr_to_branches(expr_raw)
+        if not used or base is None:
+            return base
+        cur = base
+        for var in used:
+            nxt: list[tuple[str | None, str]] = []
+            for cg, ce in cur:
+                for lg, le in local_subs[var]:
+                    g_parts = [x for x in (cg, lg) if x]
+                    new_g = " and ".join(f"({x})" for x in g_parts) if g_parts else None
+                    new_e = re.sub(rf"\b{re.escape(var)}\b", f"({le})", ce)
+                    if new_g:
+                        new_g = re.sub(rf"\b{re.escape(var)}\b", f"({le})", new_g)
+                    nxt.append((new_g, new_e))
+            cur = nxt
+            if len(cur) > 24:
+                return None
+        return cur
+
+    for stmt in stmts:
+        if stmt.startswith("if"):
+            if_m = re.fullmatch(r"if\s*\((.+?)\)\s*(?:\{\s*)?return\s+(.+?)(?:\s*\})?", stmt, re.DOTALL)
+            if not if_m:
+                return None
+            cond_py = _cpp_expr_to_py(if_m.group(1))
+            if not cond_py:
+                return None
+            ret_br = _substitute_locals(if_m.group(2))
+            if not ret_br:
+                return None
+            for rg, rexp in ret_br:
+                parts = neg_guards + [f"({cond_py})"] + ([f"({rg})"] if rg else [])
+                branches.append((" and ".join(parts), rexp))
+            neg_guards.append(f"(not ({cond_py}))")
+        elif stmt.startswith("return "):
+            rhs = stmt[len("return ") :].strip()
+            ret_br = _substitute_locals(rhs)
+            if not ret_br:
+                return None
+            for rg, rexp in ret_br:
+                parts = neg_guards + ([f"({rg})"] if rg else [])
+                branches.append((" and ".join(parts) if parts else None, rexp))
+        else:
+            decl_m = re.fullmatch(r"(?:const\s+)?(?:long\s+long|int)\s+([A-Za-z_]\w*)\s*=\s*(.+)", stmt)
+            if not decl_m:
+                return None
+            vname, vexpr = decl_m.group(1), decl_m.group(2)
+            l_br = _substitute_locals(vexpr)
+            if not l_br:
+                return None
+            local_subs[vname] = l_br
+    if not branches:
+        return None
+    return params, branches
+
+
+def _task_formal_property(spec: dict[str, Any], source: str | None = None) -> dict[str, Any] | None:
+    """Build a source-linked Z3 property for pure straight-line scalar integer tasks.
+
+    Returns None whenever no source is provided or the candidate uses loops/containers/
+    calls outside RestrictedIntegerAndBoundsIR-v1, ensuring UNSUPPORTED instead of tautologies.
     """
-    _ = spec
+    if not source or not source.strip():
+        return None
+    fn_name = str(spec.get("function_name") or "").strip()
+    if fn_name not in {
+        "add_values",
+        "subtract_values",
+        "minimum_value",
+        "maximum_value",
+        "clamp_value",
+        "interval_overlap_len",
+    }:
+        return None
+    extracted = _extract_cpp_scalar_branches(source, fn_name)
+    if extracted is None:
+        return None
+    params, branches = extracted
+    if "result" in params or len(branches) > 32:
+        return None
+    vars_with_result = [*params, "result"]
+    branch_assumptions = [
+        f"not ({guard}) or (result == ({expr}))" if guard else f"result == ({expr})"
+        for guard, expr in branches
+    ]
+
+    if fn_name == "add_values" and len(params) == 2:
+        a, b = params
+        return {
+            "requirement": f"{fn_name} matches integer sum",
+            "variable_names": vars_with_result,
+            "assumptions": branch_assumptions,
+            "property_expression": f"result == ({a} + {b})",
+            "negative_control_property": f"result == ({a} + {b} + 1)",
+        }
+    if fn_name == "subtract_values" and len(params) == 2:
+        a, b = params
+        return {
+            "requirement": f"{fn_name} matches integer difference",
+            "variable_names": vars_with_result,
+            "assumptions": branch_assumptions,
+            "property_expression": f"result == ({a} - {b})",
+            "negative_control_property": f"result == ({a} - {b} + 1)",
+        }
+    if fn_name == "minimum_value" and len(params) == 2:
+        a, b = params
+        return {
+            "requirement": f"{fn_name} returns minimum of two integers",
+            "variable_names": vars_with_result,
+            "assumptions": branch_assumptions,
+            "property_expression": f"result <= {a} and result <= {b} and (result == {a} or result == {b})",
+            "negative_control_property": f"result > {a} and result > {b}",
+        }
+    if fn_name == "maximum_value" and len(params) == 2:
+        a, b = params
+        return {
+            "requirement": f"{fn_name} returns maximum of two integers",
+            "variable_names": vars_with_result,
+            "assumptions": branch_assumptions,
+            "property_expression": f"result >= {a} and result >= {b} and (result == {a} or result == {b})",
+            "negative_control_property": f"result < {a} and result < {b}",
+        }
+    if fn_name == "clamp_value" and len(params) == 3:
+        v, lo, hi = params
+        return {
+            "requirement": f"{fn_name} clamps value within [lower, upper]",
+            "variable_names": vars_with_result,
+            "assumptions": [f"{lo} <= {hi}", *branch_assumptions],
+            "property_expression": f"{lo} <= result and result <= {hi} and (result == {v} or result == {lo} or result == {hi}) and ({v} < {lo} or {v} > {hi} or result == {v})",
+            "negative_control_property": f"result > {hi}",
+        }
+    if fn_name == "interval_overlap_len" and len(params) == 4:
+        a1, b1, a2, b2 = params
+        if "left_max" in params or "right_min" in params:
+            return None
+        return {
+            "requirement": f"{fn_name} computes non-negative overlap span or 0",
+            "variable_names": [*vars_with_result, "left_max", "right_min"],
+            "assumptions": [
+                *branch_assumptions,
+                f"({a1} >= {a2} and left_max == {a1}) or ({a1} < {a2} and left_max == {a2})",
+                f"({b1} <= {b2} and right_min == {b1}) or ({b1} > {b2} and right_min == {b2})",
+            ],
+            "property_expression": (
+                f"result >= 0 and "
+                f"(not ({a1} > {b1} or {a2} > {b2} or right_min <= left_max) or result == 0) and "
+                f"(not ({a1} <= {b1} and {a2} <= {b2} and right_min > left_max) or result == right_min - left_max)"
+            ),
+            "negative_control_property": "result < 0",
+        }
     return None
 
 
@@ -582,7 +912,7 @@ def _execute_adaptive_plan(
                 action_outcomes["ubsan"] = "UNSUPPORTED"
 
     if "z3" in selected_names:
-        formal = _task_formal_property(spec)
+        formal = _task_formal_property(spec, source=source)
         if formal is not None:
             z3_res = check_integer_property(
                 requirement=formal["requirement"],
@@ -648,10 +978,9 @@ def run_veribench_experiment_suite(
         else export_benchmarks_directory()
     )
     ot_eval = run_oracletrust_baseline_comparison()
-    sr_eval = compare_planner_strategies(budget_seconds=120.0, seed=seed)
-
     evaluator = SandboxEvaluator()
     try:
+        sr_eval = evaluator.compare_planner_strategies(budget_seconds=120.0, seed=seed)
         first_attempt: dict[str, dict[str, Any]] = {}
         for idx, task in enumerate(selected_tasks):
             tid = task["task_id"]
@@ -677,7 +1006,7 @@ def run_veribench_experiment_suite(
                 "spec_meta": spec_meta,
                 "spec_eval": spec_eval,
                 "spec_verif_s": spec_verif_s,
-                "probe_fixture": _build_contamination_probe(task),
+                "probe_fixture": _build_contamination_probe(task, seed=seed),
             }
 
         configs = [
@@ -875,7 +1204,7 @@ def run_veribench_experiment_suite(
                 observable_failure = (not compiled) or (visible_status not in {"PASS", "NOT_RUN"}) or ast_mismatch
                 if use_adaptive:
                     task_tools = {"compile", "static", "unit", "boundary", "asan", "ubsan"}
-                    if _task_formal_property(spec) is not None:
+                    if _task_formal_property(spec, source=init_code) is not None:
                         task_tools.add("z3")
                     plan = plan_verification(
                         source=init_code,
@@ -1033,8 +1362,18 @@ def run_veribench_experiment_suite(
             })
             per_task_records[cfg_name] = task_rows
 
+        try:
+            git_rev = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=str(PROJECT_ROOT), stderr=subprocess.DEVNULL, text=True, timeout=5
+            ).strip()
+        except (OSError, subprocess.SubprocessError):
+            git_rev = None
+
         result = {
             "benchmark": "VeriBench Leak-Free Empirical Suite (A-G Baselines, 5 Ablations, Blind OracleTrust, Real StrataRoute)",
+            "generated_at": datetime.now(UTC).isoformat(),
+            "git_commit": git_rev,
+            "probe_design_version": "v2_independent_seed",
             "methodology": {
                 "leakage_free": True,
                 "shared_repair_cache": False,

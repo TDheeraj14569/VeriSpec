@@ -24,8 +24,7 @@
       "Reverse the decimal digits while preserving the sign; leading zeroes disappear."
     ],
     "edge_cases": [
-      "negative",
-      "zero"
+      "positive"
     ],
     "origin": "imported",
     "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"

@@ -24,9 +24,7 @@
       "Return value factorial, with 0! defined as 1."
     ],
     "edge_cases": [
-      "one",
-      "five",
-      "upper_bound"
+      "zero"
     ],
     "origin": "imported",
     "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"

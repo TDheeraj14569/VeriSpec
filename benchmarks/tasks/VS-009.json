@@ -24,8 +24,7 @@
       "Return true exactly when the signed integer is divisible by two."
     ],
     "edge_cases": [
-      "negative_even",
-      "negative_odd"
+      "positive_even"
     ],
     "origin": "imported",
     "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"

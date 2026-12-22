@@ -261,6 +261,12 @@ def minimize_test_case(
             break
     was_reduced = current != original
     status = "BUDGET_EXHAUSTED" if budget_exhausted else ("REDUCED" if was_reduced else "UNCHANGED")
+    expected_recomputed = recompute_expected is not None
+    if was_reduced and not expected_recomputed and failure_class != "runtime_failure":
+        # Never keep a stale expected value from the unreduced original input when reducing assertion inputs without an oracle.
+        current["original_expected"] = original.get("expected")
+        current["expected"] = None
+        current["expected_unknown"] = True
     return {
         "status": status,
         "budget_exhausted": budget_exhausted,
@@ -269,14 +275,20 @@ def minimize_test_case(
         "reduced_case": current,
         "attempts": attempts,
         "failure_class": failure_class,
-        "oracle_mode": "dynamic_recomputed_expected" if recompute_expected is not None else (
-            "crash_invariant" if failure_class == "runtime_failure" else "fixed_expected_snapshot"
+        "oracle_mode": "dynamic_recomputed_expected" if expected_recomputed else (
+            "crash_invariant" if failure_class == "runtime_failure" else (
+                "expected_unknown_unrecomputed" if was_reduced else "fixed_expected_snapshot"
+            )
         ),
         "method": "ddmin+value_shrink" if used_ddmin else "value_shrink",
         "elapsed_seconds": time.perf_counter() - started,
         "minimality": (
             "Minimization halted before exhausting shrink candidates (attempt_budget or deadline reached); partial witness retained without minimality guarantee."
             if budget_exhausted
-            else "Verified delta-debugged reduction (re-probed after every step); 1-minimality verified across generated shrink candidates."
+            else (
+                "Arguments minimized against failure class without an independent expected-output oracle; reduced_case['expected'] marked unknown."
+                if (was_reduced and not expected_recomputed and failure_class != "runtime_failure")
+                else "Verified delta-debugged reduction (re-probed after every step); 1-minimality verified across generated shrink candidates."
+            )
         ),
     }

@@ -583,8 +583,10 @@ extern "C" int LLVMFuzzerTestOneInput(const unsigned char *data, std::size_t siz
         self.assertNotIn("root:x:0:0", str(ast_pwd.get("diagnostics") or ""))
 
         # 5. Native C++17 indexer handles digit separators and skips return/throw false positives
-        native_bin = Path(__file__).parents[1] / "build" / "linux" / "native" / "indexer" / "verispec-indexer"
-        if native_bin.is_file():
+        env_native = os.getenv("VERISPEC_NATIVE_INDEXER", "").strip()
+        native_bin = Path(env_native) if env_native else (Path(__file__).parents[1] / "build" / "linux" / "native" / "indexer" / "verispec-indexer")
+        native_src = Path(__file__).parents[1] / "native" / "indexer" / "main.cpp"
+        if native_bin.is_file() and (not native_src.is_file() or native_bin.stat().st_mtime >= native_src.stat().st_mtime):
             with tempfile.TemporaryDirectory() as idir:
                 cpp_p = Path(idir) / "lex_edge.cpp"
                 cpp_p.write_text(
@@ -602,6 +604,16 @@ extern "C" int LLVMFuzzerTestOneInput(const unsigned char *data, std::size_t siz
                 self.assertIn("helper", names)
                 # 'helper' appears once as declaration, NOT repeated from return/throw
                 self.assertEqual(names.count("helper"), 1)
+
+        # 6. Unused /usr/local is absent inside /usr and ThreadSanitizer executes cleanly without RLIMIT_AS conflict
+        from verispec.sandbox import verify_cpp_sanitized
+
+        usr_local_res = verify_cpp('#include <unistd.h>\nint main(){return access("/usr/local", F_OK) == 0 ? 1 : 0;}\n')
+        self.assertEqual(usr_local_res["status"], "PASS", usr_local_res)
+        tsan_res = verify_cpp_sanitized(
+            "int main(){volatile int x=0;return x;}\n", "thread", timeout_seconds=25, run_seconds=8
+        )
+        self.assertEqual(tsan_res["status"], "PASS", tsan_res)
 
 
 if __name__ == "__main__":

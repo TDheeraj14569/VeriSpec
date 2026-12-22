@@ -43,6 +43,9 @@ _GGML_TYPE_SPECS: dict[int, tuple[int, int]] = {
     28: (1, 8),     # F64
     29: (256, 56),  # IQ1_M
     30: (1, 2),     # BF16
+    34: (256, 54),  # TQ1_0
+    35: (256, 66),  # TQ2_0
+    39: (32, 17),   # MXFP4
 }
 
 # GGUF value types per upstream ggml GGUF v2/v3 specification.
@@ -139,11 +142,18 @@ def inspect_gguf_file(path: str | Path) -> dict[str, Any]:
                 return {"compatible": False, "reason": f"Unsupported GGUF format version {version}; expected v2 or v3.",
                         "path": str(target), "version": version, "size_bytes": file_size}
             metadata: dict[str, Any] = {}
+            metadata_types: dict[str, int] = {}
+            seen_meta_keys: set[str] = set()
             wanted_prefixes = ("general.", "tokenizer.ggml.model", "tokenizer.ggml.pre")
             inspected_kv = min(kv_count, _MAX_KV_SCAN)
             scan_complete = kv_count <= _MAX_KV_SCAN
             for _ in range(inspected_kv):
                 key = _read_str(stream, file_size=file_size, capture=True) or ""
+                if not key or "\x00" in key:
+                    raise ValueError(f"Invalid empty or NUL-containing GGUF metadata key: {key!r}")
+                if key in seen_meta_keys:
+                    raise ValueError(f"Duplicate GGUF metadata key: {key!r}")
+                seen_meta_keys.add(key)
                 (value_type,) = struct.unpack("<I", _read_exact(stream, 4))
                 want = key.startswith(wanted_prefixes) or key.endswith(
                     (".context_length", ".embedding_length", ".block_count", ".head_count")
@@ -151,49 +161,91 @@ def inspect_gguf_file(path: str | Path) -> dict[str, Any]:
                 value = _skip_or_read_value(stream, value_type, file_size=file_size, capture=want)
                 if want:
                     metadata[key] = value
+                    metadata_types[key] = value_type
             raw_align = metadata.get("general.alignment", 32)
-            if type(raw_align) is not int or raw_align <= 0 or (raw_align & (raw_align - 1)) != 0:
+            if "general.alignment" in metadata and metadata_types.get("general.alignment") != 4:
+                raise ValueError(
+                    f"Invalid GGUF general.alignment type {metadata_types.get('general.alignment')}; expected UINT32 (4)."
+                )
+            if type(raw_align) is not int or raw_align < 8 or (raw_align & (raw_align - 1)) != 0:
                 raise ValueError(f"Invalid GGUF general.alignment value: {raw_align!r}")
-            tensor_records: list[tuple[int, int, int]] = []
+            tensor_records: list[tuple[str, tuple[int, ...], int, int]] = []
+            seen_tensor_names: set[str] = set()
             tensor_table_scanned = False
             if scan_complete and tensor_count > 0:
                 if tensor_count > _MAX_TENSOR_SCAN:
                     raise ValueError(f"GGUF tensor count {tensor_count} exceeds bounded scan limit {_MAX_TENSOR_SCAN}.")
                 for _ in range(tensor_count):
                     t_name = _read_str(stream, file_size=file_size, capture=True) or ""
-                    if not t_name:
-                        raise ValueError("Empty GGUF tensor name.")
+                    if not t_name or "\x00" in t_name:
+                        raise ValueError("Empty or NUL-containing GGUF tensor name.")
+                    if t_name in seen_tensor_names:
+                        raise ValueError(f"Duplicate GGUF tensor name: {t_name!r}.")
+                    seen_tensor_names.add(t_name)
                     (n_dims,) = struct.unpack("<I", _read_exact(stream, 4))
-                    if n_dims == 0 or n_dims > 8:
-                        raise ValueError(f"Invalid GGUF tensor dimension count {n_dims} for {t_name!r}.")
+                    if n_dims == 0 or n_dims > 4:
+                        raise ValueError(f"Invalid GGUF tensor dimension count {n_dims} for {t_name!r} (expected 1..4).")
                     dims = struct.unpack(f"<{n_dims}Q", _read_exact(stream, 8 * n_dims))
                     if any(d <= 0 for d in dims):
                         raise ValueError(f"Invalid zero/negative dimension in GGUF tensor {t_name!r}.")
                     ggml_type, offset = struct.unpack("<IQ", _read_exact(stream, 12))
-                    n_elems = 1
-                    for d in dims:
-                        n_elems *= d
-                    tensor_records.append((n_elems, ggml_type, offset))
+                    tensor_records.append((t_name, tuple(int(d) for d in dims), ggml_type, offset))
                 tensor_table_scanned = True
             tensor_info_end = stream.tell()
         rem_align = tensor_info_end % raw_align
         tensor_data_offset = tensor_info_end + (raw_align - rem_align if rem_align else 0)
         tensor_payload_valid = False
+        unsupported_types: list[int] = []
+        tensor_table_status = "INCOMPLETE"
         if tensor_table_scanned and tensor_data_offset <= file_size:
-            tensor_payload_valid = True
-            for n_elems, ggml_type, rel_offset in tensor_records:
+            expected_rel_offset = 0
+            saw_gap_unknown = False
+            for t_name, dims, ggml_type, rel_offset in tensor_records:
+                if rel_offset % raw_align != 0:
+                    raise ValueError(
+                        f"GGUF tensor {t_name!r} offset {rel_offset} is not aligned to general.alignment={raw_align}."
+                    )
                 if tensor_data_offset + rel_offset >= file_size:
-                    tensor_payload_valid = False
-                    break
+                    raise ValueError(f"GGUF tensor {t_name!r} offset {rel_offset} exceeds file size {file_size}.")
                 spec = _GGML_TYPE_SPECS.get(ggml_type)
-                if spec is not None:
-                    blck, tsz = spec
-                    min_bytes = ((n_elems + blck - 1) // blck) * tsz
-                    if tensor_data_offset + rel_offset + min_bytes > file_size:
-                        tensor_payload_valid = False
-                        break
-            if not tensor_payload_valid:
-                raise ValueError("GGUF tensor data offsets or payload exceed file size.")
+                if spec is None:
+                    if rel_offset < expected_rel_offset:
+                        raise ValueError(
+                            f"GGUF tensor {t_name!r} offset {rel_offset} overlaps prior tensor ending before {expected_rel_offset}."
+                        )
+                    unsupported_types.append(ggml_type)
+                    saw_gap_unknown = True
+                    continue
+                blck, tsz = spec
+                if blck > 1 and (dims[0] % blck) != 0:
+                    raise ValueError(
+                        f"GGUF tensor {t_name!r} first dimension {dims[0]} is not divisible by block size {blck}."
+                    )
+                if not saw_gap_unknown and rel_offset != expected_rel_offset:
+                    raise ValueError(
+                        f"GGUF tensor {t_name!r} offset {rel_offset} does not match expected aligned offset {expected_rel_offset}."
+                    )
+                if rel_offset < expected_rel_offset:
+                    raise ValueError(
+                        f"GGUF tensor {t_name!r} offset {rel_offset} overlaps prior tensor region before {expected_rel_offset}."
+                    )
+                outer_elems = 1
+                for d in dims[1:]:
+                    outer_elems *= d
+                row_bytes = (dims[0] // blck) * tsz if blck > 1 else dims[0] * tsz
+                tensor_bytes = row_bytes * outer_elems
+                if tensor_data_offset + rel_offset + tensor_bytes > file_size:
+                    raise ValueError(f"GGUF tensor {t_name!r} payload exceeds file size {file_size}.")
+                padded_span = ((tensor_bytes + raw_align - 1) // raw_align) * raw_align
+                expected_rel_offset = rel_offset + padded_span
+            if unsupported_types:
+                tensor_payload_valid = False
+                tensor_table_status = "UNSUPPORTED_TENSOR_TYPE"
+            else:
+                tensor_payload_valid = True
+                tensor_table_status = "VALID"
+        elif tensor_table_scanned and tensor_data_offset > file_size:
+            raise ValueError("GGUF tensor data section begins past end of file.")
 
         architecture = metadata.get("general.architecture")
         context_length = metadata.get(f"{architecture}.context_length") if architecture else None
@@ -233,13 +285,23 @@ def inspect_gguf_file(path: str | Path) -> dict[str, Any]:
                 "license": metadata.get("general.license"),
             }
         metadata_complete = not bool(missing_meta) and isinstance(architecture, str) and isinstance(tokenizer_model, str) and valid_context_len
-        inference_ready = bool(metadata_complete and tensor_count > 0 and tensor_payload_valid)
+        inference_ready = bool(metadata_complete and tensor_count > 0 and tensor_payload_valid and not unsupported_types)
+        validation_status = (
+            "INFERENCE_READY" if inference_ready
+            else "UNSUPPORTED_TENSOR_TYPE" if unsupported_types
+            else "INSUFFICIENT_METADATA" if not metadata_complete
+            else "INVALID_TENSOR_LAYOUT" if tensor_count <= 0 or not tensor_payload_valid
+            else "FORMAT_VALID"
+        )
         out: dict[str, Any] = {
             "compatible": True,
             "format_valid": True,
             "metadata_complete": metadata_complete,
             "inference_ready": inference_ready,
-            "tensor_table_valid": bool(tensor_count > 0 and tensor_payload_valid),
+            "tensor_table_valid": bool(tensor_count > 0 and tensor_payload_valid and not unsupported_types),
+            "tensor_table_status": tensor_table_status,
+            "validation_status": validation_status,
+            "unsupported_tensor_types": sorted(set(unsupported_types)),
             "tensor_data_offset": tensor_data_offset if tensor_table_scanned else None,
             "metadata_status": "INSUFFICIENT_METADATA" if not metadata_complete else "COMPLETE",
             "missing_metadata": missing_meta,
@@ -260,9 +322,16 @@ def inspect_gguf_file(path: str | Path) -> dict[str, Any]:
             "trained_context_length": context_length if valid_context_len else None,
             "metadata": metadata,
         }
-        if metadata_complete and tensor_count == 0:
+        if unsupported_types:
+            out["reason"] = (
+                f"GGUF tensor validation incomplete: unsupported/unknown GGML tensor type ID(s) "
+                f"{sorted(set(unsupported_types))}; cannot verify payload sizing."
+            )
+        elif metadata_complete and tensor_count == 0:
             out["reason"] = "GGUF contains zero tensors; metadata is complete but file is not inference-ready."
         return out
     except (OSError, ValueError, struct.error) as exc:
         return {"compatible": False, "format_valid": False, "metadata_complete": False, "inference_ready": False,
-                "tensor_table_valid": False, "reason": f"Invalid or unreadable GGUF file ({exc}).", "path": str(target)}
+                "tensor_table_valid": False, "tensor_table_status": "INVALID_TENSOR_LAYOUT",
+                "validation_status": "INVALID_TENSOR_LAYOUT",
+                "reason": f"Invalid or unreadable GGUF file ({exc}).", "path": str(target)}

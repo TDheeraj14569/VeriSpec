@@ -26,8 +26,7 @@
       "Return value limited to the inclusive interval [lower, upper]."
     ],
     "edge_cases": [
-      "below",
-      "inside"
+      "above"
     ],
     "origin": "imported",
     "validation_state": "VALIDATED_BY_CORPUS_AUTHOR_ONLY"

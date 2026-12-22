@@ -81,8 +81,10 @@ jobs:
                   leak.append(p.name)
           assert not leak, f"Held-out leakage in public task specs: {leak}"
           bad_ui = []
-          for scan_root in ("frontend/src", "docs"):
-              for f in pathlib.Path(scan_root).rglob("*"):
+          for scan_root in ("frontend/src", "docs", "tests", "README.md"):
+              root_path = pathlib.Path(scan_root)
+              files = [root_path] if root_path.is_file() else list(root_path.rglob("*"))
+              for f in files:
                   if f.is_file():
                       t = f.read_text(encoding="utf-8", errors="ignore")
                       if re.search(r"EchoTrace|btn-violet", t, re.IGNORECASE):
@@ -110,6 +112,9 @@ jobs:
             export VERISPEC_REQUIRE_SANDBOX_TESTS=1
           fi
           test -x build/linux/native/indexer/verispec-indexer && test -x build/linux/native/ast_lock/verispec-ast-lock
+          export VERISPEC_NATIVE_INDEXER="$(pwd)/build/linux/native/indexer/verispec-indexer"
+          export VERISPEC_AST_LOCK_BIN="$(pwd)/build/linux/native/ast_lock/verispec-ast-lock"
+          export VERISPEC_REQUIRE_NATIVE_TESTS=1
           pytest -q -rs tests
           python -m verispec.benchmark_validation
           python -m verispec bench-oracletrust
@@ -229,6 +234,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             ctest --test-dir build-mingw --output-on-failure
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            "VERISPEC_NATIVE_INDEXER=$((Get-Location).Path)/build-mingw/native/indexer/verispec-indexer.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            "VERISPEC_REQUIRE_NATIVE_TESTS=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           } else {
             cmake -S . -B build-win -DVERISPEC_BUILD_AST_LOCK=OFF
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -236,6 +243,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             ctest --test-dir build-win -C Release --output-on-failure
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            "VERISPEC_NATIVE_INDEXER=$((Get-Location).Path)/build-win/native/indexer/Release/verispec-indexer.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            "VERISPEC_REQUIRE_NATIVE_TESTS=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           }
 
       - name: Run Windows unittest suite

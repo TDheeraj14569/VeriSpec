@@ -117,12 +117,24 @@ class PlannerAndStorageTests(unittest.TestCase):
             self.assertEqual(result["file_count"], 1)
 
     def test_repo_index_integrates_native_lexical_fallback_when_built(self):
-        if platform.system() == "Windows":
+        env_bin = os.getenv("VERISPEC_NATIVE_INDEXER", "").strip()
+        if env_bin:
+            binary = Path(env_bin)
+        elif platform.system() == "Windows":
             binary = Path(__file__).parents[1] / "build-mingw" / "native" / "indexer" / "verispec-indexer.exe"
+            if not binary.is_file():
+                alt = Path(__file__).parents[1] / "build-win" / "native" / "indexer" / "Release" / "verispec-indexer.exe"
+                if alt.is_file():
+                    binary = alt
         else:
             binary = Path(__file__).parents[1] / "build" / "linux" / "native" / "indexer" / "verispec-indexer"
         if not binary.is_file():
-            self.skipTest("native indexer has not been built in this checkout")
+            if os.getenv("VERISPEC_REQUIRE_NATIVE_TESTS", "").strip().lower() in {"1", "true", "yes"}:
+                self.fail(f"Expected built native indexer at {binary} when VERISPEC_REQUIRE_NATIVE_TESTS=1.")
+            self.skipTest(f"native indexer has not been built at {binary}")
+        src_main = Path(__file__).parents[1] / "native" / "indexer" / "main.cpp"
+        if src_main.is_file() and binary.stat().st_mtime < src_main.stat().st_mtime:
+            self.skipTest(f"native indexer at {binary} is older than {src_main}; rebuild native targets.")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "sample.cpp").write_text("int twice(int n) { return n * 2; }\n")

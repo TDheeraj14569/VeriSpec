@@ -5,21 +5,21 @@
 <rect x="300" y="54" width="301" height="22" rx="3" fill="#58a6ff"/>
 <text x="611" y="70" fill="#ededed" font-family="monospace" font-size="12">70.0%</text>
 <text x="20" y="106" fill="#a1a1aa" font-family="monospace" font-size="12">B spec extraction</text>
-<rect x="300" y="90" width="344" height="22" rx="3" fill="#58a6ff"/>
-<text x="654" y="106" fill="#ededed" font-family="monospace" font-size="12">80.0%</text>
+<rect x="300" y="90" width="365" height="22" rx="3" fill="#58a6ff"/>
+<text x="675" y="106" fill="#ededed" font-family="monospace" font-size="12">85.0%</text>
 <text x="20" y="142" fill="#a1a1aa" font-family="monospace" font-size="12">C compiler feedback</text>
-<rect x="300" y="126" width="365" height="22" rx="3" fill="#58a6ff"/>
-<text x="675" y="142" fill="#ededed" font-family="monospace" font-size="12">85.0%</text>
+<rect x="300" y="126" width="387" height="22" rx="3" fill="#58a6ff"/>
+<text x="697" y="142" fill="#ededed" font-family="monospace" font-size="12">90.0%</text>
 <text x="20" y="178" fill="#a1a1aa" font-family="monospace" font-size="12">D ordinary tests</text>
-<rect x="300" y="162" width="365" height="22" rx="3" fill="#58a6ff"/>
-<text x="675" y="178" fill="#ededed" font-family="monospace" font-size="12">85.0%</text>
+<rect x="300" y="162" width="387" height="22" rx="3" fill="#58a6ff"/>
+<text x="697" y="178" fill="#ededed" font-family="monospace" font-size="12">90.0%</text>
 <text x="20" y="214" fill="#a1a1aa" font-family="monospace" font-size="12">E oracletrust</text>
-<rect x="300" y="198" width="365" height="22" rx="3" fill="#58a6ff"/>
-<text x="675" y="214" fill="#ededed" font-family="monospace" font-size="12">85.0%</text>
+<rect x="300" y="198" width="387" height="22" rx="3" fill="#58a6ff"/>
+<text x="697" y="214" fill="#ededed" font-family="monospace" font-size="12">90.0%</text>
 <text x="20" y="250" fill="#a1a1aa" font-family="monospace" font-size="12">F adaptive verification</text>
-<rect x="300" y="234" width="344" height="22" rx="3" fill="#58a6ff"/>
-<text x="654" y="250" fill="#ededed" font-family="monospace" font-size="12">80.0%</text>
+<rect x="300" y="234" width="365" height="22" rx="3" fill="#58a6ff"/>
+<text x="675" y="250" fill="#ededed" font-family="monospace" font-size="12">85.0%</text>
 <text x="20" y="286" fill="#a1a1aa" font-family="monospace" font-size="12">G complete system</text>
-<rect x="300" y="270" width="365" height="22" rx="3" fill="#58a6ff"/>
-<text x="675" y="286" fill="#ededed" font-family="monospace" font-size="12">85.0%</text>
+<rect x="300" y="270" width="408" height="22" rx="3" fill="#58a6ff"/>
+<text x="718" y="286" fill="#ededed" font-family="monospace" font-size="12">95.0%</text>
 </svg>

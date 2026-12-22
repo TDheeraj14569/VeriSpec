@@ -26,8 +26,8 @@
       "min(a, b) <= result <= max(a, b)"
     ],
     "edge_cases": [
-      "a = 2000000000, b = 2000000000",
-      "a = 0, b = 1"
+      "near-INT_MAX inputs without sum overflow",
+      "adjacent integers where floor rounding applies"
     ],
     "origin": "user",
     "validation_state": "VALIDATED"
