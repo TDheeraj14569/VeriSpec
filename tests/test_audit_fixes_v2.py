@@ -193,8 +193,22 @@ class AuditDeepEngineRegressionTests(unittest.TestCase):
     def test_inference_enforces_wall_clock_deadline_on_slow_trickle(self):
         class _TrickleHandler(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                if length > 0:
+                    _ = self.rfile.read(length)
+                if self.path == "/tokenize":
+                    tok_body = b'{"tokens":[1,2]}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(tok_body)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(tok_body)
+                    self.wfile.flush()
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Connection", "close")
                 self.end_headers()
                 try:
                     for i in range(15):
@@ -611,6 +625,19 @@ class AuditDeepEngineRegressionTests(unittest.TestCase):
                 return
 
             def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                if length > 0:
+                    _ = self.rfile.read(length)
+                if self.path == "/tokenize":
+                    tok_body = b'{"tokens":[1]}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(tok_body)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(tok_body)
+                    self.wfile.flush()
+                    return
                 if self.mode == "missing_done":
                     body = b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
                 elif self.mode == "non_dict":
@@ -619,8 +646,11 @@ class AuditDeepEngineRegressionTests(unittest.TestCase):
                     body = b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n'
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
                 self.end_headers()
                 self.wfile.write(body)
+                self.wfile.flush()
 
         with socketserver.TCPServer(("127.0.0.1", 0), _StreamHandler) as httpd:
             port = httpd.server_address[1]
