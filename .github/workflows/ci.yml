@@ -31,7 +31,9 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements.lock
+          cache-dependency-path: |
+            requirements.lock
+            requirements-dev.txt
 
       - name: Install C++17, LLVM/Clang LibTooling & Bubblewrap toolchains
         run: |
@@ -79,11 +81,12 @@ jobs:
                   leak.append(p.name)
           assert not leak, f"Held-out leakage in public task specs: {leak}"
           bad_ui = []
-          for f in pathlib.Path("frontend/src").rglob("*"):
-              if f.is_file():
-                  t = f.read_text(encoding="utf-8", errors="ignore")
-                  if re.search(r"EchoTrace|btn-violet", t, re.IGNORECASE):
-                      bad_ui.append(str(f))
+          for scan_root in ("frontend/src", "docs"):
+              for f in pathlib.Path(scan_root).rglob("*"):
+                  if f.is_file():
+                      t = f.read_text(encoding="utf-8", errors="ignore")
+                      if re.search(r"EchoTrace|btn-violet", t, re.IGNORECASE):
+                          bad_ui.append(str(f))
           assert not bad_ui, f"Forbidden stale brand/class in: {bad_ui}"
           bad_paths = []
           path_pat = re.compile(r"(?:/home/|/Users/|[A-Za-z]:\\Users\\)(?!user\b|runner\b|ubuntu\b|example\b)[A-Za-z0-9._-]+")
@@ -153,7 +156,9 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements.lock
+          cache-dependency-path: |
+            requirements.lock
+            requirements-dev.txt
 
       - name: Install pinned Python dependencies
         run: |
@@ -338,7 +343,9 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements.lock
+          cache-dependency-path: |
+            requirements.lock
+            requirements-dev.txt
 
       - name: Set up Node.js
         uses: actions/setup-node@v4

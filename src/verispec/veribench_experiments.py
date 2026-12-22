@@ -929,12 +929,15 @@ def run_veribench_experiment_suite(
                     )
                     rep = rep_bundle["repair"]
                     repair_status = rep.get("status")
+                    repair_gen_s = 0.0
                     for m in rep_bundle["gen_metrics"]:
                         if isinstance(m.get("elapsed_seconds"), (int, float)):
-                            gen_s += float(m["elapsed_seconds"])
+                            gen_el = float(m["elapsed_seconds"])
+                            gen_s += gen_el
+                            repair_gen_s += gen_el
                         if isinstance(m.get("tokens_per_second"), (int, float)):
                             tps_vals.append(float(m["tokens_per_second"]))
-                    verif_s += float(rep.get("elapsed_seconds") or 0.0)
+                    verif_s += max(0.0, float(rep.get("elapsed_seconds") or 0.0) - repair_gen_s)
                     cand_src = rep.get("final_source_code") or init_code
                     if cand_src != init_code:
                         final_src = cand_src

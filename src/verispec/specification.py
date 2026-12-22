@@ -275,7 +275,10 @@ def build_spec(payload: SpecCreate) -> tuple[Specification, list[str]]:
     unresolved_ambiguities = [
         item for item in raw_ambiguities
         if item.casefold() not in confirmed_map
-        and not any(k in item.casefold() for k in confirmed_map)
+        and not any(
+            len(k) >= 4 and re.search(rf"\b{re.escape(k)}\b", item.casefold())
+            for k in confirmed_map
+        )
     ]
     data["ambiguity_items"] = unresolved_ambiguities
     canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)

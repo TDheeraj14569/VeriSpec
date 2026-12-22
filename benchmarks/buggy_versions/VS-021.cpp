@@ -6,4 +6,4 @@
 #include <numeric>
 #include <string>
 #include <vector>
-int days_in_month(int year,int month){static const int days[]={31,28,31,30,31,30,31,31,30,31,30,31};return days[month-1];}
+int days_in_month(int year,int month){(void)year;static const int days[]={31,28,31,30,31,30,31,31,30,31,30,31};return days[month-1];}

@@ -84,7 +84,7 @@ Validated target: x86_64 Ubuntu 26.04 LTS, including Ubuntu on WSL2. The host OS
 1. Extract the archive and enter the `verispec-offline-linux-v1` directory.
 2. Run `./scripts/install-offline-linux.sh`.
 3. Run `./scripts/verify-offline-linux.sh` for the full Linux test suite and corpus checks.
-4. Run `./scripts/run-offline-linux.sh`, open `http://127.0.0.1:8000`, and use **Load model**.
+4. Run `./scripts/run-offline-linux.sh`, open `http://127.0.0.1:8000`, and use **Load LLM**.
 
 `SHA256SUMS` covers every bundled file other than itself. It detects accidental corruption; it is not a digital signature or publisher identity proof. Third-party Python package license metadata remains inside each wheel. See `docs/DEPENDENCIES.md`, `licenses/`, and the bundled model/runtime notices before redistribution.
 EOF

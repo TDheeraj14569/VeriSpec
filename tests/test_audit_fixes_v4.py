@@ -430,6 +430,105 @@ class AuditFixesV4Tests(unittest.TestCase):
         )
         self.assertEqual(rep_to["status"], "TIMEOUT")
 
+    def test_round5_audit_regressions(self) -> None:
+        from verispec import cli
+        from verispec.hardware import _detect_compilers_and_tools
+        from verispec.repair import FORBIDDEN_UNSAFE_PATTERNS, bounded_repair
+        from verispec.schemas import SpecCreate
+        from verispec.specification import build_spec
+        from verispec.veribench_validation_split import build_validation_tasks
+
+        # 1. repair.FORBIDDEN_UNSAFE_PATTERNS blocks full exec*/fexecve/posix_spawn* family
+        for unsafe_call in ("execl", "execlp", "execle", "execv", "execvp", "execve", "execvpe", "fexecve", "posix_spawn", "posix_spawnp"):
+            snippet = f"int f() {{ {unsafe_call}(nullptr); return 0; }}"
+            self.assertTrue(
+                any(pat.search(snippet) for pat, _msg in FORBIDDEN_UNSAFE_PATTERNS),
+                f"Expected forbidden unsafe pattern match for {unsafe_call}",
+            )
+            rep_blk = bounded_repair(
+                specification={"function_name": "f", "content_hash": "f" * 64},
+                source="int f() { return 1; }",
+                max_attempts=1,
+                test_candidate=lambda s: {"status": "PASS" if "return 0" in s else "FAILED", "case_results": []},
+                generate_candidate=lambda _s, _f, _a, sc=snippet: {"source_code": sc},
+            )
+            self.assertNotEqual(rep_blk["status"], "REPAIRED")
+        benign = "int f() { int my_posix_spawner_flag = 1; return my_posix_spawner_flag; }"
+        self.assertFalse(any(pat.search(benign) for pat, _msg in FORBIDDEN_UNSAFE_PATTERNS))
+
+        # 2. specification short key "in" must not dismiss unrelated ambiguities
+        spec_short, _issues = build_spec(SpecCreate(
+            title="overflow_check",
+            description="Clamp signed integer input.",
+            function_name="clamp_v",
+            parameter_types=["int"],
+            return_type="int",
+            ambiguity_items=["integer overflow handling", "empty buffer fallback"],
+            user_confirmed_decisions=["in: exact value"],
+        ))
+        self.assertIn("integer overflow handling", spec_short.ambiguity_items)
+        spec_resolved, _ = build_spec(SpecCreate(
+            title="overflow_check",
+            description="Clamp signed integer input.",
+            function_name="clamp_v",
+            parameter_types=["int"],
+            return_type="int",
+            ambiguity_items=["integer overflow handling"],
+            user_confirmed_decisions=["integer overflow handling: clamp to bounds"],
+        ))
+        self.assertNotIn("integer overflow handling", spec_resolved.ambiguity_items)
+
+        # 3. cli.main("proofcraft") rejects legacy VERIFIED_FOR_PROPERTY status
+        with mock.patch("verispec.cli.check_integer_property", return_value={"status": "VERIFIED_FOR_PROPERTY"}):
+            rc_legacy = cli.main(["proofcraft", "--requirement", "pos", "--property", "x > 0", "--vars", "x"])
+        self.assertEqual(rc_legacy, 1)
+        with mock.patch("verispec.cli.check_integer_property", return_value={"status": "VERIFIED_FOR_SPECIFIED_PROPERTY"}):
+            rc_ok = cli.main(["proofcraft", "--requirement", "pos", "--property", "x > 0", "--vars", "x"])
+        self.assertEqual(rc_ok, 0)
+
+        # 4. validation split includes <cstddef> whenever std::size_t is used
+        for vtask in build_validation_tasks():
+            for field in ("corrected_source", "known_buggy_source"):
+                code_txt = str(vtask.get(field) or "")
+                if "std::size_t" in code_txt:
+                    self.assertIn("#include <cstddef>", code_txt, f"{vtask['task_id']} {field} missing <cstddef>")
+
+        # 5. hardware detection updates when shutil.which changes (no stale process cache)
+        with mock.patch("verispec.hardware.shutil.which", return_value=None):
+            tools_none = _detect_compilers_and_tools()
+        self.assertIsNone(tools_none["cmake"])
+        with mock.patch("verispec.hardware.shutil.which", return_value="/usr/bin/fake"), \
+             mock.patch("verispec.hardware._probe_tool_version_cached", return_value="fake-tool 1.0"):
+            tools_some = _detect_compilers_and_tools()
+        self.assertEqual(tools_some["cmake"], "fake-tool 1.0")
+
+        # 6. GET /api/v1/benchmarks/report handles missing, dir, and corrupt JSON safely
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            app = create_app(tmp_path / "db.sqlite3")
+            client = TestClient(app)
+
+            with mock.patch.dict(os.environ, {"VERISPEC_BENCHMARK_REPORT": str(tmp_path / "missing.json")}):
+                r_miss = client.get("/api/v1/benchmarks/report")
+            self.assertEqual(r_miss.status_code, 200)
+            self.assertEqual(r_miss.json()["status"], "NOT_RUN")
+
+            with mock.patch.dict(os.environ, {"VERISPEC_BENCHMARK_REPORT": str(tmp_path)}):
+                r_dir = client.get("/api/v1/benchmarks/report")
+            self.assertEqual(r_dir.status_code, 400)
+
+            bad_json = tmp_path / "corrupt.json"
+            bad_json.write_text("{not-json", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"VERISPEC_BENCHMARK_REPORT": str(bad_json)}):
+                r_bad = client.get("/api/v1/benchmarks/report")
+            self.assertEqual(r_bad.status_code, 422)
+
+            arr_json = tmp_path / "list.json"
+            arr_json.write_text("[1, 2]", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"VERISPEC_BENCHMARK_REPORT": str(arr_json)}):
+                r_arr = client.get("/api/v1/benchmarks/report")
+            self.assertEqual(r_arr.status_code, 422)
+
 
 if __name__ == "__main__":
     unittest.main()

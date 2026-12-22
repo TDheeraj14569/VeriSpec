@@ -129,8 +129,14 @@ export const api = {
   repoContext: (repoId: string, query: string) =>
     requestJson<any>(`/api/v1/repositories/${encodeURIComponent(repoId)}/context`, { method: 'POST', body: JSON.stringify({ query }) }),
 
-  verifyCpp: (source: string, timeoutSeconds = 20) =>
-    requestJson<any>('/api/v1/verification/cpp', { method: 'POST', body: JSON.stringify({ source, timeout_seconds: timeoutSeconds }) }),
+  verifyCpp: async (source: string, timeoutSeconds = 20) => {
+    const payload = await requestJson<any>('/api/v1/verification/cpp', { method: 'POST', body: JSON.stringify({ source, timeout_seconds: timeoutSeconds }) });
+    const inner = payload?.result && typeof payload.result === 'object' ? payload.result : payload;
+    return {
+      ...inner,
+      ...(payload?.scope && !inner?.scope ? { scope: payload.scope } : {}),
+    };
+  },
   verifyStatic: (source: string) =>
     requestJson<any>('/api/v1/verification/static', { method: 'POST', body: JSON.stringify({ source, timeout_seconds: 20 }) }),
   verifySanitizer: (source: string, sanitizer: 'address' | 'undefined' | 'thread') =>
@@ -185,8 +191,21 @@ export const api = {
 
   stratarouteCompare: (budgetSeconds = 120) =>
     requestJson<any>(`/api/v1/strataroute/compare?budget_seconds=${budgetSeconds}`, { method: 'POST' }),
-  listReceipts: () => requestJson<any>('/api/v1/receipts'),
-  getReceipt: (receiptId: string) => requestJson<any>(`/api/v1/receipts/${encodeURIComponent(receiptId)}`),
+  listReceipts: async () => {
+    const payload = await requestJson<any>('/api/v1/receipts');
+    const receipts = Array.isArray(payload?.receipts)
+      ? payload.receipts.map((r: any) => {
+          const id = String(r?.id || r?.receipt_id || '');
+          return { ...r, id, receipt_id: String(r?.receipt_id || id) };
+        })
+      : [];
+    return { ...payload, receipts };
+  },
+  getReceipt: async (receiptId: string) => {
+    const r = await requestJson<any>(`/api/v1/receipts/${encodeURIComponent(receiptId)}`);
+    const id = String(r?.id || r?.receipt_id || receiptId || '');
+    return { ...r, id, receipt_id: String(r?.receipt_id || id) };
+  },
   listDevTasks: () => requestJson<any>('/api/v1/benchmarks/tasks'),
   getDevTask: (taskId: string) => requestJson<any>(`/api/v1/benchmarks/tasks/${encodeURIComponent(taskId)}`),
   benchmarkReport: () => requestJson<any>('/api/v1/benchmarks/report'),

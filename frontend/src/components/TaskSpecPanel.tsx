@@ -237,7 +237,7 @@ export function TaskSpecPanel(props: TaskSpecPanelProps) {
                     onChange={(e) => onChangeReviewNote(e.target.value)}
                     placeholder="Enter explicit review decision rationale (min 8 chars)..."
                   />
-                  <div style={{ fontSize: 10.5, color: noteTooShort ? 'var(--red)' : 'var(--text-muted)' }}>
+                  <div style={{ fontSize: 10.5, color: noteTooShort ? 'var(--bad)' : 'var(--text-muted)' }}>
                     {noteTooShort
                       ? `Review rationale needs ${8 - trimmedNote.length} more character(s) (minimum 8 required).`
                       : 'Reviewer name (>= 2 chars) and decision note (>= 8 chars) required to authorize.'}
@@ -283,6 +283,7 @@ export function TaskSpecPanel(props: TaskSpecPanelProps) {
           <div className="card-body">
             <div className="row-2">
               <select
+                aria-label="Evidence Node Type"
                 className="select"
                 value={newEvidenceType}
                 onChange={(e) => onChangeNewEvidenceType(e.target.value)}
@@ -294,6 +295,8 @@ export function TaskSpecPanel(props: TaskSpecPanelProps) {
                   'TEST_ASSERTION',
                   'BUG_REPORT',
                   'OBSERVATION',
+                  'REFERENCE_BEHAVIOUR',
+                  'IMPLEMENTATION_VERSION',
                   'MODEL_INFERENCE',
                 ].map((t) => (
                   <option key={t} value={t}>{t}</option>

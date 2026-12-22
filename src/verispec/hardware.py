@@ -135,25 +135,29 @@ def _detect_gpu_and_backends(llama_server: str | None) -> dict[str, Any]:
     }
 
 
-@lru_cache(maxsize=8)
-def _detect_compilers_and_tools_cached(env_key: tuple[str, str, str, str]) -> dict[str, Any]:
+@lru_cache(maxsize=32)
+def _probe_tool_version_cached(command: tuple[str, ...], resolved_exe: str) -> str:
+    code, output = _run_short(list(command))
+    return output.splitlines()[0].strip() if code == 0 and output.strip() else "detected"
+
+
+def _detect_compilers_and_tools() -> dict[str, Any]:
     versions: dict[str, Any] = {}
     for name, command in (
-        ("cmake", ["cmake", "--version"]),
-        ("clang++", ["clang++", "--version"]),
-        ("g++", ["g++", "--version"]),
-        ("git", ["git", "--version"]),
-        ("node", ["node", "--version"]),
-        ("bwrap", ["bwrap", "--version"]),
-        ("prlimit", ["prlimit", "--version"]),
-        ("systemd-run", ["systemd-run", "--version"]),
+        ("cmake", ("cmake", "--version")),
+        ("clang++", ("clang++", "--version")),
+        ("g++", ("g++", "--version")),
+        ("git", ("git", "--version")),
+        ("node", ("node", "--version")),
+        ("bwrap", ("bwrap", "--version")),
+        ("prlimit", ("prlimit", "--version")),
+        ("systemd-run", ("systemd-run", "--version")),
     ):
         exe = shutil.which(command[0])
         if not exe:
             versions[name] = None
             continue
-        code, output = _run_short(command)
-        versions[name] = (output.splitlines()[0].strip() if code == 0 and output.strip() else "detected")
+        versions[name] = _probe_tool_version_cached(command, exe)
     versions["cpp_compiler"] = find_cpp_compiler()
     versions["clang++_configured"] = find_clangxx()
     versions["ast_lock_binary"] = find_libtooling_binary()
@@ -167,13 +171,9 @@ def _detect_compilers_and_tools_cached(env_key: tuple[str, str, str, str]) -> di
     return versions
 
 
-def _detect_compilers_and_tools() -> dict[str, Any]:
-    return _detect_compilers_and_tools_cached((
-        os.getenv("PATH", ""),
-        os.getenv("VERISPEC_CPP_COMPILER", ""),
-        os.getenv("VERISPEC_CLANGXX", ""),
-        os.getenv("VERISPEC_AST_LOCK_BIN", ""),
-    ))
+def _detect_compilers_and_tools_cached(env_key: tuple[str, str, str, str]) -> dict[str, Any]:
+    del env_key
+    return _detect_compilers_and_tools()
 
 
 def detect_hardware_capabilities(

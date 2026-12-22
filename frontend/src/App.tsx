@@ -36,7 +36,7 @@ export default function App() {
             alignItems: 'center',
             gap: 8,
             padding: '6px 14px',
-            background: 'var(--bg-elev)',
+            background: 'var(--bg-elevated)',
             borderBottom: '1px solid var(--border)',
             fontSize: 12,
             flexWrap: 'wrap',

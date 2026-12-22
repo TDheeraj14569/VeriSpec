@@ -312,8 +312,8 @@ export function DiagnosticsDrawer({
                       </div>
                       <div className="stat-note">
                         {completeCfg.post_repair_passed}/{completeCfg.task_count} passed ·{' '}
-                        {completeCfg.false_acceptances !== undefined
-                          ? `${completeCfg.false_acceptances} false accept`
+                        {(completeCfg.false_accepts_count ?? completeCfg.false_acceptances) !== undefined
+                          ? `${completeCfg.false_accepts_count ?? completeCfg.false_acceptances} false accept`
                           : `${Math.max(0, Number(completeCfg.task_count || 0) - Number(completeCfg.post_repair_passed || 0))} failed`}
                       </div>
                     </div>

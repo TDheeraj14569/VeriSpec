@@ -477,7 +477,8 @@ export function useVeriSpecWorkflow() {
     setBannerError(null);
     setBusyAction('verify_cpp');
     try {
-      const res = await api.verifyCpp(code, timeBudget);
+      const rawRes = await api.verifyCpp(code, timeBudget);
+      const res = rawRes?.result && typeof rawRes.result === 'object' ? rawRes.result : rawRes;
       setReceipt((prev) =>
         prev
           ? { ...prev, compile_and_run: res, warnings_and_errors: res.stderr || res.stdout || '' }
@@ -486,7 +487,7 @@ export function useVeriSpecWorkflow() {
               task_id: 'editor',
               created_at: new Date().toISOString(),
               status: res.status,
-              scope: 'Direct sandbox compilation/execution of editor buffer.',
+              scope: rawRes?.scope || res.scope || 'Direct sandbox compilation/execution of editor buffer.',
               compile_and_run: res,
               warnings_and_errors: res.stderr || res.stdout || '',
               compiler_version: res.compiler,

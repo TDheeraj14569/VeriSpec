@@ -112,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
             assumptions_validated=args.validated,
         )
         _print_json(result)
-        return 0 if result.get("status") in {"VERIFIED_FOR_SPECIFIED_PROPERTY", "VERIFIED_FOR_PROPERTY"} else 1
+        return 0 if result.get("status") == "VERIFIED_FOR_SPECIFIED_PROPERTY" else 1
     if args.command == "bench-oracletrust":
         return _print_json(run_oracletrust_microbench())
     parser.print_help(sys.stderr)

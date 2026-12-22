@@ -53,6 +53,8 @@
   --orange: #f78166;
   --orange-soft: rgba(247, 129, 102, 0.15);
 
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
   --diff-add-bg: rgba(63, 185, 80, 0.14);
   --diff-del-bg: rgba(248, 81, 73, 0.14);
 

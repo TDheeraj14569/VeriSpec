@@ -12,7 +12,14 @@ from .repograph import _scan_cpp_lexical
 FORBIDDEN_UNSAFE_PATTERNS = (
     (re.compile(r"\bsystem\s*\("), "Calls std::system(), which is disallowed in repaired candidate code."),
     (re.compile(r"\bpopen\s*\("), "Calls popen(), which is disallowed in repaired candidate code."),
-    (re.compile(r"\bexecv[pe]?\s*\("), "Calls exec*() family, which is disallowed in repaired candidate code."),
+    (
+        re.compile(r"\b(?:execl|execlp|execle|execv|execvp|execve|execvpe|fexecve)\s*\("),
+        "Calls exec*() family, which is disallowed in repaired candidate code.",
+    ),
+    (
+        re.compile(r"\bposix_spawnp?\s*\("),
+        "Calls posix_spawn*(), which is disallowed in repaired candidate code.",
+    ),
     (re.compile(r"\bfork\s*\("), "Calls fork(), which is disallowed in repaired candidate code."),
     (re.compile(r"\bvfork\s*\("), "Calls vfork(), which is disallowed in repaired candidate code."),
     (re.compile(r"\bgets\s*\("), "Calls unsafe gets()."),

@@ -170,7 +170,7 @@ TASKS: list[dict[str, Any]] = [
     _task("VS-021", "Days in month", "calendar", "days_in_month", [("int", "year"), ("int", "month")], "int",
           "Return the Gregorian day count for a valid year and month.", ["Year is in [1,9999], month is in [1,12]; leap years follow the Gregorian 4/100/400 rule."], [POS(1, 9999), POS(1, 12)],
           [_case("january", [2024, 1], 31)], [_case("leap_february", [2024, 2], 29), _case("century_nonleap", [1900, 2], 28), _case("400_year_leap", [2000, 2], 29)],
-          "int days_in_month(int year,int month){static const int days[]={31,28,31,30,31,30,31,31,30,31,30,31};if(month==2){bool leap=year%400==0||(year%4==0&&year%100!=0);return leap?29:28;}return days[month-1];}", "int days_in_month(int year,int month){static const int days[]={31,28,31,30,31,30,31,31,30,31,30,31};return days[month-1];}", "O(1) time, O(1) space", 21),
+          "int days_in_month(int year,int month){static const int days[]={31,28,31,30,31,30,31,31,30,31,30,31};if(month==2){bool leap=year%400==0||(year%4==0&&year%100!=0);return leap?29:28;}return days[month-1];}", "int days_in_month(int year,int month){(void)year;static const int days[]={31,28,31,30,31,30,31,31,30,31,30,31};return days[month-1];}", "O(1) time, O(1) space", 21),
     _task("VS-022", "Count target occurrences", "arrays", "count_occurrences", [("std::vector<int>", "values"), ("int", "target")], "int",
           "Return how many vector elements equal target.", ["Vector length is at most 100; values and target are in [-100,100]."], [VEC(), I(-100, 100)],
           [_case("twice", [[1, 2, 1], 1], 2)], [_case("absent", [[3, 4], 9], 0), _case("empty", [[], 1], 0)],

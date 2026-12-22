@@ -51,4 +51,4 @@ npm ci
 npm run build
 npm audit --omit=dev
 ```
-Verify chunk sizes stay `< 500 kB`, zero external CDN URLs are emitted in `frontend/dist/`, and `grep -RE 'EchoTrace|btn-violet' frontend/src` returns no matches.
+Verify chunk sizes stay `< 500 kB`, zero external CDN URLs are emitted in `frontend/dist/`, and the CI brand-and-class hygiene scan across `frontend/src` and `docs` returns no matches.

@@ -19,7 +19,7 @@ function badgeClass(status?: string | null): string {
     return 'ok';
   }
   if (s === 'FAILED' || s === 'BLOCKED' || s === 'RUN_FAILED' || s === 'COMPILE_FAILED') return 'bad';
-  if (s === 'INCONCLUSIVE' || s === 'COMPILE_ONLY' || s === 'TIMEOUT' || s === 'PARTIALLY_VERIFIED') return 'warn';
+  if (s === 'INCONCLUSIVE' || s === 'COMPILE_ONLY' || s === 'TIMEOUT' || s === 'PARTIALLY_VERIFIED' || s === 'CANCELLED' || s === 'UNSUPPORTED') return 'warn';
   return 'accent';
 }
 
@@ -41,14 +41,17 @@ export function ProofReceiptPanel({ receipt, recentReceipts, onSelectReceipt }: 
           <div className="card">
             <div className="card-head"><span>Recent Persisted Receipts</span></div>
             <div className="card-body">
-              {recentReceipts.slice(0, 8).map((r) => (
-                <div key={r.id} className="kv-line" style={{ alignItems: 'center' }}>
-                  <button type="button" className="btn btn-sm" onClick={() => onSelectReceipt(r.id)}>
-                    {r.id.slice(0, 8)}
-                  </button>
-                  <span className={`pill ${badgeClass(r.status)}`}>{r.status}</span>
-                </div>
-              ))}
+              {recentReceipts.slice(0, 8).map((r, idx) => {
+                const rid = String((r as any).id || (r as any).receipt_id || '');
+                return (
+                  <div key={rid || `receipt-${idx}`} className="kv-line" style={{ alignItems: 'center' }}>
+                    <button type="button" className="btn btn-sm" disabled={!rid} onClick={() => rid && onSelectReceipt(rid)}>
+                      {(rid || 'unknown').slice(0, 8)}
+                    </button>
+                    <span className={`pill ${badgeClass(r.status)}`}>{r.status}</span>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}

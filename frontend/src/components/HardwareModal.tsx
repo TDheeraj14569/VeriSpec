@@ -121,10 +121,10 @@ export function HardwareModal({
                 <div className="card-body">
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                     <span className={`pill ${tools?.bwrap ? 'ok' : 'warn'}`}>bwrap: {tools?.bwrap ? 'ready' : 'WSL2 required'}</span>
-                    <span className={`pill ${tools?.clangxx_configured || tools?.['clang++'] ? 'ok' : 'warn'}`}>clang++: {tools?.['clang++'] ? 'ready' : 'WSL2/not on PATH'}</span>
+                    <span className={`pill ${tools?.['clang++_configured'] || tools?.clangxx_configured || tools?.['clang++'] ? 'ok' : 'warn'}`}>clang++: {tools?.['clang++_configured'] || tools?.clangxx_configured || tools?.['clang++'] ? 'ready' : 'WSL2/not on PATH'}</span>
                     <span className={`pill ${tools?.['g++'] || tools?.cpp_compiler ? 'ok' : 'warn'}`}>g++: {tools?.['g++'] || tools?.cpp_compiler ? 'ready' : 'not on host PATH'}</span>
-                    <span className={`pill ${tools?.z3 ? 'ok' : 'bad'}`}>Z3: v{tools?.z3 || 'missing'}</span>
-                    <span className={`pill ${tools?.cmake ? 'ok' : 'warn'}`}>CMake: ready</span>
+                    <span className={`pill ${tools?.z3 ? 'ok' : 'bad'}`}>Z3: {tools?.z3 ? `v${tools.z3}` : 'missing'}</span>
+                    <span className={`pill ${tools?.cmake ? 'ok' : 'warn'}`}>CMake: {tools?.cmake ? 'ready' : 'not on PATH'}</span>
                   </div>
                 </div>
               </div>

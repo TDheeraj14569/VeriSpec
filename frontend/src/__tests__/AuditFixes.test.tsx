@@ -150,7 +150,7 @@ describe('VeriSpec Frontend Audit & Bug Regressions', () => {
                 post_repair_passed: 18,
                 task_count: 20,
                 false_acceptance_rate: 0.0,
-                false_acceptances: 0,
+                false_accepts_count: 0,
                 fault_probe_tp: 0,
                 fault_probe_fn: 0,
                 median_latency_seconds: 1.0,
@@ -171,7 +171,7 @@ describe('VeriSpec Frontend Audit & Bug Regressions', () => {
               post_repair_passed: 19,
               task_count: 20,
               false_acceptance_rate: 0.05,
-              false_acceptances: 1,
+              false_accepts_count: 1,
               fault_probe_tp: 6,
               fault_probe_fn: 2,
               fault_contaminating_test_detection_precision: 1.0,
@@ -232,7 +232,7 @@ describe('VeriSpec Frontend Audit & Bug Regressions', () => {
     const fetchMock = buildFetchMock((url, init) => {
       if (url.endsWith('/api/v1/receipts')) {
         return new Response(JSON.stringify({
-          receipts: [{ id: 'rcpt-deadbeef-1', status: 'VERIFIED_WITHIN_DECLARED_SCOPE', created_at: '2026-12-19' }],
+          receipts: [{ receipt_id: 'rcpt-deadbeef-1', task_id: 'job-1', status: 'VERIFIED_WITHIN_DECLARED_SCOPE', created_at: '2026-12-19' }],
         }));
       }
       if (url.includes('/api/v1/receipts/rcpt-deadbeef-1')) {
@@ -354,5 +354,66 @@ describe('VeriSpec Frontend Audit & Bug Regressions', () => {
     );
     expect(screen.queryByLabelText('Operator Token')).not.toBeInTheDocument();
     expect(calledUrls.some((u) => u.includes('/api/v1/system-info') || u.includes('/api/v1/receipts'))).toBe(false);
+  });
+
+  it('unwraps POST /api/v1/verification/cpp { result, scope } cleanly for Compile & Run Sandbox', async () => {
+    const fetchMock = buildFetchMock((url, init) => {
+      if (url.endsWith('/api/v1/verification/cpp') && init?.method === 'POST') {
+        return new Response(JSON.stringify({
+          scope: 'Standalone C++17 sandbox run.',
+          result: {
+            status: 'COMPILE_FAILED',
+            stderr: 'error: expected semicolon before return',
+            stdout: '',
+            compiler: 'g++',
+            compile_flags: ['-std=c++17', '-Wall'],
+          },
+        }));
+      }
+      return null;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+    const runBtn = await screen.findByText(/Compile & Run Sandbox/i);
+    fireEvent.click(runBtn);
+
+    await waitFor(() => expect(screen.getByText('Status: COMPILE_FAILED')).toBeInTheDocument());
+    expect(screen.getByText(/expected semicolon before return/i)).toBeInTheDocument();
+  });
+
+  it('renders HardwareModal missing tool states and all 9 backend EvidenceType values in TaskSpecPanel', async () => {
+    const fetchMock = buildFetchMock((url) => {
+      if (url.includes('/api/v1/system-info')) {
+        return new Response(JSON.stringify({
+          platform: 'Linux',
+          python: '3.12',
+          sandbox: { ready: true },
+          tools: {
+            bwrap: 'bwrap 0.9.0',
+            'clang++': null,
+            'clang++_configured': '/usr/bin/clang++-18',
+            'g++': 'g++ 12.2.0',
+            z3: null,
+            cmake: null,
+          },
+        }));
+      }
+      return null;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText('Hardware')).toBeInTheDocument());
+    const evSelect = screen.getByLabelText('Evidence Node Type') as HTMLSelectElement;
+    const optValues = Array.from(evSelect.options).map((o) => o.value);
+    expect(optValues).toContain('REFERENCE_BEHAVIOUR');
+    expect(optValues).toContain('IMPLEMENTATION_VERSION');
+    expect(optValues).toHaveLength(9);
+
+    fireEvent.click(screen.getByText('Hardware'));
+    expect(await screen.findByText('Z3: missing')).toBeInTheDocument();
+    expect(screen.getByText('CMake: not on PATH')).toBeInTheDocument();
+    expect(screen.getByText('clang++: ready')).toBeInTheDocument();
   });
 });

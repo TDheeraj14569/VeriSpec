@@ -2269,10 +2269,21 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.get("/api/v1/benchmarks/report")
     def benchmark_saved_report() -> dict:
-        report_path = Path(os.getenv("VERISPEC_BENCHMARK_REPORT", "./artifacts/veribench/veribench_full_report.json"))
-        if not report_path.is_file():
+        raw_path = (os.getenv("VERISPEC_BENCHMARK_REPORT") or "").strip() or "./artifacts/veribench/veribench_full_report.json"
+        report_path = Path(raw_path).expanduser()
+        if not report_path.exists():
             return {"status": "NOT_RUN", "message": "No saved VeriBench empirical report found; run scripts/run-veribench-experiments.py."}
-        return json.loads(report_path.read_text(encoding="utf-8"))
+        if not report_path.is_file():
+            raise HTTPException(status_code=400, detail="Configured benchmark report path is not a regular file.")
+        if report_path.stat().st_size > 25 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Configured benchmark report exceeds 25 MiB limit.")
+        try:
+            data = json.loads(report_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=422, detail=f"Saved benchmark report is unreadable or invalid JSON: {exc}") from exc
+        if not isinstance(data, dict):
+            raise HTTPException(status_code=422, detail="Saved benchmark report JSON root must be an object.")
+        return data
 
     @app.get("/api/v1/benchmarks/tasks")
     def benchmark_tasks() -> dict:

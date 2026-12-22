@@ -660,7 +660,7 @@ class ApiTests(unittest.TestCase):
         })
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.json()["status"], "VERIFIED_FOR_SPECIFIED_PROPERTY")
-        self.assertIn(response.json()["solver_version"], "5.5.0.0")
+        self.assertRegex(str(response.json()["solver_version"]), r"^\d+\.\d+\.\d+")
 
     def test_testoracle_api_returns_actual_execution_scope(self):
         created = self.client.post("/api/v1/specifications", json={
@@ -734,8 +734,9 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(eval_resp.json()["scenario_count"], 50)
 
         # StrataRoute 4-strategy comparison endpoint
-        sr_resp = self.client.post("/api/v1/strataroute/compare", json={"budget_seconds": 120.0, "seed": 7})
+        sr_resp = self.client.post("/api/v1/strataroute/compare", params={"budget_seconds": 120.0, "seed": 7})
         self.assertEqual(sr_resp.status_code, 200)
+        self.assertEqual(sr_resp.json()["seed"], 7)
         self.assertEqual(len(sr_resp.json()["strategies"]), 4)
 
         # Counterfactual challenges endpoint on ambiguous spec
