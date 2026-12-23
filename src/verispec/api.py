@@ -781,7 +781,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="OracleTrust analysis not found.")
         return json.loads(row["analysis_json"])
 
-    @app.post("/api/v1/oracletrust/fault-contamination")
+    @app.post("/api/v1/oracletrust/fault-contamination", dependencies=[Depends(enforce_configured_operator_token)])
     def fault_contamination(payload: FaultContaminationRequest) -> dict:
         data = payload.model_dump()
         contract_id = data.pop("independent_contract_node_id")
@@ -1768,6 +1768,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=409, detail="Job reached a terminal state before cancellation was applied.")
         database.audit("job_cancelled", {"job_id": job_id, "model_request_interrupted": model_result.get("cancelled", False), "subprocesses_terminated": subprocesses_stopped})
         return {"job_id": job_id, "state": JobState.CANCELLED.value,
+                "receipt": receipt,
                 "model_request_interrupted": model_result.get("cancelled", False),
                 "subprocesses_terminated": subprocesses_stopped}
 
@@ -2118,7 +2119,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Repair run not found.")
         return json.loads(row["history_json"])
 
-    @app.post("/api/v1/repair/{repair_run_id}/rollback")
+    @app.post("/api/v1/repair/{repair_run_id}/rollback", dependencies=[Depends(enforce_configured_operator_token)])
     def export_repair_revision(repair_run_id: str, payload: RepairRollbackRequest) -> dict:
         result = get_repair_run(repair_run_id)
         try:
@@ -2222,7 +2223,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         database.audit("oracletrust_fault_experiment", {"classification": result["classification"], "status": result["status"]})
         return result
 
-    @app.post("/api/v1/oracletrust/evaluate", status_code=201)
+    @app.post("/api/v1/oracletrust/evaluate", status_code=201, dependencies=[Depends(enforce_configured_operator_token)])
     def evaluate_oracletrust_baselines() -> dict:
         result = run_oracletrust_baseline_comparison()
         identifier = str(uuid4())

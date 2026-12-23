@@ -167,7 +167,19 @@ export function CenterWorkbenchPanel(props: CenterWorkbenchPanelProps) {
                 <div key={a.attempt} className="card">
                   <div className="card-head">
                     <span>Attempt #{a.attempt} {a.patch_summary ? `· ${a.patch_summary}` : ''}</span>
-                    <span className={`pill ${a.status === 'ACCEPTED' ? 'ok' : 'bad'}`}>{a.status}</span>
+                    <span
+                      className={`pill ${
+                        a.status === 'ACCEPTED'
+                          ? 'ok'
+                          : ['REJECTED', 'FAILED', 'TIMEOUT', 'REGRESSED', 'BLOCKED', 'COMPILE_FAILED', 'INVALID_PATCH'].includes(
+                                String(a.status || '').toUpperCase(),
+                              )
+                            ? 'bad'
+                            : 'warn'
+                      }`}
+                    >
+                      {a.status}
+                    </span>
                   </div>
                   <div className="card-body">
                     {a.reason && <div style={{ color: 'var(--bad)', fontSize: 11 }}>{a.reason}</div>}
@@ -192,6 +204,7 @@ export function CenterWorkbenchPanel(props: CenterWorkbenchPanelProps) {
                       <button
                         type="button"
                         className="btn btn-sm"
+                        disabled={busyAction !== null}
                         onClick={() => onRollback(rev.revision)}
                       >
                         <RotateCcw size={11} /> Restore
@@ -223,6 +236,7 @@ export function CenterWorkbenchPanel(props: CenterWorkbenchPanelProps) {
             <button
               type="button"
               className="btn btn-sm btn-primary"
+              disabled={busyAction !== null}
               onClick={onIndexRepo}
             >
               Index Workspace RepoGraph
@@ -237,6 +251,7 @@ export function CenterWorkbenchPanel(props: CenterWorkbenchPanelProps) {
               <button
                 type="button"
                 className="btn btn-sm"
+                disabled={busyAction !== null}
                 onClick={onSearchRepoContext}
               >
                 Search Context
@@ -248,9 +263,24 @@ export function CenterWorkbenchPanel(props: CenterWorkbenchPanelProps) {
             <div className="card">
               <div className="card-head">
                 <span>AST-Lock Semantic Analysis</span>
-                <span className={`pill ${astResult.status === 'PASS' ? 'ok' : 'bad'}`}>
-                  {astResult.status}
-                </span>
+                <div style={{ display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
+                  {(astResult.sandbox_confined === false ||
+                    astResult.execution_mode === 'AST_UNSANDBOXED' ||
+                    astResult.execution_mode === 'AST_UNAVAILABLE') && (
+                    <span className="pill warn">{astResult.execution_mode || 'AST_UNSANDBOXED'}</span>
+                  )}
+                  <span
+                    className={`pill ${
+                      astResult.status === 'PASS' || astResult.status === 'SIGNATURE_MATCH'
+                        ? 'ok'
+                        : astResult.status === 'UNAVAILABLE'
+                          ? 'warn'
+                          : 'bad'
+                    }`}
+                  >
+                    {astResult.status}
+                  </span>
+                </div>
               </div>
               <div className="card-body">
                 <div className="kv-line">

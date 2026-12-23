@@ -239,6 +239,8 @@ export function EvidenceGraph({
           <span className="pill bad"><span className="pill-dot" />Contradicted</span>
           <span className="pill warn"><span className="pill-dot" />Stale</span>
           <span className="pill violet"><span className="pill-dot" />Inferred</span>
+          <span className="pill accent"><span className="pill-dot" />Unverified</span>
+          <span className="pill warn"><span className="pill-dot" />Inconclusive</span>
         </div>
         <div style={{ display: 'flex', gap: 4 }}>
           <button
@@ -254,6 +256,12 @@ export function EvidenceGraph({
           </button>
         </div>
       </div>
+
+      {nodes.length > 32 && (
+        <div style={{ fontSize: 10, color: 'var(--warn)' }}>
+          Showing first 32 of {nodes.length} evidence nodes in graph view.
+        </div>
+      )}
 
       <div style={{ position: 'relative' }}>
         <div ref={containerRef} className="graph-box" aria-label="OracleTrust Provenance Graph" />

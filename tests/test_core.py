@@ -153,6 +153,8 @@ class PlannerAndStorageTests(unittest.TestCase):
             self.assertIn("twice", result["files"][0]["functions"])
 
     def test_clang_ast_lock_extracts_semantic_symbols_when_configured(self):
+        if os.name == "posix" and getattr(os, "geteuid", lambda: 1)() == 0:
+            self.skipTest("Bubblewrap AST confinement cannot start as POSIX root (uid 0)")
         from verispec.ast_lock import find_clangxx, index_translation_unit
         compiler = find_clangxx()
         if not compiler:

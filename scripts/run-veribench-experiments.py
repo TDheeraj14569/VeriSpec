@@ -22,6 +22,11 @@ def main() -> int:
     parser.add_argument("--max-tasks", type=int, default=None)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--export-only", action="store_true")
+    parser.add_argument(
+        "--allow-dirty",
+        action="store_true",
+        help="Allow running VeriBench on a dirty git working tree (marked git_dirty=true in report).",
+    )
     args = parser.parse_args()
 
     load_dotenv(dotenv_path=PROJECT_ROOT / ".env", override=False)
@@ -50,10 +55,14 @@ def main() -> int:
             splits=splits,
             max_tasks=args.max_tasks,
             seed=args.seed,
+            allow_dirty=args.allow_dirty,
         )
         print(json.dumps({
             "task_count": report["task_count"],
             "splits": report["splits"],
+            "git_commit": report.get("git_commit"),
+            "git_dirty": report.get("git_dirty"),
+            "source_hash": report.get("source_hash"),
             "configurations": report["configurations"],
             "oracletrust_baselines": report["oracletrust_evaluation"]["baselines"],
             "strataroute_strategies": [

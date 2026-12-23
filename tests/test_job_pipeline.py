@@ -1322,6 +1322,76 @@ class JobPipelineUnitAndIntegrationTests(unittest.TestCase):
         self.assertTrue(detect_contract_drift(approved, {**approved, "preconditions": ['msg != "ab"', "x <= MAX_SIZE"]}))
         self.assertTrue(detect_contract_drift(approved, {**approved, "preconditions": ['msg != "a b"', "x <= max_size"]}))
 
+    def test_unsupported_sanitizer_stays_unsupported_and_omitted_from_executed_checks(self):
+        spec, spec_json = _make_spec(fn_name="id_s")
+        src = "int id_s(int x) { std::vector<int> v(1, x); return v[0] / 1; }"
+        payload = JobCreate(
+            request="Return x",
+            specification_id=spec.specification_id,
+            verification_cases=[{"case_id": "c1", "arguments": [5], "expected": 5}],
+            execute_plan=True,
+            run_repair=False,
+            time_budget_seconds=120,
+        )
+        parsed = SimpleNamespace(
+            source_code=src, explanation="", assumptions=[], approach="", complexity="",
+            potential_risks=[], recommended_tests=[],
+        )
+        ast_ok = {
+            "status": "PASS", "semantic_ast": True,
+            "functions": [{"name": "id_s", "signature": "int id_s(int)", "return_type": "int"}],
+            "calls": [],
+        }
+
+        def _san(_src, mode, **_kw):
+            if mode == "undefined":
+                return {"status": "UNSUPPORTED", "reason": "UBSan runtime unavailable"}
+            return {"status": "PASS"}
+
+        out = execute_verification_pipeline(
+            job_id="job-san-unsup",
+            payload=payload,
+            spec=spec,
+            specification_json=spec_json,
+            spec_provenance={"explicit_user_requirements": [], "evidence_supported_requirements": [], "model_inferred_assumptions": []},
+            evidence_analysis={"status": "NO_EVIDENCE", "classifications": [], "contradictions": []},
+            parsed=parsed,
+            generated={"elapsed_seconds": 0.05},
+            schema_attempts=[],
+            history={},
+            available_tools={"compile", "static", "unit", "boundary", "asan", "ubsan", "tsan"},
+            isolated=True,
+            memory_available=8_000_000_000,
+            job_deadline=time.monotonic() + 60.0,
+            app_state=_DummyAppState(),
+            model=_DummyModel(),
+            cancelled_fn=lambda: False,
+            decode_json_fn=json.loads,
+            missing_entrypoint_fn=lambda _: False,
+            record_metric_fn=lambda *a: None,
+            runners={
+                "validate_generated_against_index": lambda _src, specification=None: ast_ok,
+                "verify_cpp": lambda _src, **_kw: {"status": "PASS", "compiler": "g++", "compile_flags": ["-std=c++17"]},
+                "run_cpp_static_analysis": lambda _src, **_kw: {"status": "STATIC_PASS"},
+                "verify_cpp_sanitized": _san,
+                "run_unit_suite": lambda _s, _src, cases, **_kw: {"status": "PASS", "case_results": [{"case_id": c["case_id"], "status": "PASS"} for c in cases]},
+                "run_boundary_suite": lambda _s, _src, **_kw: {"status": "PASS"},
+                "run_generated_property_suite": lambda *a, **kw: {"status": "NOT_RUN"},
+                "run_differential_suite": lambda *a, **kw: {"status": "NOT_RUN"},
+                "run_mutation_suite": lambda *a, **kw: {"status": "NOT_RUN"},
+                "bounded_repair": lambda *a, **kw: {"status": "NOT_NEEDED", "revisions": [], "final_source_code": src},
+                "minimize_test_case": minimize_test_case,
+            },
+            prompt_version="test",
+        )
+        assert out is not None
+        rec = out["receipt"]
+        self.assertEqual(rec["sanitizer_results"]["undefined"], "UNSUPPORTED")
+        self.assertEqual(out["result"]["sanitizers"]["undefined"]["status"], "UNSUPPORTED")
+        self.assertEqual(out["result"]["check_records"]["ubsan"]["status"], "UNSUPPORTED")
+        self.assertNotIn("sanitizer_undefined", rec["executed_checks"])
+        self.assertIn("sanitizer_address", rec["executed_checks"])
+
 
 if __name__ == "__main__":
     unittest.main()

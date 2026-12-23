@@ -355,6 +355,7 @@ def _split_windows_command_line(cmd: str) -> list[str]:
     """Parse a Windows compiler command string following CRT CommandLineToArgvW quote/backslash rules."""
     args: list[str] = []
     buf: list[str] = []
+    has_arg = False
     in_quotes = False
     i = 0
     n = len(cmd)
@@ -363,13 +364,15 @@ def _split_windows_command_line(cmd: str) -> list[str]:
     while i < n:
         ch = cmd[i]
         if ch.isspace() and not in_quotes:
-            if buf:
+            if has_arg or buf:
                 args.append("".join(buf))
                 buf.clear()
+                has_arg = False
             while i < n and cmd[i].isspace():
                 i += 1
             continue
         if ch == "\\":
+            has_arg = True
             bs = 0
             while i < n and cmd[i] == "\\":
                 bs += 1
@@ -385,6 +388,7 @@ def _split_windows_command_line(cmd: str) -> list[str]:
                 buf.append("\\" * bs)
             continue
         if ch == '"':
+            has_arg = True
             if in_quotes and i + 1 < n and cmd[i + 1] == '"':
                 buf.append('"')
                 i += 2
@@ -392,9 +396,10 @@ def _split_windows_command_line(cmd: str) -> list[str]:
                 in_quotes = not in_quotes
                 i += 1
             continue
+        has_arg = True
         buf.append(ch)
         i += 1
-    if buf or in_quotes:
+    if has_arg or buf or in_quotes:
         args.append("".join(buf))
     return args
 

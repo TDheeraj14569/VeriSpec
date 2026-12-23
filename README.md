@@ -43,7 +43,7 @@ VeriSpec distinguishes three strictly separated levels of evidence (never confla
 
 ### Pipeline Baselines (`A–G`) and Component Ablations (`N = 20`, Updated `2026-12-22`)
 
-| Configuration | Compile | 1st-Attempt | Post-Repair (Wilson 95% CI) | Repair (Ok/Need) | Fault Probes (Prec / Rec) | False-Accept | Med / P95 (s) | Verif (s) | Peak RSS (Window) |
+| Configuration | Compile | 1st-Attempt | Post-Repair (Wilson 95% CI) | Repair (Ok/Need) | Fault Probes (Prec / Rec) | False-Accept | Med / P95 (s) | Verif (s) | Peak RSS (Run) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **`A_raw_model`** | 16/20 (80.0%) | 14/20 (70.0%) | 14/20 (70.0%, `[0.4810, 0.8545]`) | 0/0 (`—`) | `n/a` / 0.0% (`0/0` P, `0/9` R) | 2/20 (10.0%) | 16.2 / 22.6 | 6.0 | 3.71 GiB |
 | **`B_spec_extraction`** | 19/20 (95.0%) | 17/20 (85.0%) | 17/20 (85.0%, `[0.6396, 0.9476]`) | 0/0 (`—`) | `n/a` / 0.0% (`0/0` P, `0/9` R) | 2/20 (10.0%) | 32.0 / 42.1 | 20.7 | 3.71 GiB |
@@ -87,6 +87,12 @@ Raw CSV/JSON reports and charts live under [benchmarks/results/](benchmarks/resu
 powershell -ExecutionPolicy Bypass -File .\scripts\download-model.ps1
 ```
 
+Or on Linux / macOS / WSL2:
+
+```bash
+bash scripts/download-model.sh
+```
+
 Expect first-time dependency installation and CMake/LLVM compilation to take several minutes depending on CPU cores and network speed.
 
 ### 2. Linux / WSL2 (Full Verification Sandbox + C++17 Toolchain)
@@ -98,7 +104,7 @@ sudo apt-get install -y bubblewrap cmake ninja-build clang libclang-rt-dev llvm-
 ```
 
 > [!NOTE]
-> **Ubuntu 24.04 & 26.04 AppArmor Note:** Modern Ubuntu/WSL2 kernels restrict unprivileged user namespaces for `bubblewrap` unless permitted via sysctl or an AppArmor profile (see [Sandbox Configuration](docs/SANDBOX_CONFIGURATION.md)).
+> **Ubuntu 24.04 & 26.04 AppArmor & Non-Root Note:** Modern Ubuntu/WSL2 kernels restrict unprivileged user namespaces for `bubblewrap` unless permitted via sysctl or an AppArmor profile (see [Sandbox Configuration](docs/SANDBOX_CONFIGURATION.md)). Run execution and POSIX AST-Lock sandboxing as a **non-root** user; root (`UID 0`) cannot safely enforce unprivileged user-namespace sandboxing and root runs skip POSIX sandbox/AST-Lock isolation checks.
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate

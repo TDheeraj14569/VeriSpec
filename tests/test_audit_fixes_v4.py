@@ -236,14 +236,26 @@ class AuditFixesV4Tests(unittest.TestCase):
         def _pack_kv_u32(k: str, v: int) -> bytes:
             return _pack_str(k) + struct.pack("<II", 4, v)
 
+        def _pack_kv_f32(k: str, v: float) -> bytes:
+            return _pack_str(k) + struct.pack("<If", 6, v)
+
+        def _qwen2_profile_kvs() -> bytes:
+            return (
+                _pack_kv_str("general.architecture", "qwen2")
+                + _pack_kv_str("tokenizer.ggml.model", "gpt2")
+                + _pack_kv_u32("qwen2.context_length", 4096)
+                + _pack_kv_u32("qwen2.embedding_length", 3584)
+                + _pack_kv_u32("qwen2.block_count", 28)
+                + _pack_kv_u32("qwen2.feed_forward_length", 18944)
+                + _pack_kv_u32("qwen2.attention.head_count", 28)
+                + _pack_kv_f32("qwen2.attention.layer_norm_rms_epsilon", 1e-6)
+            )
+
         with tempfile.TemporaryDirectory() as tmp:
             # 1) Zero-tensor file stays metadata_complete but NOT inference_ready
             p_zero = Path(tmp) / "zero_tensors.gguf"
             p_zero.write_bytes(
-                GGUF_MAGIC + struct.pack("<IQQ", 3, 0, 3)
-                + _pack_kv_str("general.architecture", "qwen2")
-                + _pack_kv_str("tokenizer.ggml.model", "gpt2")
-                + _pack_kv_u32("qwen2.context_length", 4096)
+                GGUF_MAGIC + struct.pack("<IQQ", 3, 0, 8) + _qwen2_profile_kvs()
             )
             r_zero = inspect_gguf_file(p_zero)
             self.assertTrue(r_zero["compatible"])
@@ -575,17 +587,32 @@ class AuditFixesV4Tests(unittest.TestCase):
         )
         from verispec.specification import build_spec
 
-        def _pack_str(val: str) -> bytes:
+        def _pack_str(val: str, endian: str = "<") -> bytes:
             raw = val.encode("utf-8")
-            return struct.pack("<Q", len(raw)) + raw
+            return struct.pack(f"{endian}Q", len(raw)) + raw
 
-        def _pack_kv_str(k: str, v: str) -> bytes:
-            return _pack_str(k) + struct.pack("<I", 8) + _pack_str(v)
+        def _pack_kv_str(k: str, v: str, endian: str = "<") -> bytes:
+            return _pack_str(k, endian) + struct.pack(f"{endian}I", 8) + _pack_str(v, endian)
 
-        def _pack_kv_u32(k: str, v: int) -> bytes:
-            return _pack_str(k) + struct.pack("<II", 4, v)
+        def _pack_kv_u32(k: str, v: int, endian: str = "<") -> bytes:
+            return _pack_str(k, endian) + struct.pack(f"{endian}II", 4, v)
 
-        # 1. GGUF: alignment type/pow2, duplicate key, bad quantized dims[0], unknown tensor type -> not inference_ready
+        def _pack_kv_f32(k: str, v: float, endian: str = "<") -> bytes:
+            return _pack_str(k, endian) + struct.pack(f"{endian}If", 6, v)
+
+        def _pack_qwen2_kvs(endian: str = "<") -> list[bytes]:
+            return [
+                _pack_kv_str("general.architecture", "qwen2", endian),
+                _pack_kv_str("tokenizer.ggml.model", "gpt2", endian),
+                _pack_kv_u32("qwen2.context_length", 4096, endian),
+                _pack_kv_u32("qwen2.embedding_length", 3584, endian),
+                _pack_kv_u32("qwen2.block_count", 28, endian),
+                _pack_kv_u32("qwen2.feed_forward_length", 18944, endian),
+                _pack_kv_u32("qwen2.attention.head_count", 28, endian),
+                _pack_kv_f32("qwen2.attention.layer_norm_rms_epsilon", 1e-6, endian),
+            ]
+
+        # 1. GGUF: alignment multiple-of-8 (12 invalid, 24 valid), quantization_version, 64B names, arch profile, keys, big-endian v3
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
             p_bad_align = tdir / "bad_align.gguf"
@@ -594,12 +621,104 @@ class AuditFixesV4Tests(unittest.TestCase):
                 + _pack_kv_str("general.architecture", "qwen2")
                 + _pack_kv_str("tokenizer.ggml.model", "gpt2")
                 + _pack_kv_u32("qwen2.context_length", 4096)
-                + _pack_kv_u32("general.alignment", 24)
+                + _pack_kv_u32("general.alignment", 12)
                 + _pack_str("w.weight") + struct.pack("<IQ", 1, 1) + struct.pack("<IQ", 0, 0)
             )
             r_ba = inspect_gguf_file(p_bad_align)
             self.assertFalse(r_ba["inference_ready"])
             self.assertFalse(r_ba["format_valid"])
+
+            p_align24 = tdir / "align24.gguf"
+            kvs24 = [*_pack_qwen2_kvs(), _pack_kv_u32("general.alignment", 24)]
+            hdr24 = (
+                GGUF_MAGIC + struct.pack("<IQQ", 3, 1, len(kvs24)) + b"".join(kvs24)
+                + _pack_str("w.weight") + struct.pack("<IQ", 1, 1) + struct.pack("<IQ", 0, 0)
+            )
+            p_align24.write_bytes(hdr24 + (b"\x00" * ((-len(hdr24)) % 24)) + b"\x00" * 4)
+            r_a24 = inspect_gguf_file(p_align24)
+            self.assertTrue(r_a24["inference_ready"], r_a24)
+
+            p_q_missing = tdir / "q4_no_ver.gguf"
+            kvs_q = _pack_qwen2_kvs()
+            hdr_qm = (
+                GGUF_MAGIC + struct.pack("<IQQ", 3, 1, len(kvs_q)) + b"".join(kvs_q)
+                + _pack_str("w.weight") + struct.pack("<IQ", 1, 32) + struct.pack("<IQ", 2, 0)
+            )
+            p_q_missing.write_bytes(hdr_qm + (b"\x00" * ((-len(hdr_qm)) % 32)) + b"\x00" * 18)
+            r_qm = inspect_gguf_file(p_q_missing)
+            self.assertFalse(r_qm["metadata_complete"])
+            self.assertFalse(r_qm["inference_ready"])
+            self.assertIn("general.quantization_version", r_qm["missing_metadata"])
+
+            p_q_ok = tdir / "q4_with_ver.gguf"
+            kvs_q_ok = [*kvs_q, _pack_kv_u32("general.quantization_version", 2)]
+            hdr_qo = (
+                GGUF_MAGIC + struct.pack("<IQQ", 3, 1, len(kvs_q_ok)) + b"".join(kvs_q_ok)
+                + _pack_str("w.weight") + struct.pack("<IQ", 1, 32) + struct.pack("<IQ", 2, 0)
+            )
+            p_q_ok.write_bytes(hdr_qo + (b"\x00" * ((-len(hdr_qo)) % 32)) + b"\x00" * 18)
+            self.assertTrue(inspect_gguf_file(p_q_ok)["inference_ready"])
+
+            p_long_tn = tdir / "long_tname.gguf"
+            hdr_lt = (
+                GGUF_MAGIC + struct.pack("<IQQ", 3, 1, len(kvs_q)) + b"".join(kvs_q)
+                + _pack_str("x" * 65) + struct.pack("<IQ", 1, 1) + struct.pack("<IQ", 0, 0)
+            )
+            p_long_tn.write_bytes(hdr_lt + (b"\x00" * ((-len(hdr_lt)) % 32)) + b"\x00" * 4)
+            self.assertFalse(inspect_gguf_file(p_long_tn)["format_valid"])
+
+            p_mb_tn = tdir / "mb_tname.gguf"
+            hdr_mb = (
+                GGUF_MAGIC + struct.pack("<IQQ", 3, 1, len(kvs_q)) + b"".join(kvs_q)
+                + _pack_str("é" * 33) + struct.pack("<IQ", 1, 1) + struct.pack("<IQ", 0, 0)
+            )
+            p_mb_tn.write_bytes(hdr_mb + (b"\x00" * ((-len(hdr_mb)) % 32)) + b"\x00" * 4)
+            self.assertFalse(inspect_gguf_file(p_mb_tn)["format_valid"])
+
+            p_64_tn = tdir / "ok64_tname.gguf"
+            hdr_64 = (
+                GGUF_MAGIC + struct.pack("<IQQ", 3, 1, len(kvs_q)) + b"".join(kvs_q)
+                + _pack_str("x" * 64) + struct.pack("<IQ", 1, 1) + struct.pack("<IQ", 0, 0)
+            )
+            p_64_tn.write_bytes(hdr_64 + (b"\x00" * ((-len(hdr_64)) % 32)) + b"\x00" * 4)
+            self.assertTrue(inspect_gguf_file(p_64_tn)["inference_ready"])
+
+            p_bad_arch = tdir / "bad_arch.gguf"
+            p_bad_arch.write_bytes(
+                GGUF_MAGIC + struct.pack("<IQQ", 3, 0, 2)
+                + _pack_kv_str("general.architecture", "Qwen-2")
+                + _pack_kv_str("tokenizer.ggml.model", "gpt2")
+            )
+            self.assertFalse(inspect_gguf_file(p_bad_arch)["format_valid"])
+
+            p_bad_key = tdir / "bad_key.gguf"
+            p_bad_key.write_bytes(GGUF_MAGIC + struct.pack("<IQQ", 3, 0, 1) + _pack_kv_str("Bad-Key", "v"))
+            self.assertFalse(inspect_gguf_file(p_bad_key)["format_valid"])
+
+            p_inc_llama = tdir / "incomplete_llama.gguf"
+            hdr_ll = (
+                GGUF_MAGIC + struct.pack("<IQQ", 3, 1, 3)
+                + _pack_kv_str("general.architecture", "llama")
+                + _pack_kv_str("tokenizer.ggml.model", "llama")
+                + _pack_kv_u32("llama.context_length", 4096)
+                + _pack_str("w.weight") + struct.pack("<IQ", 1, 1) + struct.pack("<IQ", 0, 0)
+            )
+            p_inc_llama.write_bytes(hdr_ll + (b"\x00" * ((-len(hdr_ll)) % 32)) + b"\x00" * 4)
+            r_ll = inspect_gguf_file(p_inc_llama)
+            self.assertFalse(r_ll["metadata_complete"])
+            self.assertFalse(r_ll["inference_ready"])
+            self.assertIn("llama.block_count", r_ll["missing_metadata"])
+
+            p_be = tdir / "big_endian_v3.gguf"
+            kvs_be = _pack_qwen2_kvs(">")
+            hdr_be = (
+                GGUF_MAGIC + struct.pack(">IQQ", 3, 1, len(kvs_be)) + b"".join(kvs_be)
+                + _pack_str("w.weight", ">") + struct.pack(">IQ", 1, 1) + struct.pack(">IQ", 0, 0)
+            )
+            p_be.write_bytes(hdr_be + (b"\x00" * ((-len(hdr_be)) % 32)) + b"\x00" * 4)
+            r_be = inspect_gguf_file(p_be)
+            self.assertTrue(r_be["inference_ready"], r_be)
+            self.assertEqual(r_be["endianness"], "big")
 
             p_dup_key = tdir / "dup_key.gguf"
             p_dup_key.write_bytes(
@@ -873,6 +992,72 @@ class AuditFixesV4Tests(unittest.TestCase):
             with TestClient(app_h) as hc:
                 self.assertEqual(hc.get("/api/v1/health", headers={"Host": "::1"}).status_code, 200)
                 self.assertEqual(hc.get("/api/v1/health", headers={"Host": "127.0.0.1:999999"}).status_code, 400)
+
+        # 14. Step-1 regressions: AST-Lock missing prlimit fail-closed + untrusted enforcement, RepoGraph empty quoted args,
+        # OracleTrust deadline exhaustion, and operator-token dependencies on hardened endpoints.
+        from verispec import ast_lock, oracletrust_engine, repograph
+
+        with mock.patch("verispec.ast_lock.os", SimpleNamespace(name="posix", environ=os.environ, getenv=os.getenv)), \
+             mock.patch("verispec.ast_lock._resolve_ast_sandbox_policy", return_value=True), \
+             mock.patch("verispec.ast_lock._bwrap_ast_available", return_value=True), \
+             mock.patch("verispec.ast_lock.find_clangxx", return_value="/usr/bin/clang++"), \
+             mock.patch("verispec.ast_lock.shutil.which", return_value=None), \
+             mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("VERISPEC_ALLOW_NO_PRLIMIT", None)
+            os.environ.pop("VERISPEC_ALLOW_UNSANDBOXED_AST", None)
+            with self.assertRaises(RuntimeError):
+                ast_lock._prepare_ast_limits(["/bin/true"], timeout_seconds=10, require_limits=True)
+            with tempfile.NamedTemporaryFile("w", suffix=".cpp", delete=False) as tf:
+                tf.write("int id_fn(int x) { return x; }\n")
+                tf_path = Path(tf.name)
+            try:
+                idx_res = ast_lock.index_translation_unit(tf_path, untrusted=True)
+                self.assertEqual(idx_res["status"], "UNAVAILABLE")
+                self.assertFalse(idx_res["sandbox_confined"])
+            finally:
+                tf_path.unlink(missing_ok=True)
+
+        self.assertTrue(ast_lock._resolve_ast_sandbox_policy(allow_unsandboxed=True, untrusted=True))
+        with tempfile.NamedTemporaryFile("w", suffix=".cpp", delete=False) as tf2:
+            tf2.write("int id_fn2(int x) { return x; }\n")
+            tf2_path = Path(tf2.name)
+        try:
+            with mock.patch("verispec.ast_lock._bwrap_ast_available", return_value=False), \
+                 mock.patch("verispec.ast_lock.find_clangxx", return_value="/usr/bin/clang++"), \
+                 mock.patch.dict(os.environ, {"VERISPEC_ALLOW_UNSANDBOXED_AST": "1"}):
+                untrusted_res = ast_lock.index_translation_unit(tf2_path, allow_unsandboxed=True, untrusted=True)
+                self.assertEqual(untrusted_res["status"], "UNAVAILABLE")
+                self.assertEqual(untrusted_res["execution_mode"], "AST_UNAVAILABLE")
+        finally:
+            tf2_path.unlink(missing_ok=True)
+
+        empty_quoted = repograph._split_windows_command_line('"" clang.exe "" -DFOO="a\\\\b" -DQ="x\\"y" -DEMPTY="" ""')
+        self.assertEqual(empty_quoted, ["", "clang.exe", "", "-DFOO=a\\\\b", '-DQ=x"y', "-DEMPTY=", ""])
+
+        with mock.patch("verispec.testoracle.run_unit_suite", return_value={"status": "PASS", "case_results": [{"case_id": "c1", "status": "PASS"}]}) as mocked_unit, \
+             mock.patch("verispec.oracletrust_engine.time.monotonic", side_effect=[100.0, 140.0, 140.0]):
+            timeout_fc = oracletrust_engine.run_fault_contamination_experiment(
+                specification={"function_name": "f", "parameter_types": ["int"], "return_type": "int"},
+                buggy_source="int f(int x){return x;}",
+                corrected_source="int f(int x){return x+1;}",
+                cases=[{"case_id": "c1", "arguments": [1], "expected": 2}],
+                independent_contract_reviewed=True,
+                timeout_seconds=10,
+            )
+            self.assertEqual(timeout_fc["status"], "TIMEOUT")
+            self.assertEqual(mocked_unit.call_count, 1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app_sec = create_app(Path(tmp) / "sec_routes.sqlite3")
+            with mock.patch.dict(os.environ, {"VERISPEC_OPERATOR_TOKEN": "op-secret-v4b"}, clear=False):
+                with TestClient(app_sec) as sc:
+                    for path, body in (
+                        ("/api/v1/oracletrust/fault-contamination", {"buggy_compile": True, "corrected_compile": True, "test_on_buggy": "PASS", "test_on_corrected": "FAIL", "exercises_relevant_behavior": True}),
+                        ("/api/v1/oracletrust/evaluate", None),
+                        ("/api/v1/repair/missing-id/rollback", {"revision": 0}),
+                    ):
+                        resp = sc.post(path, json=body) if body is not None else sc.post(path)
+                        self.assertEqual(resp.status_code, 403, f"Expected 403 for {path}, got {resp.status_code}")
 
 
 if __name__ == "__main__":

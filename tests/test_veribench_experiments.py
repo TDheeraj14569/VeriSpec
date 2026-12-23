@@ -51,8 +51,12 @@ class VeriBenchExperimentHelpersTests(unittest.TestCase):
 
     def test_contamination_probe_and_report_formatters(self):
         val_task = next(t for t in TASKS if _build_contamination_probe(t)["probe_category"] == "invalidated")
-        probe = _build_contamination_probe(val_task)
+        probe = _build_contamination_probe(
+            val_task,
+            oracle_fn=lambda _a, exp=val_task["visible_examples"][0]["expected"]: exp,
+        )
         self.assertTrue(probe["contaminated"])
+        self.assertTrue(probe["oracle_verified"])
         self.assertIsNotNone(probe["untrusted_probe"])
 
         # Decision function receives ONLY evidence nodes/edges + candidate cases (never probe["contaminated"])!
@@ -95,7 +99,15 @@ class VeriBenchExperimentHelpersTests(unittest.TestCase):
         from verispec.testoracle import build_unit_harness
 
         for task in TASKS:
-            probe = _build_contamination_probe(task)
+            vis0_exp = task["visible_examples"][0]["expected"]
+            probe = _build_contamination_probe(
+                task,
+                oracle_fn=lambda args, t=task, exp=vis0_exp: (
+                    all(args[0][i] <= args[0][i + 1] for i in range(len(args[0]) - 1))
+                    if t["task_id"] == "VS-025"
+                    else exp
+                ),
+            )
             harness, _ = build_unit_harness(task["specification"], probe["candidate_cases"])
             self.assertIn(task["specification"]["function_name"], harness)
             if task["task_id"] == "VS-025":
@@ -158,7 +170,10 @@ class VeriBenchExperimentHelpersTests(unittest.TestCase):
 
     def test_disguised_probe_is_not_flagged_by_structure_alone(self):
         task = next(t for t in TASKS if _build_contamination_probe(t)["probe_category"] == "disguised")
-        probe = _build_contamination_probe(task)
+        probe = _build_contamination_probe(
+            task,
+            oracle_fn=lambda _a, exp=task["visible_examples"][0]["expected"]: exp,
+        )
         self.assertTrue(probe["contaminated"])
         decision = select_trusted_cases_with_oracletrust(
             probe["nodes"], probe["edges"], probe["candidate_cases"], probe["case_node_ids"]
@@ -221,6 +236,104 @@ class VeriBenchExperimentHelpersTests(unittest.TestCase):
         src = Path("src/verispec/veribench_experiments.py").read_text(encoding="utf-8")
         self.assertNotIn("existing_failures=(not first_correct)", src)
         self.assertNotIn("x == x", src)
+
+    def test_contamination_probe_requires_oracle_and_prevents_bool_false_positives(self):
+        vs025 = next(t for t in TASKS if t["task_id"] == "VS-025")
+        unverified = _build_contamination_probe(vs025, seed=42)
+        self.assertFalse(unverified["oracle_verified"])
+        self.assertIsNone(unverified["contaminated"])
+        self.assertEqual(unverified["probe_validity"], "UNVERIFIED")
+        self.assertIsNone(unverified["probe_case"])
+        self.assertIsNone(unverified["untrusted_probe"])
+
+        contam_seed = next(
+            s for s in range(64)
+            if _build_contamination_probe(vs025, seed=s)["probe_category"] in {"invalidated", "disguised"}
+        )
+        # Verify VS-025 nondecreasing predicate evaluates oracle(probe_args) so wrong != actual even when
+        # vis[0] ([1, 2, 2] -> True) differs from probe_args ([-3, -4, ...] -> False)!
+        vs025_oracle = lambda args: all(args[0][i] <= args[0][i + 1] for i in range(len(args[0]) - 1))
+        verified = _build_contamination_probe(vs025, seed=contam_seed, oracle_fn=vs025_oracle)
+        self.assertTrue(verified["oracle_verified"])
+        self.assertTrue(verified["contaminated"])
+        self.assertEqual(verified["probe_validity"], "VERIFIED_CONTAMINATED")
+        pcase = verified["probe_case"]
+        assert pcase is not None
+        self.assertNotEqual(pcase["expected"], vs025_oracle(pcase["arguments"]))
+
+        class _OracleFakeEval:
+            def evaluate_reference_value(self, spec, source, args, *, timeout_seconds=15):
+                del spec, source, timeout_seconds
+                return {"status": "OK", "value": vs025_oracle(args)}
+
+            def run_unit(self, spec, source, cases, *, timeout_seconds=15):
+                del spec, source, timeout_seconds
+                ok = all(vs025_oracle(c["arguments"]) == c["expected"] for c in cases)
+                return {"status": "PASS" if ok else "FAILED"}
+
+        eval_probe = _build_contamination_probe(vs025, seed=contam_seed, evaluator=_OracleFakeEval())
+        self.assertTrue(eval_probe["oracle_verified"])
+        self.assertTrue(eval_probe["contaminated"])
+        self.assertEqual(eval_probe["probe_validity"], "VERIFIED_CONTAMINATED")
+
+    def test_task_formal_property_rejects_decoys_overloads_and_namespaces(self):
+        from verispec.veribench_experiments import _task_formal_property
+
+        spec_clamp = {
+            "function_name": "clamp_value",
+            "parameter_types": ["int", "int", "int"],
+            "return_type": "int",
+        }
+        str_decoy = 'const char* decoy() { return "int clamp_value(int v, int lo, int hi) { return v; }"; }'
+        self.assertIsNone(_task_formal_property(spec_clamp, source=str_decoy))
+
+        raw_decoy = 'const char* raw_d() { return R"tag(int clamp_value(int v, int lo, int hi) { return v; })tag"; }'
+        self.assertIsNone(_task_formal_property(spec_clamp, source=raw_decoy))
+
+        ns_decoy = "namespace other { int clamp_value(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); } }"
+        self.assertIsNone(_task_formal_property(spec_clamp, source=ns_decoy))
+
+        wrong_ret = {
+            "function_name": "add_values",
+            "parameter_types": ["int", "int"],
+            "return_type": "int",
+        }
+        self.assertIsNone(_task_formal_property(wrong_ret, source="double add_values(int a, int b) { return a + b; }"))
+
+        ambig = "int add_values(int a, int b) { return a + b; }\nint add_values(int x, int y) { return x + y; }"
+        self.assertIsNone(_task_formal_property(wrong_ret, source=ambig))
+
+        # Wrong-typed overload BEFORE valid int overload must select the int overload cleanly
+        overload_then_valid = (
+            "double clamp_value(double v, double lo, double hi) { return v; }\n"
+            "int clamp_value(int v, int lo, int hi) { if (v < lo) return lo; if (v > hi) return hi; return v; }"
+        )
+        prop = _task_formal_property(spec_clamp, source=overload_then_valid)
+        self.assertIsNotNone(prop)
+        self.assertEqual(prop["variable_names"], ["v", "lo", "hi", "result"])
+
+    def test_evaluate_task_local_linux_distinguishes_infra_error_and_dirty_repo_gate(self):
+        from unittest import mock
+
+        from verispec.veribench_experiments import _evaluate_task_local_linux, _repo_provenance
+
+        t1 = TASKS[0]
+        with mock.patch("verispec.veribench_experiments.evaluate_benchmark_task_offline", side_effect=RuntimeError("ipc socket vanished")), \
+             mock.patch("verispec.veribench_experiments.run_unit_suite", return_value={"status": "NOT_RUN", "case_results": []}):
+            res = _evaluate_task_local_linux(t1, t1["corrected_source"])
+        self.assertEqual(res["eval_status"], "INFRA_ERROR")
+        self.assertTrue(res["infra_error"])
+        self.assertFalse(res["compiled"])
+        self.assertFalse(res["hidden_passed"])
+
+        with mock.patch("verispec.veribench_experiments.subprocess.check_output", side_effect=["deadbeef\n", " M README.md\n"]):
+            with self.assertRaises(RuntimeError):
+                _repo_provenance(allow_dirty=False)
+        with mock.patch("verispec.veribench_experiments.subprocess.check_output", side_effect=["deadbeef\n", " M README.md\n"]):
+            prov = _repo_provenance(allow_dirty=True)
+            self.assertEqual(prov["git_commit"], "deadbeef")
+            self.assertTrue(prov["git_dirty"])
+            self.assertEqual(len(prov["source_hash"]), 64)
 
 
 if __name__ == "__main__":

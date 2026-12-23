@@ -227,11 +227,34 @@ export function useVeriSpecWorkflow() {
           }
           if (r?.verification_plan) setVerificationPlan(r.verification_plan);
           if (r?.repair) setRepairResult(r.repair);
+          if (r?.test_results?.unit) setUnitResult(r.test_results.unit);
+          if (r?.test_results?.mutation) setMutationResult(r.test_results.mutation);
+          const sanMap = r?.sanitizers || r?.sanitizer_results || latest.receipt?.sanitizer_results || r?.receipt?.sanitizer_results;
+          if (sanMap && typeof sanMap === 'object') {
+            const entries = Object.entries(sanMap);
+            if (entries.length > 0) {
+              const extractStatus = (v: unknown) =>
+                typeof v === 'string' ? v : String((v as { status?: unknown })?.status || 'NOT_RUN');
+              const statuses = entries.map(([, v]) => extractStatus(v));
+              const aggStatus = statuses.includes('SANITIZER_FINDING')
+                ? 'SANITIZER_FINDING'
+                : statuses.includes('BLOCKED')
+                  ? 'BLOCKED'
+                  : statuses.includes('PASS')
+                    ? 'PASS'
+                    : statuses[0];
+              setSanitizerResult({
+                status: aggStatus,
+                sanitizer: entries.map(([k]) => k).join('+'),
+                reason: entries.map(([k, v]) => `${k}: ${extractStatus(v)}`).join(' · '),
+              });
+            }
+          }
           if (latest.receipt || r?.receipt) {
             setReceipt(latest.receipt || r?.receipt || null);
             setRightTab('receipt');
           }
-          if (latest.state === 'BLOCKED' && latest.error) {
+          if ((latest.state === 'BLOCKED' || latest.state === 'FAILED' || latest.state === 'CANCELLED') && latest.error) {
             setBannerError(latest.error);
           }
           setDrawerExpanded(true);
@@ -323,7 +346,16 @@ export function useVeriSpecWorkflow() {
       setReturnType(t.specification.return_type || 'int');
       setOutputContract(t.specification.output_contract || '');
       setSpec(null);
+      setSpecIssues([]);
       setCounterfactuals(null);
+      setAstResult(null);
+      setReceipt(null);
+      setSanitizerResult(null);
+      setMutationResult(null);
+      setOracleResult(null);
+      setFaultExpResult(null);
+      setVerificationPlan(null);
+      setActiveJob(null);
       setProofcraftResult(null);
       setUnitResult(null);
       setRapidcheckResult(null);
@@ -331,6 +363,9 @@ export function useVeriSpecWorkflow() {
       setRapidcheckJustification('');
       setRepairResult(null);
       setSelectedEvidenceIds([]);
+      setInitialCode(DEFAULT_CPP);
+      setCode(DEFAULT_CPP);
+      setBannerError(null);
       if (Array.isArray(t.visible_examples) && t.visible_examples.length > 0) {
         setUnitCasesJson(JSON.stringify(t.visible_examples));
       }
@@ -363,6 +398,17 @@ export function useVeriSpecWorkflow() {
         return node?.metadata?.specification_id === nextSpec.specification_id;
       });
       setSelectedEvidenceIds(scopedSelected);
+      setAstResult(null);
+      setReceipt(null);
+      setSanitizerResult(null);
+      setMutationResult(null);
+      setUnitResult(null);
+      setRapidcheckResult(null);
+      setRepairResult(null);
+      setOracleResult(null);
+      setFaultExpResult(null);
+      setVerificationPlan(null);
+      setActiveJob(null);
       setProofcraftResult(null);
       const cf = await api.counterfactuals(nextSpec.specification_id, scopedSelected);
       setCounterfactuals(cf);
@@ -641,6 +687,7 @@ export function useVeriSpecWorkflow() {
     rightTab,
     setRightTab,
     activeJob,
+    setActiveJob,
     receipt,
     setReceipt,
     recentReceipts,

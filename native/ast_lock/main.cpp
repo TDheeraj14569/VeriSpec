@@ -8,6 +8,7 @@
 #include <llvm/Support/Error.h>
 #include <llvm/Support/raw_ostream.h>
 
+#include <cstdio>
 #include <string>
 
 namespace {
@@ -22,9 +23,16 @@ std::string escapeJson(const std::string &input) {
     case '\n': result += "\\n"; break;
     case '\r': result += "\\r"; break;
     case '\t': result += "\\t"; break;
+    case '\b': result += "\\b"; break;
+    case '\f': result += "\\f"; break;
     default:
-      if (ch < 0x20) result += ' ';
-      else result += static_cast<char>(ch);
+      if (ch < 0x20) {
+        char buf[8];
+        std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(ch));
+        result += buf;
+      } else {
+        result += static_cast<char>(ch);
+      }
     }
   }
   return result;
@@ -44,14 +52,14 @@ public:
     if (decl->isImplicit() || !shouldEmit(decl->getLocation())) return true;
     llvm::outs() << "{\"kind\":\"namespace\",\"name\":\""
                  << escapeJson(decl->getQualifiedNameAsString()) << "\",\"file\":\""
-                 << escapeJson(source_.getFilename(decl->getLocation()).str()) << "\",\"line\":"
+                 << escapeJson(source_.getFilename(source_.getSpellingLoc(decl->getLocation())).str()) << "\",\"line\":"
                  << source_.getSpellingLineNumber(decl->getLocation()) << "}\n";
     return true;
   }
 
   bool VisitFunctionDecl(clang::FunctionDecl *decl) {
     if (decl->isImplicit() || !shouldEmit(decl->getLocation())) return true;
-    std::string file = source_.getFilename(decl->getLocation()).str();
+    std::string file = source_.getFilename(source_.getSpellingLoc(decl->getLocation())).str();
     if (file.empty()) return true;
     const bool isMethod = llvm::isa<clang::CXXMethodDecl>(decl);
     llvm::outs() << "{\"kind\":\"" << (isMethod ? "method" : "function") << "\",\"name\":\""
@@ -72,7 +80,7 @@ public:
     if (!decl->isThisDeclarationADefinition() || decl->isImplicit() || !shouldEmit(decl->getLocation())) return true;
     llvm::outs() << "{\"kind\":\"class\",\"tag\":\"" << (decl->isStruct() ? "struct" : "class")
                  << "\",\"name\":\"" << escapeJson(decl->getQualifiedNameAsString()) << "\",\"file\":\""
-                 << escapeJson(source_.getFilename(decl->getLocation()).str()) << "\",\"line\":"
+                 << escapeJson(source_.getFilename(source_.getSpellingLoc(decl->getLocation())).str()) << "\",\"line\":"
                  << source_.getSpellingLineNumber(decl->getLocation()) << ",\"fields\":[";
     bool first = true;
     for (const auto *field : decl->fields()) {
@@ -91,7 +99,7 @@ public:
     llvm::outs() << "{\"kind\":\"symbol_reference\",\"name\":\""
                  << escapeJson(decl->getQualifiedNameAsString()) << "\",\"type\":\""
                  << escapeJson(expr->getType().getAsString()) << "\",\"file\":\""
-                 << escapeJson(source_.getFilename(expr->getLocation()).str()) << "\",\"line\":"
+                 << escapeJson(source_.getFilename(source_.getSpellingLoc(expr->getLocation())).str()) << "\",\"line\":"
                  << source_.getSpellingLineNumber(expr->getLocation()) << "}\n";
     return true;
   }
@@ -102,7 +110,7 @@ public:
     llvm::outs() << "{\"kind\":\"member_reference\",\"name\":\""
                  << escapeJson(member->getQualifiedNameAsString()) << "\",\"type\":\""
                  << escapeJson(expr->getType().getAsString()) << "\",\"file\":\""
-                 << escapeJson(source_.getFilename(expr->getMemberLoc()).str()) << "\",\"line\":"
+                 << escapeJson(source_.getFilename(source_.getSpellingLoc(expr->getMemberLoc())).str()) << "\",\"line\":"
                  << source_.getSpellingLineNumber(expr->getMemberLoc()) << "}\n";
     return true;
   }
@@ -127,7 +135,7 @@ public:
     llvm::outs() << "{\"kind\":\"call\",\"name\":\""
                  << escapeJson(calleeName) << "\",\"type\":\""
                  << escapeJson(calleeType) << "\",\"file\":\""
-                 << escapeJson(source_.getFilename(loc).str()) << "\",\"line\":"
+                 << escapeJson(source_.getFilename(source_.getSpellingLoc(loc)).str()) << "\",\"line\":"
                  << source_.getSpellingLineNumber(loc) << "}\n";
     return true;
   }

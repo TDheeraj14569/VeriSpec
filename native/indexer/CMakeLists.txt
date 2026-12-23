@@ -1,5 +1,8 @@
 add_executable(verispec-indexer main.cpp)
 target_compile_features(verispec-indexer PRIVATE cxx_std_17)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(verispec-indexer PRIVATE -Wall -Wextra -Wpedantic)
+endif()
 if(WIN32 AND NOT MSVC)
   target_link_options(verispec-indexer PRIVATE -static -static-libgcc -static-libstdc++)
 endif()

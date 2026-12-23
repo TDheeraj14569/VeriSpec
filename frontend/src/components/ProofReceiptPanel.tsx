@@ -165,11 +165,19 @@ export function ProofReceiptPanel({ receipt, recentReceipts, onSelectReceipt }: 
         </div>
       </div>
 
-      {receipt.test_provenance && typeof receipt.test_provenance === 'string' && (
+      {(receipt.test_provenance || (receipt.known_limitations || []).length > 0) && (
         <div className="card">
           <div className="card-head"><span>Oracle Provenance &amp; Known Limitations</span></div>
           <div className="card-body" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-            <div>{receipt.test_provenance}</div>
+            {typeof receipt.test_provenance === 'string' && <div>{receipt.test_provenance}</div>}
+            {receipt.test_provenance && typeof receipt.test_provenance === 'object' && (
+              Object.entries(receipt.test_provenance).map(([k, v]) => (
+                <div key={k} className="kv-line">
+                  <span className="kv-key mono">{k}</span>
+                  <span className="kv-val">{String(v)}</span>
+                </div>
+              ))
+            )}
             {(receipt.known_limitations || []).map((lim, i) => (
               <div key={i} style={{ color: 'var(--text-muted)' }}>• {lim}</div>
             ))}

@@ -72,7 +72,19 @@ export function DiagnosticsDrawer({
 
   return (
     <section className={`drawer ${expanded ? 'expanded' : 'collapsed'}`} aria-label="Verification Diagnostics Drawer">
-      <div className="drawer-bar" onClick={onToggleExpand}>
+      <div
+        className="drawer-bar"
+        role="button"
+        tabIndex={0}
+        aria-expanded={expanded}
+        onClick={onToggleExpand}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onToggleExpand();
+          }
+        }}
+      >
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 12 }}>
             <Terminal size={13} color="var(--accent)" />
@@ -207,7 +219,15 @@ export function DiagnosticsDrawer({
                   <div className="card-head"><span>Sanitizers</span></div>
                   <div className="card-body">
                     <div className="kv-line">
-                      <span className="kv-key">Last Sanitizer</span>
+                      <span className="kv-key">
+                        {sanitizerResult?.sanitizer
+                          ? `Sanitizer (${String(sanitizerResult.sanitizer)
+                              .replace(/\baddress\b/gi, 'ASAN')
+                              .replace(/\bundefined\b/gi, 'UBSAN')
+                              .replace(/\bthread\b/gi, 'TSAN')
+                              .toUpperCase()})`
+                          : 'Last Sanitizer'}
+                      </span>
                       <span className="kv-val mono">{sanitizerResult?.status || 'NOT_RUN'}</span>
                     </div>
                     <div style={{ fontSize: 11, color: 'var(--text-secondary)' }} className="mono">
@@ -393,7 +413,13 @@ export function DiagnosticsDrawer({
                           </td>
                           <td className="mono">{(c.false_acceptance_rate * 100).toFixed(1)}%</td>
                           <td className="mono">
-                            {c.fault_contaminating_test_detection_precision ?? 'n/a'} / {c.fault_contaminating_test_detection_recall ?? 'n/a'}
+                            {typeof c.fault_contaminating_test_detection_precision === 'number'
+                              ? `${(c.fault_contaminating_test_detection_precision * 100).toFixed(1)}%`
+                              : 'n/a'}{' '}
+                            /{' '}
+                            {typeof c.fault_contaminating_test_detection_recall === 'number'
+                              ? `${(c.fault_contaminating_test_detection_recall * 100).toFixed(1)}%`
+                              : 'n/a'}
                           </td>
                           <td className="mono">{Number(c.median_latency_seconds).toFixed(1)}s / {Number(c.p95_latency_seconds).toFixed(0)}s</td>
                         </tr>

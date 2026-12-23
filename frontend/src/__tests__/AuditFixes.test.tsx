@@ -416,4 +416,106 @@ describe('VeriSpec Frontend Audit & Bug Regressions', () => {
     expect(screen.getByText('CMake: not on PATH')).toBeInTheDocument();
     expect(screen.getByText('clang++: ready')).toBeInTheDocument();
   });
+
+  it('renders object test_provenance, sanitizer mode, FAILED job error, AST_UNSANDBOXED pill, percentage P/R, and keeps Spec Contract pill read-only', async () => {
+    let specPosts = 0;
+    const fetchMock = buildFetchMock((url, init) => {
+      if (url.endsWith('/api/v1/specifications') && init?.method === 'POST') {
+        specPosts += 1;
+      }
+      if (url.includes('/api/v1/benchmarks/report')) {
+        return new Response(JSON.stringify({
+          task_count: 20,
+          splits: ['validation', 'held_out'],
+          configurations: [
+            {
+              configuration: 'G_complete_system',
+              first_attempt_compilation_rate: 0.9,
+              first_attempt_hidden_test_correctness: 0.85,
+              post_repair_correctness: 0.95,
+              post_repair_passed: 19,
+              task_count: 20,
+              false_acceptance_rate: 0.05,
+              false_accepts_count: 1,
+              fault_probe_tp: 6,
+              fault_probe_fn: 2,
+              fault_contaminating_test_detection_precision: 0.85,
+              fault_contaminating_test_detection_recall: 0.75,
+              median_latency_seconds: 1.2,
+              p95_latency_seconds: 4,
+            },
+          ],
+        }));
+      }
+      if (url.endsWith('/api/v1/ast-lock/validate') && init?.method === 'POST') {
+        return new Response(JSON.stringify({
+          status: 'PASS',
+          sandbox_confined: false,
+          execution_mode: 'AST_UNSANDBOXED',
+          functions: [{ name: 'clamp_value' }],
+          calls: [],
+        }));
+      }
+      if (url.includes('/api/v1/verification/sanitizer') && init?.method === 'POST') {
+        return new Response(JSON.stringify({ status: 'PASS', reason: 'No ASan errors found.' }), { status: 201 });
+      }
+      if (url.endsWith('/api/v1/jobs') && init?.method === 'POST') {
+        return new Response(JSON.stringify({ job_id: 'job-failed-1', state: 'GENERATING' }), { status: 202 });
+      }
+      if (url.includes('/api/v1/jobs/job-failed-1')) {
+        return new Response(JSON.stringify({
+          job_id: 'job-failed-1',
+          state: 'FAILED',
+          error: 'Sandbox memory limit exceeded',
+          result: {
+            test_results: { unit: { status: 'FAILED' } },
+            receipt: {
+              receipt_id: 'rcpt-obj-1234',
+              task_id: 'job-failed-1',
+              status: 'FAILED',
+              scope: 'bounded verification scope',
+              test_provenance: { unit: 'Caller-supplied fixtures' },
+              known_limitations: ['Bounded integer domain'],
+              executed_checks: ['compile'],
+              skipped_checks: ['z3'],
+            },
+          },
+        }));
+      }
+      return null;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText('Extract Spec')).toBeInTheDocument());
+
+    // Clicking 01 Spec Contract pipeline pill must NOT POST a specification row
+    fireEvent.click(screen.getByText('Spec Contract'));
+    expect(specPosts).toBe(0);
+
+    // VeriBench Precision/Recall displays percentages instead of raw decimals
+    fireEvent.click(screen.getByText('VeriBench & Baselines'));
+    expect(await screen.findByText('85.0% / 75.0%')).toBeInTheDocument();
+
+    // Drawer toggle bar is keyboard accessible
+    expect(document.querySelector('.drawer-bar')).toHaveAttribute('role', 'button');
+    expect(document.querySelector('.drawer-bar')).toHaveAttribute('tabindex', '0');
+
+    // Sanitizer button records and shows specific sanitizer mode
+    fireEvent.click(screen.getByText('TestOracle & Sanitizers'));
+    fireEvent.click(screen.getByText('ASan Check'));
+    expect(await screen.findByText('Sanitizer (ASAN)')).toBeInTheDocument();
+
+    // AST-Lock unsandboxed execution displays warning badge
+    fireEvent.click(screen.getByText('AST-Lock Check'));
+    await waitFor(() => expect(screen.getByText('AST_UNSANDBOXED')).toBeInTheDocument());
+
+    // FAILED job displays error banner, unit status, and object test_provenance map
+    fireEvent.click(screen.getByText('Extract Spec'));
+    await waitFor(() => expect(screen.getByText(/Extracted & hashed structured specification/i)).toBeInTheDocument());
+    fireEvent.click(screen.getByText(/Generate & Verify/i));
+    await waitFor(() => expect(screen.getByText(/Sandbox memory limit exceeded/i)).toBeInTheDocument(), { timeout: 2500 });
+    expect(screen.getByText('Caller-supplied fixtures')).toBeInTheDocument();
+    expect(screen.getByText(/Bounded integer domain/i)).toBeInTheDocument();
+  });
 });

@@ -30,5 +30,4 @@ tmp/
 .hypothesis/
 tests/.hypothesis/
 *.tsbuildinfo
-VeriSpec-complete-verifiable.zip
 audit/final-release-run.log

@@ -181,7 +181,7 @@ export interface ProofReceiptData {
   skipped_checks?: string[];
   skipped_verification?: string[];
   timeouts?: string[];
-  test_provenance?: string | null;
+  test_provenance?: string | Record<string, string> | null;
   known_limitations?: string[];
   token_count?: { prompt_tokens?: number | null; generated_tokens?: number | null };
   inference_latency?: {
@@ -296,6 +296,9 @@ export interface JobRecord {
     };
     verification_plan?: ProofReceiptData["verification_plan"];
     verification?: ProofReceiptData["compile_and_run"];
+    test_results?: Record<string, any> | null;
+    sanitizers?: ProofReceiptData["sanitizer_results"];
+    sanitizer_results?: ProofReceiptData["sanitizer_results"];
     repair?: RepairResultData | null;
     receipt?: ProofReceiptData;
   } | null;

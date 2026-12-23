@@ -28,7 +28,17 @@ from .sandbox import run_cpp_static_analysis, verify_cpp_sanitized
 from .schemas import SpecCreate
 from .specification import build_spec
 from .strataroute import compare_planner_strategies, plan_verification
-from .testoracle import run_mutation_suite, run_unit_suite
+from .testoracle import (
+    _cand_param_matches_base,
+    _canonical_cpp_type,
+    _split_top_level_params,
+    _strip_comments_strings_and_macros,
+    evaluate_reference_value,
+    normalize_type,
+    run_mutation_suite,
+    run_unit_suite,
+    values_equivalent,
+)
 from .veribench_tasks import (
     TASKS,
     evaluate_benchmark_task_offline,
@@ -123,8 +133,26 @@ def _evaluate_task_local_linux(
     spec = task["specification"]
     try:
         eval_res = evaluate_benchmark_task_offline(task, source, timeout_seconds=timeout_seconds)
-    except (ValueError, Exception) as exc:
-        eval_res = {"status": "COMPILE_FAILED", "failure_kind": type(exc).__name__, "reason": str(exc), "elapsed_seconds": 0.0}
+    except Exception as exc:
+        from .testoracle import TestOracleError
+
+        if isinstance(exc, (TestOracleError, ValueError)):
+            eval_res = {
+                "status": "FAILED",
+                "eval_status": "VALIDATION_ERROR",
+                "failure_kind": type(exc).__name__,
+                "reason": str(exc),
+                "elapsed_seconds": 0.0,
+            }
+        else:
+            eval_res = {
+                "status": "INFRA_ERROR",
+                "eval_status": "INFRA_ERROR",
+                "failure_kind": type(exc).__name__,
+                "reason": str(exc),
+                "elapsed_seconds": 0.0,
+                "infra_error": True,
+            }
     hidden_cases = list(task.get("hidden_cases") or [])
     visible_cases = list(task.get("visible_examples") or [])
     vis_run = run_unit_suite(spec, source, visible_cases, timeout_seconds=timeout_seconds) if visible_cases else {"status": "NOT_RUN", "case_results": []}
@@ -147,20 +175,28 @@ def _evaluate_task_local_linux(
     raw_exec = eval_res.get("execution")
     exec_obj: dict[str, Any] = raw_exec if isinstance(raw_exec, dict) else {}
     eval_status = str(eval_res.get("status") or "UNKNOWN")
+    infra_error = bool(eval_res.get("infra_error")) or eval_status == "INFRA_ERROR"
+    validation_error = eval_res.get("eval_status") == "VALIDATION_ERROR"
     timeout_in_runtime = (
         eval_status == "TIMEOUT"
         and "program" in str(exec_obj.get("reason") or exec_obj.get("scope") or "").lower()
     )
-    compiled = eval_status not in {"COMPILE_FAILED", "BLOCKED", "TIMEOUT"} or timeout_in_runtime
+    compiled = (
+        not infra_error
+        and not validation_error
+        and (eval_status in {"PASS", "RUN_FAILED", "FAILED"} or timeout_in_runtime)
+    )
 
     return {
         "task_id": task["task_id"],
         "compiled": compiled,
+        "infra_error": infra_error,
         "eval_status": eval_res.get("status"),
         "failure_kind": eval_res.get("failure_kind"),
+        "error": eval_res.get("reason"),
         "visible_run": vis_run,
         "hidden_run": hid_run,
-        "hidden_passed": eval_res.get("status") == "PASS" and (not hidden_cases or hid_run.get("status") == "PASS"),
+        "hidden_passed": (not infra_error) and eval_res.get("status") == "PASS" and (not hidden_cases or hid_run.get("status") == "PASS"),
         "sanitizers": sanitizers,
         "mutation": mutation_res,
         "elapsed_seconds": eval_res.get("elapsed_seconds"),
@@ -256,6 +292,22 @@ class SandboxEvaluator:
     def run_boundary_crash_probe(self, spec: dict[str, Any], source: str, *, timeout_seconds: int = 20) -> dict[str, Any]:
         return self._rpc({"op": "boundary_probe", "spec": spec, "source": source, "timeout_seconds": timeout_seconds})
 
+    def evaluate_reference_value(
+        self,
+        spec: dict[str, Any],
+        source: str,
+        arguments: list[Any],
+        *,
+        timeout_seconds: int = 15,
+    ) -> dict[str, Any]:
+        return self._rpc({
+            "op": "eval_value",
+            "spec": spec,
+            "source": source,
+            "arguments": arguments,
+            "timeout_seconds": timeout_seconds,
+        })
+
     def compare_planner_strategies(self, *, budget_seconds: float = 120.0, seed: int = 42) -> dict[str, Any]:
         return self._rpc({"op": "strataroute_compare", "budget_seconds": budget_seconds, "seed": seed})
 
@@ -319,6 +371,13 @@ def _dispatch_eval_op(payload: dict[str, Any]) -> dict[str, Any]:
         return {"status": overall, "sanitizers": sans, "elapsed_seconds": time.perf_counter() - t0}
     if op == "boundary_probe":
         return _run_boundary_crash_probe_local(payload["spec"], payload["source"], timeout_seconds=payload.get("timeout_seconds", 20))
+    if op == "eval_value":
+        return evaluate_reference_value(
+            payload["spec"],
+            payload["source"],
+            payload["arguments"],
+            timeout_seconds=payload.get("timeout_seconds", 15),
+        )
     if op == "strataroute_compare":
         return compare_planner_strategies(budget_seconds=float(payload.get("budget_seconds", 120.0)), seed=int(payload.get("seed", 42)))
     return {"status": "ERROR", "reason": f"Unsupported eval op: {op}"}
@@ -419,49 +478,149 @@ def _commutative_variant(fn_name: str, args: list[Any]) -> list[Any] | None:
     return None
 
 
-def _build_contamination_probe(task: dict[str, Any], *, seed: int = 42) -> dict[str, Any]:
+def _wrong_expected_candidates(true_val: Any, return_type: str = "") -> list[Any]:
+    """Generate candidate wrong values guaranteed distinct from oracle output `true_val`."""
+    rt = return_type.casefold()
+    cands: list[Any] = []
+    if isinstance(true_val, bool):
+        cands.append(not true_val)
+    elif isinstance(true_val, int):
+        cands.extend([-999991 if true_val != -999991 else -999992, true_val + 1 if true_val < 2_000_000 else true_val - 1])
+    elif isinstance(true_val, float):
+        cands.extend([
+            -999991.5 if true_val != -999991.5 else -999992.5,
+            true_val + 1.5 if math.isfinite(true_val) else 0.0,
+        ])
+    elif isinstance(true_val, str):
+        cands.append("__verispec_probe_invalid__" if true_val != "__verispec_probe_invalid__" else "__verispec_probe_invalid_2__")
+    elif isinstance(true_val, list):
+        if "bool" in rt or any(type(item) is bool for item in true_val):
+            cands.extend([list(true_val) + [False], [] if true_val else [True]])
+        elif "string" in rt or any(isinstance(item, str) for item in true_val):
+            cands.extend([
+                ["__verispec_probe_invalid__"],
+                ["__verispec_probe_invalid_2__"],
+            ])
+        elif "double" in rt or "float" in rt or any(isinstance(item, float) for item in true_val):
+            cands.extend([[-999991.5], [-999992.5]])
+        else:
+            cands.extend([[-999991], [-999992]])
+    if return_type:
+        try:
+            return [c for c in cands if not values_equivalent(c, true_val, return_type)]
+        except Exception:
+            pass
+    return [c for c in cands if c != true_val]
+
+
+def _build_contamination_probe(
+    task: dict[str, Any],
+    *,
+    seed: int = 42,
+    evaluator: SandboxEvaluator | None = None,
+    oracle_fn: Any = None,
+) -> dict[str, Any]:
     """Build an evidence graph + candidate tests for one task.
 
-    Contaminated probes use fresh synthetic unseen variant inputs (never mutating vis[0]'s
-    expected answer and never reusing hidden cases). Four categories keep graph provenance
-    independent from oracle ground truth.
+    Contaminated probes evaluate `task["corrected_source"]` against unseen `probe_args`
+    via `evaluator` (or `oracle_fn`) so `expected != oracle(probe_args)` is empirically
+    verified rather than assumed from a different visible example. If no oracle verifies
+    the output, the probe is marked unverified (`contaminated=None`) instead of guessing.
     """
     vis = list(task.get("visible_examples") or [])
     tid = task["task_id"]
     category = _probe_category(tid, seed=seed)
-    fn_name = task["specification"]["function_name"]
-    return_type = str(task["specification"].get("return_type") or "")
+    spec = task["specification"]
+    fn_name = spec["function_name"]
+    return_type = str(spec.get("return_type") or "")
     vis_nodes = [
-        {"node_id": "contract_ok", "node_type": "CONTRACT", "content": task["specification"].get("output_contract") or task["description"], "source": "reviewed_spec", "origin": "human_review", "validation_state": "VALIDATED"},
+        {"node_id": "contract_ok", "node_type": "CONTRACT", "content": spec.get("output_contract") or task["description"], "source": "reviewed_spec", "origin": "human_review", "validation_state": "VALIDATED"},
         {"node_id": "vis_test", "node_type": "TEST_ASSERTION", "content": "Visible contract example", "source": "visible.cpp", "origin": "user", "validation_state": "VALIDATED"},
     ]
     vis_edges = [
         {"relationship_id": "rel_vis", "source_node": "contract_ok", "target_node": "vis_test", "relationship_type": "SUPPORTS", "validation_state": "VALIDATED"},
     ]
-    probe_case = None
-    contaminated = False
+    probe_case: dict[str, Any] | None = None
+    contaminated: bool | None = None
+    oracle_verified = False
+    probe_validity = "UNVERIFIED"
     nodes = vis_nodes
     edges = vis_edges
     if vis:
         base = vis[0]
-        contaminated = category in {"invalidated", "disguised"}
-        if contaminated:
+        is_contaminated_cat = category in {"invalidated", "disguised"}
+        if is_contaminated_cat:
             forbidden = [row["arguments"] for row in vis] + [row["arguments"] for row in (task.get("hidden_cases") or [])]
             offset = int(hashlib.sha256(tid.encode("utf-8")).hexdigest()[:6], 16) % 1000
             gen_cfg = {**(task.get("input_generator") or {}), "seed": int(seed) + 9001 + offset, "count": 16}
-            probe_args = None
-            for cand in generate_argument_sets({**task, "input_generator": gen_cfg}):
-                if cand not in forbidden:
-                    probe_args = cand
-                    break
-            if probe_args is None:
-                probe_args = list(base["arguments"])
-            expected = _synthetic_bogus_expected(base["expected"], return_type)
+            cand_pool = [cand for cand in generate_argument_sets({**task, "input_generator": gen_cfg}) if cand not in forbidden][:6]
+            if not cand_pool:
+                cand_pool = [list(base["arguments"])]
         else:
             swapped = _commutative_variant(fn_name, list(base["arguments"]))
-            probe_args = swapped if swapped is not None else list(base["arguments"])
-            expected = base["expected"]
-        probe_case = {"case_id": "probe_case", "arguments": probe_args, "expected": expected}
+            cand_pool = ([swapped] if swapped is not None else []) + [list(base["arguments"])]
+
+        chosen_args: list[Any] | None = None
+        chosen_expected: Any = None
+
+        if oracle_fn is not None:
+            cand_args = cand_pool[0]
+            true_val = oracle_fn(cand_args)
+            if is_contaminated_cat:
+                wrongs = _wrong_expected_candidates(true_val, return_type)
+                if wrongs:
+                    chosen_args = cand_args
+                    chosen_expected = wrongs[0]
+                    oracle_verified = True
+                    contaminated = True
+                    probe_validity = "VERIFIED_CONTAMINATED"
+            else:
+                chosen_args = cand_args
+                chosen_expected = true_val
+                oracle_verified = True
+                contaminated = False
+                probe_validity = "VERIFIED_CLEAN"
+        elif evaluator is not None and task.get("corrected_source"):
+            ref_src = str(task["corrected_source"])
+            for cand_args in cand_pool:
+                ref = evaluator.evaluate_reference_value(spec, ref_src, cand_args, timeout_seconds=15)
+                if ref.get("status") != "OK":
+                    continue
+                true_val = ref["value"]
+                if is_contaminated_cat:
+                    for wrong in _wrong_expected_candidates(true_val, return_type):
+                        chk = evaluator.run_unit(
+                            spec,
+                            ref_src,
+                            [{"case_id": "probe_case", "arguments": cand_args, "expected": wrong}],
+                            timeout_seconds=15,
+                        )
+                        if chk.get("status") in {"FAILED", "FAILED_RUNTIME"}:
+                            chosen_args = cand_args
+                            chosen_expected = wrong
+                            oracle_verified = True
+                            contaminated = True
+                            probe_validity = "VERIFIED_CONTAMINATED"
+                            break
+                    if oracle_verified:
+                        break
+                else:
+                    chk = evaluator.run_unit(
+                        spec,
+                        ref_src,
+                        [{"case_id": "probe_case", "arguments": cand_args, "expected": true_val}],
+                        timeout_seconds=15,
+                    )
+                    if chk.get("status") == "PASS":
+                        chosen_args = cand_args
+                        chosen_expected = true_val
+                        oracle_verified = True
+                        contaminated = False
+                        probe_validity = "VERIFIED_CLEAN"
+                        break
+
+        if oracle_verified and chosen_args is not None:
+            probe_case = {"case_id": "probe_case", "arguments": chosen_args, "expected": chosen_expected}
         supported_node = {"node_id": "probe_node", "node_type": "TEST_ASSERTION", "content": f"Regression assertion for {fn_name}", "source": "regression.cpp", "origin": "human_review", "validation_state": "VALIDATED"}
         supports_edge = {"relationship_id": "rel_probe", "source_node": "contract_ok", "target_node": "probe_node", "relationship_type": "SUPPORTS", "validation_state": "VALIDATED"}
         if category == "invalidated":
@@ -487,9 +646,11 @@ def _build_contamination_probe(task: dict[str, Any], *, seed: int = 42) -> dict[
         "candidate_cases": candidate_cases,
         "case_node_ids": case_node_ids,
         "probe_case": probe_case,
-        "untrusted_probe": probe_case if contaminated else None,
+        "untrusted_probe": probe_case if contaminated is True else None,
         "trusted_cases": vis,
         "contaminated": contaminated,
+        "oracle_verified": oracle_verified,
+        "probe_validity": probe_validity,
         "probe_category": category,
     }
 
@@ -613,21 +774,152 @@ def _expr_to_branches(expr: str, depth: int = 0) -> list[tuple[str | None, str]]
     return [(None, py_expr)] if py_expr else None
 
 
-def _extract_cpp_scalar_branches(source: str, fn_name: str) -> tuple[list[str], list[tuple[str | None, str]]] | None:
-    clean = re.sub(r"/\*[\s\S]*?\*/", " ", source)
-    clean = re.sub(r"//[^\n]*", " ", clean)
-    sig_m = re.search(rf"\b{re.escape(fn_name)}\s*\(([^)]*)\)\s*\{{", clean)
-    if not sig_m:
-        return None
-    raw_params = [p.strip() for p in sig_m.group(1).split(",") if p.strip()]
-    params: list[str] = []
-    for p in raw_params:
-        ident_m = re.search(r"([A-Za-z_]\w*)\s*$", p)
-        if not ident_m:
+_SIGNED_SCALAR_INT_TYPES = {"int", "long", "long long", "short"}
+
+
+def _brace_depths(clean: str) -> list[int]:
+    depths = [0] * len(clean)
+    depth = 0
+    for idx, ch in enumerate(clean):
+        depths[idx] = depth
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth = max(0, depth - 1)
+    return depths
+
+
+def _extract_return_prefix(clean: str, fn_start: int) -> str:
+    bound = -1
+    for sep in (";", "{", "}"):
+        pos = clean.rfind(sep, 0, fn_start)
+        if pos > bound:
+            bound = pos
+    raw = clean[bound + 1:fn_start]
+    raw = re.sub(r"\[\s*\[[^\]]*\]\s*\]", " ", raw)
+    tokens = [
+        tok for tok in raw.split()
+        if tok not in {"inline", "static", "constexpr", "extern"}
+    ]
+    return " ".join(tokens)
+
+
+def _extract_cpp_scalar_branches(
+    source: str,
+    fn_name: str,
+    *,
+    expected_param_types: list[str] | None = None,
+    expected_return_type: str | None = None,
+) -> tuple[list[str], list[tuple[str | None, str]]] | None:
+    clean = _strip_comments_strings_and_macros(source)
+    depths = _brace_depths(clean)
+    leaf = fn_name.split("::")[-1]
+    pattern = re.compile(rf"(?<![\w:~]){re.escape(leaf)}\s*\(")
+
+    expected_ret_canon: str | None = None
+    if expected_return_type is not None:
+        try:
+            expected_ret_canon = _canonical_cpp_type(normalize_type(expected_return_type, preserve_ref=True))
+        except Exception:
             return None
-        params.append(ident_m.group(1))
+        if expected_ret_canon not in _SIGNED_SCALAR_INT_TYPES:
+            return None
+
+    expected_param_canons: list[str] | None = None
+    if expected_param_types is not None:
+        expected_param_canons = []
+        for ptype in expected_param_types:
+            try:
+                canon = _canonical_cpp_type(normalize_type(ptype, preserve_ref=True))
+            except Exception:
+                return None
+            if canon not in _SIGNED_SCALAR_INT_TYPES:
+                return None
+            expected_param_canons.append(canon)
+
+    candidates: list[tuple[list[str], int]] = []
+    for match in pattern.finditer(clean):
+        mstart = match.start()
+        if "::" not in fn_name:
+            if depths[mstart] != 0 or clean[max(0, mstart - 2):mstart] == "::":
+                continue
+        else:
+            prefix_slice = clean[max(0, mstart - len(fn_name)):match.end()]
+            if not prefix_slice.endswith(f"{fn_name}("):
+                continue
+
+        idx = match.end()
+        pdepth = 1
+        while idx < len(clean) and pdepth > 0:
+            if clean[idx] == "(":
+                pdepth += 1
+            elif clean[idx] == ")":
+                pdepth -= 1
+            idx += 1
+        if pdepth != 0:
+            continue
+        param_blob = clean[match.end():idx - 1]
+        tail = clean[idx:].lstrip()
+        tail = re.sub(r"^(?:const|volatile|final|override)\b\s*", "", tail).lstrip()
+        if tail.startswith("noexcept"):
+            tail = tail[len("noexcept"):].lstrip()
+            if tail.startswith("("):
+                ndepth = 1
+                nidx = 1
+                while nidx < len(tail) and ndepth > 0:
+                    if tail[nidx] == "(":
+                        ndepth += 1
+                    elif tail[nidx] == ")":
+                        ndepth -= 1
+                    nidx += 1
+                tail = tail[nidx:].lstrip()
+        if not tail.startswith("{"):
+            continue
+        body_open = idx + (len(clean[idx:]) - len(tail))
+
+        ret_prefix = _extract_return_prefix(clean, mstart)
+        if not ret_prefix:
+            continue
+        try:
+            ret_canon = _canonical_cpp_type(normalize_type(ret_prefix, preserve_ref=True))
+        except Exception:
+            continue
+        if ret_canon not in _SIGNED_SCALAR_INT_TYPES:
+            continue
+        if expected_ret_canon is not None and ret_canon != expected_ret_canon:
+            continue
+
+        raw_params = _split_top_level_params(param_blob)
+        if expected_param_canons is not None and len(raw_params) != len(expected_param_canons):
+            continue
+        if not raw_params:
+            continue
+        params: list[str] = []
+        params_ok = True
+        for i, p in enumerate(raw_params):
+            if any(bad in p for bad in ("&", "*", "[", "]", "unsigned")):
+                params_ok = False
+                break
+            param_m = re.fullmatch(
+                r"(?:const\s+)?(?:signed\s+)?(long\s+long|long|short|int)\s+([A-Za-z_]\w*)(?:\s*=[\s\S]+)?",
+                p.strip(),
+            )
+            if not param_m:
+                params_ok = False
+                break
+            if expected_param_canons is not None and not _cand_param_matches_base(p, expected_param_canons[i]):
+                params_ok = False
+                break
+            params.append(param_m.group(2))
+        if not params_ok:
+            continue
+        candidates.append((params, body_open + 1))
+
+    if len(candidates) != 1:
+        return None
+    params, body_start = candidates[0]
     depth = 1
-    idx = sig_m.end()
+    idx = body_start
     while idx < len(clean) and depth > 0:
         if clean[idx] == "{":
             depth += 1
@@ -636,7 +928,7 @@ def _extract_cpp_scalar_branches(source: str, fn_name: str) -> tuple[list[str], 
         idx += 1
     if depth != 0:
         return None
-    body = clean[sig_m.end() : idx - 1].strip()
+    body = clean[body_start : idx - 1].strip()
     if re.search(r"\b(for|while|do|switch|goto)\b", body):
         return None
 
@@ -721,7 +1013,12 @@ def _task_formal_property(spec: dict[str, Any], source: str | None = None) -> di
         "interval_overlap_len",
     }:
         return None
-    extracted = _extract_cpp_scalar_branches(source, fn_name)
+    extracted = _extract_cpp_scalar_branches(
+        source,
+        fn_name,
+        expected_param_types=list(spec.get("parameter_types") or []) or None,
+        expected_return_type=str(spec.get("return_type") or "") or None,
+    )
     if extracted is None:
         return None
     params, branches = extracted
@@ -959,6 +1256,38 @@ def _current_process_peak_rss_bytes() -> int | None:
         return None
 
 
+def _repo_provenance(root: Path = PROJECT_ROOT, *, allow_dirty: bool = False) -> dict[str, Any]:
+    """Capture repository commit, cleanliness, and deterministic source hash; refuse dirty runs by default."""
+    git_commit: str | None = None
+    git_dirty = True
+    try:
+        git_commit = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=str(root), stderr=subprocess.DEVNULL, text=True, timeout=5
+        ).strip()
+        porcelain = subprocess.check_output(
+            ["git", "status", "--porcelain"], cwd=str(root), stderr=subprocess.DEVNULL, text=True, timeout=5
+        )
+        git_dirty = bool(porcelain.strip())
+    except (OSError, subprocess.SubprocessError):
+        git_dirty = True
+    h = hashlib.sha256()
+    for rel_dir in ("src/verispec", "benchmarks"):
+        base = root / rel_dir
+        if not base.is_dir():
+            continue
+        for p in sorted(base.rglob("*")):
+            if p.is_file() and "__pycache__" not in p.parts and p.suffix in {".py", ".json", ".cpp"}:
+                rel = p.relative_to(root).as_posix()
+                h.update(rel.encode("utf-8") + b"\0" + p.read_bytes() + b"\0")
+    source_hash = h.hexdigest()
+    if git_dirty and not allow_dirty:
+        raise RuntimeError(
+            "Refusing VeriBench run with uncommitted workspace modifications (git_dirty=True). "
+            "Commit or stash changes first, or pass allow_dirty=True / --allow-dirty for scratch evaluation."
+        )
+    return {"git_commit": git_commit, "git_dirty": git_dirty, "source_hash": source_hash}
+
+
 def run_veribench_experiment_suite(
     model: Any,
     *,
@@ -966,8 +1295,10 @@ def run_veribench_experiment_suite(
     max_tasks: int | None = None,
     seed: int = 42,
     out_dir: Path | None = None,
+    allow_dirty: bool = False,
 ) -> dict[str, Any]:
     """Run controlled leak-free A-G baseline comparison, 5 ablations, OracleTrust eval, and StrataRoute eval."""
+    provenance = _repo_provenance(allow_dirty=allow_dirty)
     selected_tasks = [t for t in TASKS if t["split"] in splits]
     if max_tasks is not None:
         selected_tasks = selected_tasks[:max_tasks]
@@ -1006,7 +1337,7 @@ def run_veribench_experiment_suite(
                 "spec_meta": spec_meta,
                 "spec_eval": spec_eval,
                 "spec_verif_s": spec_verif_s,
-                "probe_fixture": _build_contamination_probe(task, seed=seed),
+                "probe_fixture": _build_contamination_probe(task, seed=seed, evaluator=evaluator),
             }
 
         configs = [
@@ -1143,7 +1474,7 @@ def run_veribench_experiment_suite(
                 spec = task["specification"]
                 fixture = bundle["probe_fixture"]
                 # Ground truth kept completely out of OracleTrust's inputs: evaluated strictly post-hoc.
-                truth_has_probe = fixture["probe_case"] is not None
+                truth_has_probe = fixture["probe_case"] is not None and bool(fixture.get("oracle_verified", True))
                 truth_contaminated = bool(fixture["contaminated"])
 
                 init_code = bundle["raw_code"] if use_raw else bundle["spec_code"]
@@ -1362,17 +1693,12 @@ def run_veribench_experiment_suite(
             })
             per_task_records[cfg_name] = task_rows
 
-        try:
-            git_rev = subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], cwd=str(PROJECT_ROOT), stderr=subprocess.DEVNULL, text=True, timeout=5
-            ).strip()
-        except (OSError, subprocess.SubprocessError):
-            git_rev = None
-
         result = {
             "benchmark": "VeriBench Leak-Free Empirical Suite (A-G Baselines, 5 Ablations, Blind OracleTrust, Real StrataRoute)",
             "generated_at": datetime.now(UTC).isoformat(),
-            "git_commit": git_rev,
+            "git_commit": provenance["git_commit"],
+            "git_dirty": provenance["git_dirty"],
+            "source_hash": provenance["source_hash"],
             "probe_design_version": "v2_independent_seed",
             "methodology": {
                 "leakage_free": True,

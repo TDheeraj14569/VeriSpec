@@ -371,16 +371,18 @@ def _bwrap_ast_available() -> str | None:
     return bwrap_bin
 
 
-def _resolve_ast_sandbox_policy(*, allow_unsandboxed: bool | None = None) -> bool:
+def _resolve_ast_sandbox_policy(*, allow_unsandboxed: bool | None = None, untrusted: bool = False) -> bool:
     """Return True when AST-Lock must refuse unconfined execution and require bubblewrap."""
+    if untrusted:
+        return True
     strict_env = os.getenv("VERISPEC_REQUIRE_AST_SANDBOX", "").strip().lower()
     if strict_env in {"1", "true", "yes"}:
         return True
-    if os.name == "posix":
-        if allow_unsandboxed is True:
-            return False
-        if os.getenv("VERISPEC_ALLOW_UNSANDBOXED_AST", "").strip().lower() in {"1", "true", "yes"}:
-            return False
+    if allow_unsandboxed is True:
+        return False
+    if os.getenv("VERISPEC_ALLOW_UNSANDBOXED_AST", "").strip().lower() in {"1", "true", "yes"}:
+        return False
+    if os.name == "posix" or untrusted:
         return True
     return allow_unsandboxed is False
 
@@ -436,14 +438,20 @@ def _confine_ast_command(
     return args
 
 
-def _prepare_ast_limits(command: list[str], *, timeout_seconds: int) -> tuple[list[str], bool, str | None]:
+def _prepare_ast_limits(
+    command: list[str], *, timeout_seconds: int, require_limits: bool = False
+) -> tuple[list[str], bool, str | None]:
     """Wrap Linux AST extraction subprocesses with OS CPU/memory bounds via prlimit when present."""
     if os.name != "posix":
         return command, False, "Windows host lacks POSIX prlimit; wall-clock timeout enforced without OS RLIMIT_AS."
     prlimit = shutil.which("prlimit")
     if not prlimit:
-        if os.getenv("VERISPEC_REQUIRE_PRLIMIT", "").strip().lower() in {"1", "true", "yes"}:
-            raise RuntimeError("VERISPEC_REQUIRE_PRLIMIT=1 requires POSIX prlimit on PATH.")
+        allow_no_prlimit = os.getenv("VERISPEC_ALLOW_NO_PRLIMIT", "").strip().lower() in {"1", "true", "yes"}
+        explicit_prlimit = os.getenv("VERISPEC_REQUIRE_PRLIMIT", "").strip().lower() in {"1", "true", "yes"}
+        if explicit_prlimit or (require_limits and not allow_no_prlimit):
+            raise RuntimeError(
+                "POSIX prlimit utility is unavailable; refusing unbounded AST execution when resource confinement is required."
+            )
         return command, False, "POSIX prlimit utility is unavailable; AST subprocess executed with wall-clock timeout only."
     cpu = max(1, int(timeout_seconds))
     return [
@@ -504,6 +512,7 @@ def _run_bounded_ast_process(
         limited_cmd, limits_enforced, limit_note = _prepare_ast_limits(
             command,
             timeout_seconds=max(1, min(int(timeout_seconds), int(math.ceil(rem_now)))),
+            require_limits=require_sandbox,
         )
         confined = False
         if confine_bwrap:
@@ -735,7 +744,8 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
                            max_ast_bytes: int = MAX_AST_BYTES,
                            compile_flags: list[str] | None = None,
                            allowed_roots: list[Path] | None = None,
-                           allow_unsandboxed: bool | None = None) -> dict[str, Any]:
+                           allow_unsandboxed: bool | None = None,
+                           untrusted: bool = False) -> dict[str, Any]:
     """Extract compiler AST for one bounded C++ translation unit via LibTooling or clang++ JSON."""
     source_path = Path(path).resolve(strict=True)
     if not source_path.is_file() or source_path.stat().st_size > MAX_SOURCE_BYTES:
@@ -751,7 +761,7 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
     )
     extra_non_std = [f for f in clean_flags if not f.startswith("-std=")]
     started = time.perf_counter()
-    require_sandbox = _resolve_ast_sandbox_policy(allow_unsandboxed=allow_unsandboxed)
+    require_sandbox = _resolve_ast_sandbox_policy(allow_unsandboxed=allow_unsandboxed, untrusted=untrusted)
 
     diag_roots = list(allowed_roots or [source_path.parent])
     if source_path.parent not in diag_roots:
@@ -778,7 +788,7 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
             command, clang_limits_enforced, clang_limit_note = _prepare_ast_limits([
                 compiler, "-std=c++17", *extra_non_std, "-fsyntax-only", "-fno-color-diagnostics",
                 "-Xclang", "-ast-dump=json", str(source_path),
-            ], timeout_seconds=timeout_seconds)
+            ], timeout_seconds=timeout_seconds, require_limits=require_sandbox)
             wrapped_cmd = _confine_ast_command(
                 command, cwd=source_path.parent, allowed_roots=diag_roots, require_sandbox=require_sandbox,
             )

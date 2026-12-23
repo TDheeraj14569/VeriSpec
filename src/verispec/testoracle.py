@@ -1401,6 +1401,75 @@ def run_unit_suite(spec: dict[str, Any], source: str, cases: Sequence[dict[str, 
             "scope": "Observed function results for explicit cases via process-isolated sandbox worker."}
 
 
+def _decoded_wire_to_json(val: Any) -> Any:
+    """Convert decoded TestOracle wire values (bytes for std::string) into JSON-serializable Python values."""
+    if isinstance(val, (bytes, bytearray)):
+        return bytes(val).decode("utf-8")
+    if isinstance(val, list):
+        return [_decoded_wire_to_json(item) for item in val]
+    return val
+
+
+def values_equivalent(actual: Any, expected: Any, type_name: str, *, atol: float | None = None, rtol: float | None = None) -> bool:
+    """Compare two host Python values under TestOracle C++ semantics for `type_name`."""
+    norm = _valid_type(type_name)
+    elem = _vector_element(norm)
+    if norm in _STRING_TYPES and isinstance(actual, str):
+        actual_wire: Any = actual.encode("utf-8")
+    elif elem and elem in _STRING_TYPES and isinstance(actual, list):
+        actual_wire = [item.encode("utf-8") if isinstance(item, str) else item for item in actual]
+    else:
+        actual_wire = actual
+    return _values_match(actual_wire, expected, type_name, atol=atol, rtol=rtol)
+
+
+def evaluate_reference_value(
+    spec: dict[str, Any],
+    source: str,
+    arguments: Sequence[Any],
+    *,
+    timeout_seconds: int = 15,
+    deadline_monotonic: float | None = None,
+) -> dict[str, Any]:
+    """Execute a C++ implementation on a single argument tuple inside the isolated worker and return its decoded value."""
+    _, parameter_types, result_type = _specification_fields(spec)
+    if not isinstance(arguments, (list, tuple)) or len(arguments) != len(parameter_types):
+        raise TestOracleError(f"Expected {len(parameter_types)} arguments.")
+    encoded_args = [_encode_wire_value(val, ptype) for val, ptype in zip(arguments, parameter_types, strict=True)]
+    stdin_lines = [
+        "CALL 0" + ("" if not encoded_args else " " + " ".join(encoded_args)),
+        "QUIT",
+    ]
+    worker_src = build_candidate_worker_driver(spec, candidate_source=source)
+    inline_anchor, linkage_hint = _candidate_linkage_anchor(spec, source)
+    run = verify_cpp_isolated_worker(
+        source,
+        worker_src,
+        stdin_bytes=("\n".join(stdin_lines) + "\n").encode("utf-8"),
+        timeout_seconds=timeout_seconds,
+        run_seconds=min(timeout_seconds, 10),
+        deadline_monotonic=deadline_monotonic,
+        inline_anchor_code=inline_anchor,
+        linkage_hint=linkage_hint,
+    )
+    run_status = str(run.get("status") or "")
+    outcomes, corrupted = _parse_worker_result_stream(str(run.get("result_stream") or ""), 1, result_type)
+    if run.get("result_truncated"):
+        corrupted = True
+    outcome = outcomes.get(0)
+    if run_status == "PASS" and not corrupted and len(outcomes) == 1 and outcome is not None and outcome[0] == "OK":
+        try:
+            json_value = _decoded_wire_to_json(outcome[1])
+        except UnicodeDecodeError:
+            return {"status": "NON_UTF8", "value": None, "execution": run}
+        return {"status": "OK", "value": json_value, "execution": run}
+    if run_status in {"BLOCKED", "TIMEOUT", "COMPILE_FAILED"}:
+        return {"status": run_status, "value": None, "execution": run}
+    if outcome is not None and outcome[0] in {"ERR", "EXC"}:
+        return {"status": "RUNTIME_ERROR", "value": None, "execution": run}
+    return {"status": "FAILED_RUNTIME", "value": None, "execution": run}
+
+
 def generate_integer_examples(
     bounds: Sequence[dict[str, int]],
     *,

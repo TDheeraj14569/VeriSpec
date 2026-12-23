@@ -1196,7 +1196,7 @@ def _execute_planned_extras(
                 stamped_san = stamp_check_result(san_tool, san_res, source_sha256=source_sha, specification_sha256=spec_sha)
                 sanitizer_results[san_mode] = stamped_san
                 check_records[san_tool] = stamped_san
-                if stamped_san.get("status") not in {"TIMEOUT", "BLOCKED", "NOT_RUN", "SKIPPED"}:
+                if stamped_san.get("status") not in {"TIMEOUT", "BLOCKED", "NOT_RUN", "SKIPPED", "UNSUPPORTED"}:
                     executed_checks.append(f"sanitizer_{san_mode}")
 
         if "mutation" in planned_names and supplied_cases and mutation_fn is not None:
@@ -1652,8 +1652,10 @@ def execute_verification_pipeline(
             statuses = [str(v.get("status") or "UNKNOWN") for v in extra_outcomes.values()]
             if any(st in BLOCKING_TOOL_STATUSES for st in statuses):
                 overall = next(st for st in statuses if st in BLOCKING_TOOL_STATUSES)
-            elif all(st in {"PASS", "STATIC_PASS", "UNSUPPORTED"} for st in statuses):
+            elif all(st in {"PASS", "STATIC_PASS"} for st in statuses):
                 overall = "PASS"
+            elif "UNSUPPORTED" in statuses and all(st in {"PASS", "STATIC_PASS", "UNSUPPORTED"} for st in statuses):
+                overall = "UNSUPPORTED"
             else:
                 overall = next((st for st in statuses if st not in {"PASS", "STATIC_PASS", "UNSUPPORTED"}), "FAILED")
             extra_err_parts = [

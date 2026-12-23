@@ -81,7 +81,7 @@ export default function App() {
             sub: wf.spec ? `${wf.spec.validation_state || 'DRAFT'} · ${wf.fnName}` : `Draft · ${wf.fnName || 'C++17'}`,
             tone: wf.spec?.validation_state === 'VALIDATED' ? 'ok' : wf.spec ? 'warn' : '',
             active: false,
-            onClick: () => wf.handleExtractSpec(),
+            onClick: () => wf.setBannerInfo('Edit the Task & Spec fields on the left panel, then click Extract Spec.'),
           },
           {
             idx: '02',
@@ -95,7 +95,14 @@ export default function App() {
             idx: '03',
             name: 'AST-Lock',
             sub: wf.astResult?.status ? `Semantic: ${wf.astResult.status}` : 'LibTooling + Repo',
-            tone: wf.astResult?.status === 'PASS' ? 'ok' : wf.astResult?.status ? 'bad' : '',
+            tone:
+              wf.astResult?.status === 'PASS' || wf.astResult?.status === 'SIGNATURE_MATCH'
+                ? 'ok'
+                : wf.astResult?.status === 'UNAVAILABLE'
+                  ? 'warn'
+                  : wf.astResult?.status
+                    ? 'bad'
+                    : '',
             active: wf.centerTab === 'ast',
             onClick: () => wf.setCenterTab('ast'),
           },
@@ -129,9 +136,14 @@ export default function App() {
             tone:
               wf.receipt?.status === 'PASSED' ||
               wf.receipt?.status === 'PASS' ||
-              wf.receipt?.status === 'VERIFIED_WITHIN_DECLARED_SCOPE'
+              wf.receipt?.status === 'VERIFIED' ||
+              wf.receipt?.status === 'VERIFIED_WITHIN_DECLARED_SCOPE' ||
+              wf.receipt?.status === 'VERIFIED_FOR_SPECIFIED_PROPERTY'
                 ? 'ok'
-                : wf.receipt?.status === 'FAILED'
+                : wf.receipt?.status === 'FAILED' ||
+                    wf.receipt?.status === 'BLOCKED' ||
+                    wf.receipt?.status === 'RUN_FAILED' ||
+                    wf.receipt?.status === 'COMPILE_FAILED'
                   ? 'bad'
                   : wf.receipt
                     ? 'warn'
@@ -181,9 +193,16 @@ export default function App() {
                 type="button"
                 className="btn btn-sm btn-danger"
                 onClick={async () => {
+                  const jid = wf.activeJob!.job_id || wf.activeJob!.id;
                   try {
-                    const updated = await api.cancelJob(wf.activeJob!.job_id || wf.activeJob!.id);
-                    wf.setBannerInfo(`Cancelled job ${(updated.job_id || '').slice(0, 8)}.`);
+                    const cancelled = await api.cancelJob(jid);
+                    const full = cancelled.receipt ? cancelled : await api.getJob(jid);
+                    wf.setActiveJob(full);
+                    if (full.receipt || full.result?.receipt) {
+                      wf.setReceipt(full.receipt || full.result?.receipt || null);
+                      wf.setRightTab('receipt');
+                    }
+                    wf.setBannerInfo(`Cancelled job ${(full.job_id || jid).slice(0, 8)}.`);
                   } catch (err: any) {
                     wf.handleApiError(err, 'Cancel request failed.');
                   }
@@ -322,12 +341,17 @@ export default function App() {
             faultExpResult={wf.faultExpResult}
             onRunFaultExperiment={async () => {
               if (!wf.spec) return;
+              if (wf.initialCode.trim() === wf.code.trim()) {
+                wf.setBannerError('Initial and current source codes are identical; edit code or run repair first.');
+                return;
+              }
               const parsedCases = parseUnitCases(wf.unitCasesJson);
               if (!parsedCases.ok) {
                 wf.setBannerError(parsedCases.error);
                 return;
               }
               wf.setBannerError(null);
+              wf.setBusyAction('fault_exp');
               try {
                 const res = await api.runFaultExperiment({
                   specification_id: wf.spec.specification_id,
@@ -338,6 +362,8 @@ export default function App() {
                 wf.setFaultExpResult(res);
               } catch (err: any) {
                 wf.handleApiError(err, 'Fault-contamination check failed.');
+              } finally {
+                wf.setBusyAction(null);
               }
             }}
             receipt={wf.receipt}
@@ -356,6 +382,8 @@ export default function App() {
             }}
             verificationPlan={wf.verificationPlan}
             strataCompare={wf.strataCompare}
+            busyAction={wf.busyAction}
+            identicalCodes={wf.initialCode.trim() === wf.code.trim()}
             onCompareStrategies={async () => {
               wf.setBannerError(null);
               wf.setBusyAction('strata');
@@ -435,7 +463,8 @@ export default function App() {
           onRunSanitizer={async (mode) => {
             wf.setBusyAction(mode);
             try {
-              wf.setSanitizerResult(await api.verifySanitizer(wf.code, mode));
+              const res = await api.verifySanitizer(wf.code, mode);
+              wf.setSanitizerResult({ ...res, sanitizer: mode });
               wf.setDrawerTab('tests');
               wf.setDrawerExpanded(true);
             } catch (err: any) {

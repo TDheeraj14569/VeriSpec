@@ -718,15 +718,24 @@ class AuditV3HardeningAndCorrectnessTests(unittest.TestCase):
             self.assertFalse(info_inc["metadata_complete"])
             self.assertFalse(info_inc["inference_ready"])
 
+            def _pack_kv_f32(k: str, v: float) -> bytes:
+                kb = k.encode("utf-8")
+                return struct.pack("<Q", len(kb)) + kb + struct.pack("<If", 6, v)
+
             g_ready = Path(tmp) / "ready.gguf"
             tname = b"blk.0.weight"
             ready_hdr = (
                 GGUF_MAGIC
-                + struct.pack("<IQQ", 3, 1, 4)
+                + struct.pack("<IQQ", 3, 1, 9)
                 + _pack_kv_str("general.name", "demo")
                 + _pack_kv_str("general.architecture", "qwen2")
                 + _pack_kv_str("tokenizer.ggml.model", "gpt2")
                 + _pack_kv_u32("qwen2.context_length", 8192)
+                + _pack_kv_u32("qwen2.embedding_length", 3584)
+                + _pack_kv_u32("qwen2.block_count", 28)
+                + _pack_kv_u32("qwen2.feed_forward_length", 18944)
+                + _pack_kv_u32("qwen2.attention.head_count", 28)
+                + _pack_kv_f32("qwen2.attention.layer_norm_rms_epsilon", 1e-6)
                 + struct.pack("<Q", len(tname)) + tname
                 + struct.pack("<IQ", 1, 1)
                 + struct.pack("<IQ", 0, 0)

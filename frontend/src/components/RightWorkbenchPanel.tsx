@@ -33,6 +33,8 @@ interface RightWorkbenchPanelProps {
   verificationPlan: ProofReceiptData['verification_plan'];
   strataCompare: any;
   onCompareStrategies: () => void;
+  busyAction?: string | null;
+  identicalCodes?: boolean;
 }
 
 export function RightWorkbenchPanel(props: RightWorkbenchPanelProps) {
@@ -56,6 +58,8 @@ export function RightWorkbenchPanel(props: RightWorkbenchPanelProps) {
     verificationPlan,
     strataCompare,
     onCompareStrategies,
+    busyAction = null,
+    identicalCodes = false,
   } = props;
 
   return (
@@ -77,7 +81,7 @@ export function RightWorkbenchPanel(props: RightWorkbenchPanelProps) {
             </button>
           ))}
         </div>
-        <button type="button" className="btn btn-sm" onClick={onAnalyzeOracleTrust}>
+        <button type="button" className="btn btn-sm" disabled={busyAction !== null} onClick={onAnalyzeOracleTrust}>
           Analyze
         </button>
       </div>
@@ -129,11 +133,16 @@ export function RightWorkbenchPanel(props: RightWorkbenchPanelProps) {
                 <button
                   type="button"
                   className="btn btn-sm btn-secondary"
-                  disabled={!spec}
+                  disabled={!spec || busyAction !== null || identicalCodes}
                   onClick={onRunFaultExperiment}
                 >
                   Compare Initial vs Repaired Oracle Sensitivity
                 </button>
+                {identicalCodes && (
+                  <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                    Edit the implementation or run Bounded Self-Repair so initial and current sources differ.
+                  </div>
+                )}
                 {faultExpResult && (
                   <div style={{ fontSize: 11 }}>
                     <div className="kv-line">
@@ -165,6 +174,7 @@ export function RightWorkbenchPanel(props: RightWorkbenchPanelProps) {
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
+                disabled={busyAction !== null}
                 onClick={onCompareStrategies}
               >
                 Compare 4 Strategies

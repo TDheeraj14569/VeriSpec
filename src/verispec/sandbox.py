@@ -316,10 +316,6 @@ def ro_bind_system_usr_args(*tool_paths: str | None) -> list[str]:
         if Path(parent).is_dir() and parent not in bound:
             args += ["--ro-bind", parent, parent]
             bound.add(parent)
-        local_lib = "/usr/local/lib"
-        if Path(local_lib).is_dir() and local_lib not in bound:
-            args += ["--ro-bind", local_lib, local_lib]
-            bound.add(local_lib)
     args += ["--remount-ro", "/usr"]
     for sp in ("/bin", "/lib", "/lib64"):
         if Path(sp).exists() and sp not in bound:
