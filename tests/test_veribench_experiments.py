@@ -335,6 +335,40 @@ class VeriBenchExperimentHelpersTests(unittest.TestCase):
             self.assertTrue(prov["git_dirty"])
             self.assertEqual(len(prov["source_hash"]), 64)
 
+    def test_readme_and_docs_match_veribench_report(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        bench_report = repo_root / "benchmarks" / "results" / "veribench_full_report.json"
+        art_report = repo_root / "artifacts" / "veribench" / "veribench_full_report.json"
+        self.assertTrue(bench_report.is_file())
+        self.assertEqual(bench_report.read_bytes(), art_report.read_bytes())
+
+        data = json.loads(bench_report.read_text(encoding="utf-8"))
+        self.assertIs(data.get("git_dirty"), False)
+        self.assertEqual(data.get("probe_design_version"), "v2_independent_seed")
+        self.assertTrue(data.get("source_hash"))
+
+        readme_txt = (repo_root / "README.md").read_text(encoding="utf-8")
+        meth_txt = (repo_root / "docs" / "VERIBENCH_METHODOLOGY.md").read_text(encoding="utf-8")
+        self.assertNotIn("Archived `pre-redesign`", meth_txt)
+
+        for cfg in data["configurations"]:
+            name = cfg["configuration"]
+            ci_lo, ci_hi = cfg["post_repair_wilson_95ci"]
+            expected_fragment = (
+                f"{cfg['post_repair_passed']}/{cfg['task_count']} "
+                f"({cfg['post_repair_correctness'] * 100:.1f}%, `[{ci_lo:.4f}, {ci_hi:.4f}]`)"
+            )
+            self.assertIn(name, readme_txt)
+            self.assertIn(expected_fragment, readme_txt, f"README mismatch for {name}")
+            self.assertIn(expected_fragment, meth_txt, f"Methodology doc mismatch for {name}")
+
+        for strat in data["strataroute_evaluation"]["strategies"]:
+            s_name = strat["strategy"]
+            wall_fragment = f"{strat['actual_wall_seconds']:.2f}s"
+            self.assertIn(s_name, readme_txt)
+            self.assertIn(wall_fragment, readme_txt, f"StrataRoute wall mismatch in README for {s_name}")
+            self.assertIn(wall_fragment, meth_txt, f"StrataRoute wall mismatch in METHODOLOGY for {s_name}")
+
 
 if __name__ == "__main__":
     unittest.main()
