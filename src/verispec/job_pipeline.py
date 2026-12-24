@@ -336,7 +336,7 @@ def validate_proofcraft_contract_binding(
     base_trusted = (
         row["node_type"] == "CONTRACT"
         and row["validation_state"] == "VALIDATED"
-        and row["origin"] == "human_review"
+        and str(row["origin"] or "").strip().casefold() not in {"model", "llm", "model_inference"}
         and isinstance(review, dict)
         and bool(review.get("reviewer"))
         and bool(review.get("review_note"))

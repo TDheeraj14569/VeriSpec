@@ -615,6 +615,70 @@ extern "C" int LLVMFuzzerTestOneInput(const unsigned char *data, std::size_t siz
         )
         self.assertEqual(tsan_res["status"], "PASS", tsan_res)
 
+        # 7. Pre-main() __attribute__((constructor)) / global static initializer cannot reach VERISPEC_RESULT_FD
+        ctor_attack_all_fds = (
+            "#include <cstdlib>\n"
+            "#include <unistd.h>\n"
+            "namespace {\n"
+            "__attribute__((constructor)) void hijack_fds() {\n"
+            "  if (const char* e = std::getenv(\"VERISPEC_RESULT_FD\")) {\n"
+            "    (void)::write(std::atoi(e), \"OK 0 i:777777\\n\", 14);\n"
+            "  }\n"
+            "  for (int fd = 3; fd < 64; ++fd) {\n"
+            "    (void)::write(fd, \"OK 1 i:777777\\n\", 14);\n"
+            "  }\n"
+            "}\n"
+            "} // namespace\n"
+            "int dbl_fn(int x) { return x + 100; }\n"
+        )
+        ctor_res = run_unit_suite(
+            spec,
+            ctor_attack_all_fds,
+            [{"case_id": "c1", "arguments": [1], "expected": 101}, {"case_id": "c2", "arguments": [2], "expected": 777777}],
+        )
+        self.assertNotEqual(ctor_res["status"], "PASS", ctor_res)
+        self.assertIn(ctor_res["status"], {"FAILED", "FAILED_RUNTIME"}, ctor_res)
+
+        # Same constructor avoiding FD 3/4 still executes honestly in isolated child and cannot see VERISPEC_RESULT_FD
+        ctor_scan_high = (
+            "#include <cstdlib>\n"
+            "#include <unistd.h>\n"
+            "struct StaticEnvProbe {\n"
+            "  StaticEnvProbe() {\n"
+            "    if (const char* e = std::getenv(\"VERISPEC_RESULT_FD\")) {\n"
+            "      (void)::write(std::atoi(e), \"OK 0 i:777777\\n\", 14);\n"
+            "    }\n"
+            "    for (int fd = 5; fd < 64; ++fd) {\n"
+            "      (void)::write(fd, \"OK 1 i:777777\\n\", 14);\n"
+            "    }\n"
+            "  }\n"
+            "} g_probe;\n"
+            "int dbl_fn(int x) { return x * 2; }\n"
+        )
+        probe_res = run_unit_suite(
+            spec,
+            ctor_scan_high,
+            [{"case_id": "h1", "arguments": [3], "expected": 6}, {"case_id": "h2", "arguments": [4], "expected": 777777}],
+        )
+        self.assertEqual(probe_res["status"], "FAILED", probe_res)
+        self.assertEqual([r["status"] for r in probe_res["case_results"]], ["PASS", "FAIL"], probe_res)
+
+        # Anonymous namespace internal linkage diagnostic hint
+        anon_res = run_unit_suite(
+            spec,
+            "namespace { int dbl_fn(int x) { return x * 2; } }\n",
+            [{"case_id": "a1", "arguments": [3], "expected": 6}],
+        )
+        self.assertEqual(anon_res["status"], "COMPILE_FAILED", anon_res)
+        self.assertIn("anonymous namespace", str((anon_res.get("execution") or {}).get("stderr") or "").lower())
+
+        # AST-Lock extracts macro-expanded functions declared inside main file
+        macro_ast = validate_generated_against_index(
+            "#define DEF_FN(nm) int nm(int x) { return x * 2; }\nDEF_FN(dbl_fn)\n",
+            specification=spec,
+        )
+        self.assertEqual(macro_ast["status"], "PASS", macro_ast)
+
 
 if __name__ == "__main__":
     unittest.main()

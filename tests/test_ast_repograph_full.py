@@ -29,7 +29,9 @@ class AstLockSemanticTests(unittest.TestCase):
     def setUp(self) -> None:
         import os
 
-        if os.name == "posix" and getattr(os, "geteuid", lambda: 1)() == 0:
+        if os.name != "posix":
+            self.skipTest("Untrusted AST-Lock isolation requires POSIX bubblewrap confinement")
+        if getattr(os, "geteuid", lambda: 1)() == 0:
             self.skipTest("Bubblewrap AST confinement cannot start as POSIX root (uid 0)")
         if not find_clangxx():
             self.skipTest("clang++ is not available in PATH or VERISPEC_CLANGXX")

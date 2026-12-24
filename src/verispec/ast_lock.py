@@ -72,6 +72,7 @@ def find_libtooling_binary() -> str | None:
         project_root / "build" / "linux" / "native" / "ast_lock" / "verispec-ast-lock",
         project_root / "build" / "windows-mingw" / "native" / "ast_lock" / "verispec-ast-lock.exe",
         project_root / "build-mingw" / "native" / "ast_lock" / "verispec-ast-lock.exe",
+        project_root / "build-win" / "native" / "ast_lock" / "verispec-ast-lock.exe",
     ]
     found = next((p for p in candidates if p.is_file()), None)
     if found:
@@ -189,6 +190,9 @@ def _resolve_confined_include(
         logger.warning("Dropping include directory with unsafe characters: %r", raw_dir)
         return None
     if base_dir is None and not allowed_roots:
+        if not allow_outside_base and (Path(raw_dir).is_absolute() or raw_dir.startswith(("/", "\\"))):
+            logger.warning("Dropping unconfined absolute include path without base_dir or allowed_roots: %r", raw_dir)
+            return None
         return raw_dir
     anchor = base_dir if base_dir is not None else (allowed_roots[0] if allowed_roots else Path.cwd())
     base_resolved = anchor.resolve()
@@ -203,13 +207,31 @@ def _resolve_confined_include(
                     in_bounds = True
                     break
             except AttributeError:  # Python < 3.9 fallback
-                if os.path.commonpath([str(resolved), str(root)]) == str(root):
-                    in_bounds = True
-                    break
+                try:
+                    if os.path.commonpath([str(resolved), str(root)]) == str(root):
+                        in_bounds = True
+                        break
+                except ValueError:
+                    continue
         if not in_bounds:
             logger.warning("Dropping out-of-workspace include directory %r (allowed=%s)", raw_dir, [str(r) for r in roots])
             return None
     return str(resolved)
+
+
+def _sanitize_define_flag(spec: str) -> str | None:
+    """Block preprocessor macro overrides for reserved harness entrypoints like main."""
+    cleaned = spec.strip()
+    if not cleaned:
+        return None
+    name = cleaned.split("=", 1)[0].strip()
+    if name in {"main", "verispec_candidate_main"}:
+        return None
+    return cleaned
+
+
+def _env_flag_enabled(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def sanitize_compile_flags(
@@ -252,6 +274,10 @@ def sanitize_compile_flags(
                     i += 2
                     continue
                 arg = confined
+            elif flag in {"-D", "-U"} and _sanitize_define_flag(arg) is None:
+                logger.warning("Dropping reserved macro flag: %r %r", flag, arg)
+                i += 2
+                continue
             safe.extend([flag, arg])
             i += 2
             continue
@@ -274,6 +300,11 @@ def sanitize_compile_flags(
                 )
                 if confined is not None:
                     safe.extend(["-isystem", confined])
+            elif flag.startswith(("-D", "-U")) and len(flag) > 2:
+                if _sanitize_define_flag(flag[2:]) is None:
+                    logger.warning("Dropping reserved macro flag: %r", flag)
+                else:
+                    safe.append(flag)
             elif flag.startswith("-std="):
                 if flag in {"-std=c++17", "-std=gnu++17"}:
                     safe.append("-std=c++17")
@@ -296,8 +327,11 @@ def _path_within_roots(candidate: Path, roots: list[Path]) -> bool:
             if candidate == root or candidate.is_relative_to(root):
                 return True
         except AttributeError:
-            if os.path.commonpath([str(candidate), str(root)]) == str(root):
-                return True
+            try:
+                if os.path.commonpath([str(candidate), str(root)]) == str(root):
+                    return True
+            except ValueError:
+                continue
     return False
 
 
@@ -767,7 +801,7 @@ def index_translation_unit(path: str | Path, *, timeout_seconds: int = 20,
     if source_path.parent not in diag_roots:
         diag_roots.append(source_path.parent)
     libtooling_bin = find_libtooling_binary()
-    if libtooling_bin and not os.getenv("VERISPEC_DISABLE_LIBTOOLING"):
+    if libtooling_bin and not _env_flag_enabled("VERISPEC_DISABLE_LIBTOOLING"):
         lt_result = _index_with_libtooling(
             libtooling_bin, source_path, includes,
             timeout_seconds=timeout_seconds, started=started, compile_flags=clean_flags,
@@ -1133,6 +1167,7 @@ def validate_generated_against_index(
             timeout_seconds=timeout_seconds,
             allowed_roots=[temp_dir],
             allow_unsandboxed=False if os.name == "posix" else None,
+            untrusted=True,
         )
 
     if ast_result.get("status") != "PASS":

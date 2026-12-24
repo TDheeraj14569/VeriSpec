@@ -55,12 +55,17 @@ jobs:
 
       - name: Build native C++17 indexer & LibTooling AST-Lock (CTest)
         run: |
-          set -o pipefail
-          {
-            cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release -DVERISPEC_BUILD_AST_LOCK=ON
-            cmake --build build/linux --parallel "$(nproc)"
-            ctest --test-dir build/linux --output-on-failure
-          } 2>&1 | tee /tmp/linux_native_build.log || {
+          set -euo pipefail
+          LLVM_CMAKEDIR="$(command -v llvm-config >/dev/null 2>&1 && llvm-config --cmakedir || true)"
+          EXTRA_CMAKE=()
+          if [ -n "$LLVM_CMAKEDIR" ] && [ -d "$LLVM_CMAKEDIR" ]; then
+            EXTRA_CMAKE+=("-DLLVM_DIR=$LLVM_CMAKEDIR")
+          fi
+          (
+            cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release -DVERISPEC_BUILD_AST_LOCK=ON "${EXTRA_CMAKE[@]}" &&
+            cmake --build build/linux --parallel "$(nproc)" &&
+            ctest --test-dir build/linux --no-tests=error --output-on-failure
+          ) 2>&1 | tee /tmp/linux_native_build.log || {
             tail -n 30 /tmp/linux_native_build.log | while IFS= read -r line; do echo "::error::$line"; done
             exit 1
           }
@@ -107,22 +112,23 @@ jobs:
         env:
           PYTHON_DOTENV_DISABLED: "1"
         run: |
+          set -euo pipefail
           if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope --quiet /bin/true >/dev/null 2>&1 \
              && bwrap --unshare-user --ro-bind / / --proc /proc --dev /dev /bin/true >/dev/null 2>&1; then
             export VERISPEC_REQUIRE_SANDBOX_TESTS=1
           fi
-          test -x build/linux/native/indexer/verispec-indexer && test -x build/linux/native/ast_lock/verispec-ast-lock
+          test -x build/linux/native/indexer/verispec-indexer
+          test -x build/linux/native/ast_lock/verispec-ast-lock
           export VERISPEC_NATIVE_INDEXER="$(pwd)/build/linux/native/indexer/verispec-indexer"
           export VERISPEC_AST_LOCK_BIN="$(pwd)/build/linux/native/ast_lock/verispec-ast-lock"
           export VERISPEC_REQUIRE_NATIVE_TESTS=1
-          set -o pipefail
-          {
-            pytest -q -rs tests
-            python -m verispec.benchmark_validation
-            python -m verispec bench-oracletrust
-            python -m verispec config > /dev/null
+          (
+            pytest -q -rs tests &&
+            python -m verispec.benchmark_validation &&
+            python -m verispec bench-oracletrust &&
+            python -m verispec config > /dev/null &&
             python -m verispec hardware > /dev/null
-          } 2>&1 | tee /tmp/linux_test_suite.log || {
+          ) 2>&1 | tee /tmp/linux_test_suite.log || {
             tail -n 60 /tmp/linux_test_suite.log | while IFS= read -r line; do echo "::error::$line"; done
             exit 1
           }
@@ -236,7 +242,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             cmake --build build-mingw --parallel 4
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            ctest --test-dir build-mingw --output-on-failure
+            ctest --test-dir build-mingw --no-tests=error --output-on-failure
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             "VERISPEC_NATIVE_INDEXER=$((Get-Location).Path)/build-mingw/native/indexer/verispec-indexer.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
             "VERISPEC_REQUIRE_NATIVE_TESTS=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -245,7 +251,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             cmake --build build-win --config Release --parallel 4
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            ctest --test-dir build-win -C Release --output-on-failure
+            ctest --test-dir build-win -C Release --no-tests=error --output-on-failure
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             "VERISPEC_NATIVE_INDEXER=$((Get-Location).Path)/build-win/native/indexer/Release/verispec-indexer.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
             "VERISPEC_REQUIRE_NATIVE_TESTS=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -376,7 +382,7 @@ jobs:
 
       - name: Ensure Chromium / Chrome, Bubblewrap, Clang & g++ are available and run E2E suite
         run: |
-          set -o pipefail
+          set -euo pipefail
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::ForceIPv4=true update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap clang libclang-rt-dev g++ util-linux
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true

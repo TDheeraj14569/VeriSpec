@@ -636,7 +636,20 @@ class AuditFixesV4Tests(unittest.TestCase):
             )
             p_align24.write_bytes(hdr24 + (b"\x00" * ((-len(hdr24)) % 24)) + b"\x00" * 4)
             r_a24 = inspect_gguf_file(p_align24)
-            self.assertTrue(r_a24["inference_ready"], r_a24)
+            self.assertTrue(r_a24["format_valid"], r_a24)
+            self.assertFalse(r_a24["llama_cpp_compatible"], r_a24)
+            self.assertFalse(r_a24["inference_ready"], r_a24)
+
+            p_align16 = tdir / "align16.gguf"
+            kvs16 = [*_pack_qwen2_kvs(), _pack_kv_u32("general.alignment", 16)]
+            hdr16 = (
+                GGUF_MAGIC + struct.pack("<IQQ", 3, 1, len(kvs16)) + b"".join(kvs16)
+                + _pack_str("w.weight") + struct.pack("<IQ", 1, 1) + struct.pack("<IQ", 0, 0)
+            )
+            p_align16.write_bytes(hdr16 + (b"\x00" * ((-len(hdr16)) % 16)) + b"\x00" * 4)
+            r_a16 = inspect_gguf_file(p_align16)
+            self.assertTrue(r_a16["llama_cpp_compatible"], r_a16)
+            self.assertTrue(r_a16["inference_ready"], r_a16)
 
             p_q_missing = tdir / "q4_no_ver.gguf"
             kvs_q = _pack_qwen2_kvs()
@@ -681,7 +694,20 @@ class AuditFixesV4Tests(unittest.TestCase):
                 + _pack_str("x" * 64) + struct.pack("<IQ", 1, 1) + struct.pack("<IQ", 0, 0)
             )
             p_64_tn.write_bytes(hdr_64 + (b"\x00" * ((-len(hdr_64)) % 32)) + b"\x00" * 4)
-            self.assertTrue(inspect_gguf_file(p_64_tn)["inference_ready"])
+            r_64 = inspect_gguf_file(p_64_tn)
+            self.assertTrue(r_64["format_valid"], r_64)
+            self.assertFalse(r_64["llama_cpp_compatible"], r_64)
+            self.assertFalse(r_64["inference_ready"], r_64)
+
+            p_63_tn = tdir / "ok63_tname.gguf"
+            hdr_63 = (
+                GGUF_MAGIC + struct.pack("<IQQ", 3, 1, len(kvs_q)) + b"".join(kvs_q)
+                + _pack_str("x" * 63) + struct.pack("<IQ", 1, 1) + struct.pack("<IQ", 0, 0)
+            )
+            p_63_tn.write_bytes(hdr_63 + (b"\x00" * ((-len(hdr_63)) % 32)) + b"\x00" * 4)
+            r_63 = inspect_gguf_file(p_63_tn)
+            self.assertTrue(r_63["llama_cpp_compatible"], r_63)
+            self.assertTrue(r_63["inference_ready"], r_63)
 
             p_bad_arch = tdir / "bad_arch.gguf"
             p_bad_arch.write_bytes(
@@ -1058,6 +1084,120 @@ class AuditFixesV4Tests(unittest.TestCase):
                     ):
                         resp = sc.post(path, json=body) if body is not None else sc.post(path)
                         self.assertEqual(resp.status_code, 403, f"Expected 403 for {path}, got {resp.status_code}")
+
+        # 15. Dec-24 multi-audit regressions: strict GGUF BOOL + skipped UTF-8, LibTooling env parsing & flag hardening,
+        # StrataRoute accumulator detection, validate_evidence origin preservation & self-loop rejection,
+        # and VeriBench probe/provenance/split validation.
+        from verispec import strataroute, veribench_experiments
+
+        with tempfile.TemporaryDirectory() as gtmp:
+            gt_dir = Path(gtmp)
+            bad_bool = gt_dir / "bad_bool.gguf"
+            bad_bool.write_bytes(
+                GGUF_MAGIC + struct.pack("<IQQ", 3, 0, 1)
+                + _pack_str("test.flag") + struct.pack("<IB", 7, 2)
+            )
+            self.assertFalse(inspect_gguf_file(bad_bool)["format_valid"])
+
+            bad_bool_arr = gt_dir / "bad_bool_arr.gguf"
+            bad_bool_arr.write_bytes(
+                GGUF_MAGIC + struct.pack("<IQQ", 3, 0, 1)
+                + _pack_str("test.flags") + struct.pack("<IIQ", 9, 7, 2) + b"\x01\x03"
+            )
+            self.assertFalse(inspect_gguf_file(bad_bool_arr)["format_valid"])
+
+            bad_skip_utf8 = gt_dir / "bad_skip_utf8.gguf"
+            bad_skip_utf8.write_bytes(
+                GGUF_MAGIC + struct.pack("<IQQ", 3, 0, 1)
+                + _pack_str("custom.ignored") + struct.pack("<IQ", 8, 2) + b"\xff\xfe"
+            )
+            self.assertFalse(inspect_gguf_file(bad_skip_utf8)["format_valid"])
+
+        with mock.patch("verispec.ast_lock.find_libtooling_binary", return_value="/fake/verispec-ast-lock"), \
+             mock.patch("verispec.ast_lock._index_with_libtooling", return_value={"status": "PASS", "functions": []}) as mocked_lt, \
+             mock.patch.dict(os.environ, {"VERISPEC_DISABLE_LIBTOOLING": "0"}, clear=False):
+            with tempfile.NamedTemporaryFile("w", suffix=".cpp", delete=False) as tf3:
+                tf3.write("int id3(int x) { return x; }\n")
+                tf3_path = Path(tf3.name)
+            try:
+                res_lt0 = ast_lock.index_translation_unit(tf3_path, allow_unsandboxed=True)
+                self.assertEqual(res_lt0["status"], "PASS")
+                self.assertEqual(mocked_lt.call_count, 1)
+            finally:
+                tf3_path.unlink(missing_ok=True)
+
+        sanitized_flags = ast_lock.sanitize_compile_flags(
+            ["-Dmain=evil", "-D", "verispec_candidate_main=1", "-Umain", "-I/etc", "-Iinclude", "-DFOO=1"],
+            base_dir=None,
+        )
+        self.assertEqual(sanitized_flags, ["-Iinclude", "-DFOO=1"])
+
+        with mock.patch("verispec.ast_lock.os.path.commonpath", side_effect=ValueError("different drives")):
+            self.assertFalse(ast_lock._path_within_roots(Path("C:/a"), [Path("D:/b")]))
+
+        with mock.patch("verispec.ast_lock.index_translation_unit", return_value={"status": "UNAVAILABLE"}) as mocked_idx:
+            _ = ast_lock.validate_generated_against_index("int f(int x) { return x; }")
+            self.assertTrue(mocked_idx.call_args.kwargs.get("untrusted"))
+
+        accum_sig = strataroute.analyze_risk_signals("int sum_it(int acc, int x) { acc += x; return acc; }", specification_complete=True)
+        self.assertIn("arithmetic", accum_sig["risks"])
+
+        with tempfile.TemporaryDirectory() as api_tmp:
+            app_ot = create_app(Path(api_tmp) / "ot_origin.sqlite3")
+            with TestClient(app_ot) as tc:
+                ev_m = tc.post("/api/v1/oracletrust/evidence", json={
+                    "node_type": "CONTRACT", "content": "f(1) == 2", "source": "llm", "origin": "model",
+                    "validation_state": "UNVERIFIED",
+                }).json()
+                val_m = tc.post(f"/api/v1/oracletrust/evidence/{ev_m['node_id']}/validate", json={
+                    "reviewer": "qa", "review_note": "Verified note preserving original model origin.",
+                }).json()
+                self.assertEqual(val_m["origin"], "model")
+                self_loop = tc.post("/api/v1/oracletrust/relationships", json={
+                    "source_node": ev_m["node_id"], "target_node": ev_m["node_id"],
+                    "relationship_type": "SUPPORTS", "justification": "invalid self loop",
+                })
+                self.assertEqual(self_loop.status_code, 422)
+
+        with tempfile.TemporaryDirectory() as vb_tmp:
+            vb_root = Path(vb_tmp)
+            (vb_root / "src" / "verispec").mkdir(parents=True)
+            (vb_root / "benchmarks" / "tasks").mkdir(parents=True)
+            (vb_root / "benchmarks" / "results").mkdir(parents=True)
+            (vb_root / "src" / "verispec" / "m.py").write_text("x = 1\n", encoding="utf-8")
+            (vb_root / "benchmarks" / "tasks" / "t.json").write_text("{}\n", encoding="utf-8")
+            (vb_root / "benchmarks" / "results" / "veribench_full_report.json").write_text('{"run":1}', encoding="utf-8")
+            with mock.patch("verispec.veribench_experiments.subprocess.check_output", side_effect=["abc123", "", "abc123", ""]):
+                h1 = veribench_experiments._repo_provenance(vb_root, allow_dirty=False)["source_hash"]
+                (vb_root / "benchmarks" / "results" / "veribench_full_report.json").write_text('{"run":2}', encoding="utf-8")
+                h2 = veribench_experiments._repo_provenance(vb_root, allow_dirty=False)["source_hash"]
+                self.assertEqual(h1, h2)
+
+        fake_eval = mock.MagicMock()
+        fake_eval.evaluate_reference_value.return_value = {"status": "OK", "value": 10}
+        fake_eval.run_unit.return_value = {"status": "FAILED_RUNTIME", "case_results": [{"case_id": "probe_case", "status": "NOT_RUN"}]}
+        inv_seed = next(
+            s for s in range(64)
+            if veribench_experiments._probe_category("VS-T1", seed=s) in {"invalidated", "disguised"}
+        )
+        probe_rt = veribench_experiments._build_contamination_probe(
+            {
+                "task_id": "VS-T1", "description": "d",
+                "specification": {"function_name": "f", "parameter_types": ["int"], "return_type": "int", "output_contract": "c"},
+                "visible_examples": [{"case_id": "v1", "arguments": [5], "expected": 10}],
+                "input_generator": {"parameters": [{"kind": "integer", "minimum": -10, "maximum": 10}]},
+                "corrected_source": "int f(int x) { return x * 2; }",
+            },
+            seed=inv_seed,
+            evaluator=fake_eval,
+        )
+        self.assertIn(probe_rt["probe_category"], {"invalidated", "disguised"})
+        self.assertIsNone(probe_rt["contaminated"])
+        self.assertEqual(probe_rt["probe_validity"], "UNVERIFIED")
+
+        for bad_kwargs in ({"splits": ("bogus",)}, {"splits": ()}, {"max_tasks": 0}):
+            with self.assertRaises(ValueError):
+                veribench_experiments.run_veribench_experiment_suite(mock.MagicMock(), allow_dirty=True, **bad_kwargs)
 
 
 if __name__ == "__main__":

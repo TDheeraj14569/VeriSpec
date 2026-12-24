@@ -1095,10 +1095,61 @@ def verify_cpp_translation_units(
         ))
 
 
+def _compile_trusted_binary(
+    *,
+    build_dir: Path,
+    bwrap: str,
+    compiler: str,
+    source_text: str,
+    compile_flags: list[str],
+    output_name: str,
+    compiler_fsize: int,
+    timeout_seconds: int,
+    started: float,
+    deadline_monotonic: float | None,
+    stage_label: str,
+) -> tuple[Path | None, dict | None]:
+    """Compile a trusted VeriSpec-generated C++ helper alone in its own directory (no candidate objects present)."""
+    build_dir.mkdir(exist_ok=True)
+    (build_dir / "trusted.cpp").write_text(source_text, encoding="utf-8")
+    out_p, err_p = build_dir / "compile.stdout", build_dir / "compile.stderr"
+    step_sec, to_err = _remaining_stage_seconds(
+        timeout_seconds, deadline_monotonic, started=started, compiler=compiler,
+        compile_flags=compile_flags, sanitizer=None,
+        stage_label=stage_label, timed_out_stage="compilation",
+    )
+    if to_err or step_sec is None:
+        return None, to_err
+    rc, entered, err_kind = _run_sandboxed(
+        bwrap,
+        build_dir,
+        [compiler, *compile_flags, "/work/trusted.cpp", "-o", f"/work/{output_name}"],
+        stdout_path=out_p,
+        stderr_path=err_p,
+        timeout_seconds=step_sec,
+        cpu_seconds=step_sec,
+        file_size_bytes=compiler_fsize,
+    )
+    infra = _classify_infra_failure(
+        rc, entered, err_kind, out_p, err_p, started, compiler,
+        stage_label, compile_flags, timed_out_stage="compilation",
+    )
+    if infra:
+        return None, infra
+    if rc:
+        return None, asdict(RunResult(
+            "COMPILE_FAILED", f"{stage_label} failed.", rc,
+            time.perf_counter() - started, _read_limited(out_p),
+            f"[{stage_label.lower()}]\n" + _read_limited(err_p), compiler, compile_flags,
+        ))
+    return build_dir / output_name, None
+
+
 def verify_cpp_isolated_worker(
     candidate_source: str,
     worker_driver_source: str,
     *,
+    worker_runner_source: str | None = None,
     stdin_bytes: bytes = b"",
     timeout_seconds: int = 30,
     run_seconds: int = 10,
@@ -1106,7 +1157,7 @@ def verify_cpp_isolated_worker(
     inline_anchor_code: str | None = None,
     linkage_hint: str | None = None,
 ) -> dict:
-    """Compile candidate and thin worker stub separately; execute worker with host-controlled stdin/result pipe."""
+    """Compile candidate and worker/supervisor separately; two-binary mode keeps VERISPEC_RESULT_FD out of candidate address space."""
     compiler, bwrap, blocked = _preflight_sandbox(context_label="Isolated worker execution")
     if blocked:
         return blocked
@@ -1122,31 +1173,73 @@ def verify_cpp_isolated_worker(
         run_dir = root / "run"
         run_dir.mkdir()
         compiler_fsize = _sandbox_settings()["compiler_file_size_limit_bytes"]
-        prog_path, err_res = _compile_and_link_separate_tus(
-            root=root,
-            bwrap=bwrap,
-            compiler=compiler,
-            candidate_source=candidate_source,
-            harness_source=worker_driver_source,
-            candidate_flags=compile_flags,
-            harness_flags=compile_flags,
-            link_flags=["-std=c++17", "/work/candidate.o", "/work/harness.o", "-o", "/work/program"],
-            compiler_fsize=compiler_fsize,
-            timeout_seconds=timeout_seconds,
-            started=started,
-            deadline_monotonic=deadline_monotonic,
-            candidate_stage="candidate compilation",
-            harness_stage="worker driver compilation",
-            link_stage="worker link",
-            fail_prefix="candidate",
-            inline_anchor_code=inline_anchor_code,
-            linkage_hint=linkage_hint,
-        )
-        if err_res is not None or prog_path is None:
-            return err_res or asdict(RunResult("COMPILE_FAILED", "Isolated worker build failed."))
-
-        shutil.copy2(prog_path, run_dir / "program")
-        os.chmod(run_dir / "program", 0o755)  # noqa: S103
+        if worker_runner_source is not None:
+            sup_path, sup_err = _compile_trusted_binary(
+                build_dir=root / "supervisor_build",
+                bwrap=bwrap,
+                compiler=compiler,
+                source_text=worker_driver_source,
+                compile_flags=compile_flags,
+                output_name="program",
+                compiler_fsize=compiler_fsize,
+                timeout_seconds=timeout_seconds,
+                started=started,
+                deadline_monotonic=deadline_monotonic,
+                stage_label="Worker supervisor compilation",
+            )
+            if sup_err is not None or sup_path is None:
+                return sup_err or asdict(RunResult("COMPILE_FAILED", "Worker supervisor build failed."))
+            runner_path, err_res = _compile_and_link_separate_tus(
+                root=root,
+                bwrap=bwrap,
+                compiler=compiler,
+                candidate_source=candidate_source,
+                harness_source=worker_runner_source,
+                candidate_flags=compile_flags,
+                harness_flags=compile_flags,
+                link_flags=["-std=c++17", "/work/candidate.o", "/work/harness.o", "-o", "/work/program"],
+                compiler_fsize=compiler_fsize,
+                timeout_seconds=timeout_seconds,
+                started=started,
+                deadline_monotonic=deadline_monotonic,
+                candidate_stage="candidate compilation",
+                harness_stage="worker runner compilation",
+                link_stage="worker runner link",
+                fail_prefix="candidate",
+                inline_anchor_code=inline_anchor_code,
+                linkage_hint=linkage_hint,
+            )
+            if err_res is not None or runner_path is None:
+                return err_res or asdict(RunResult("COMPILE_FAILED", "Candidate runner build failed."))
+            shutil.copy2(sup_path, run_dir / "program")
+            os.chmod(run_dir / "program", 0o755)  # noqa: S103
+            shutil.copy2(runner_path, run_dir / "candidate_runner")
+            os.chmod(run_dir / "candidate_runner", 0o755)  # noqa: S103
+        else:
+            prog_path, err_res = _compile_and_link_separate_tus(
+                root=root,
+                bwrap=bwrap,
+                compiler=compiler,
+                candidate_source=candidate_source,
+                harness_source=worker_driver_source,
+                candidate_flags=compile_flags,
+                harness_flags=compile_flags,
+                link_flags=["-std=c++17", "/work/candidate.o", "/work/harness.o", "-o", "/work/program"],
+                compiler_fsize=compiler_fsize,
+                timeout_seconds=timeout_seconds,
+                started=started,
+                deadline_monotonic=deadline_monotonic,
+                candidate_stage="candidate compilation",
+                harness_stage="worker driver compilation",
+                link_stage="worker link",
+                fail_prefix="candidate",
+                inline_anchor_code=inline_anchor_code,
+                linkage_hint=linkage_hint,
+            )
+            if err_res is not None or prog_path is None:
+                return err_res or asdict(RunResult("COMPILE_FAILED", "Isolated worker build failed."))
+            shutil.copy2(prog_path, run_dir / "program")
+            os.chmod(run_dir / "program", 0o755)  # noqa: S103
         run_sec, to_r = _remaining_stage_seconds(
             run_seconds, deadline_monotonic, started=started, compiler=compiler,
             compile_flags=compile_flags, sanitizer=None, stage_label="Isolated worker execution",
@@ -1251,6 +1344,7 @@ def _verify_cpp_rapidcheck_dual(
     deadline_monotonic: float | None,
     inline_anchor_code: str | None = None,
     linkage_hint: str | None = None,
+    worker_runner_source: str | None = None,
 ) -> dict:
     """Execute RapidCheck oracle and candidate worker in two separate bubblewrap namespaces over pipes."""
     with tempfile.TemporaryDirectory(prefix="verispec-rc-dual-") as temp:
@@ -1262,30 +1356,73 @@ def _verify_cpp_rapidcheck_dual(
         for d in (worker_build, worker_run, oracle_build, oracle_run):
             d.mkdir()
 
-        worker_prog, err_res = _compile_and_link_separate_tus(
-            root=worker_build,
-            bwrap=bwrap,
-            compiler=compiler,
-            candidate_source=source,
-            harness_source=worker_source,
-            candidate_flags=compile_flags,
-            harness_flags=compile_flags,
-            link_flags=["-std=c++17", "/work/candidate.o", "/work/harness.o", "-o", "/work/program"],
-            compiler_fsize=compiler_fsize,
-            timeout_seconds=timeout_seconds,
-            started=started,
-            deadline_monotonic=deadline_monotonic,
-            candidate_stage="candidate compilation",
-            harness_stage="rapidcheck worker compilation",
-            link_stage="rapidcheck worker link",
-            fail_prefix="source",
-            inline_anchor_code=inline_anchor_code,
-            linkage_hint=linkage_hint,
-        )
-        if err_res is not None or worker_prog is None:
-            return err_res or asdict(RunResult("COMPILE_FAILED", "RapidCheck worker build failed."))
-        shutil.copy2(worker_prog, worker_run / "worker")
-        os.chmod(worker_run / "worker", 0o755)  # noqa: S103
+        if worker_runner_source is not None:
+            sup_path, sup_err = _compile_trusted_binary(
+                build_dir=root / "worker_sup_build",
+                bwrap=bwrap,
+                compiler=compiler,
+                source_text=worker_source,
+                compile_flags=compile_flags,
+                output_name="worker",
+                compiler_fsize=compiler_fsize,
+                timeout_seconds=timeout_seconds,
+                started=started,
+                deadline_monotonic=deadline_monotonic,
+                stage_label="RapidCheck worker supervisor compilation",
+            )
+            if sup_err is not None or sup_path is None:
+                return sup_err or asdict(RunResult("COMPILE_FAILED", "RapidCheck worker supervisor build failed."))
+            runner_path, err_res = _compile_and_link_separate_tus(
+                root=worker_build,
+                bwrap=bwrap,
+                compiler=compiler,
+                candidate_source=source,
+                harness_source=worker_runner_source,
+                candidate_flags=compile_flags,
+                harness_flags=compile_flags,
+                link_flags=["-std=c++17", "/work/candidate.o", "/work/harness.o", "-o", "/work/program"],
+                compiler_fsize=compiler_fsize,
+                timeout_seconds=timeout_seconds,
+                started=started,
+                deadline_monotonic=deadline_monotonic,
+                candidate_stage="candidate compilation",
+                harness_stage="rapidcheck worker runner compilation",
+                link_stage="rapidcheck worker runner link",
+                fail_prefix="source",
+                inline_anchor_code=inline_anchor_code,
+                linkage_hint=linkage_hint,
+            )
+            if err_res is not None or runner_path is None:
+                return err_res or asdict(RunResult("COMPILE_FAILED", "RapidCheck worker runner build failed."))
+            shutil.copy2(sup_path, worker_run / "worker")
+            os.chmod(worker_run / "worker", 0o755)  # noqa: S103
+            shutil.copy2(runner_path, worker_run / "candidate_runner")
+            os.chmod(worker_run / "candidate_runner", 0o755)  # noqa: S103
+        else:
+            worker_prog, err_res = _compile_and_link_separate_tus(
+                root=worker_build,
+                bwrap=bwrap,
+                compiler=compiler,
+                candidate_source=source,
+                harness_source=worker_source,
+                candidate_flags=compile_flags,
+                harness_flags=compile_flags,
+                link_flags=["-std=c++17", "/work/candidate.o", "/work/harness.o", "-o", "/work/program"],
+                compiler_fsize=compiler_fsize,
+                timeout_seconds=timeout_seconds,
+                started=started,
+                deadline_monotonic=deadline_monotonic,
+                candidate_stage="candidate compilation",
+                harness_stage="rapidcheck worker compilation",
+                link_stage="rapidcheck worker link",
+                fail_prefix="source",
+                inline_anchor_code=inline_anchor_code,
+                linkage_hint=linkage_hint,
+            )
+            if err_res is not None or worker_prog is None:
+                return err_res or asdict(RunResult("COMPILE_FAILED", "RapidCheck worker build failed."))
+            shutil.copy2(worker_prog, worker_run / "worker")
+            os.chmod(worker_run / "worker", 0o755)  # noqa: S103
 
         (oracle_build / "harness.cpp").write_text(harness_source, encoding="utf-8")
         oc_out, oc_err = oracle_build / "compile.stdout", oracle_build / "compile.stderr"
@@ -1478,6 +1615,7 @@ def verify_cpp_rapidcheck(
     *,
     harness_source: str | None = None,
     worker_source: str | None = None,
+    worker_runner_source: str | None = None,
     timeout_seconds: int = 30,
     run_seconds: int = 10,
     deadline_monotonic: float | None = None,
@@ -1525,6 +1663,7 @@ def verify_cpp_rapidcheck(
             deadline_monotonic=deadline_monotonic,
             inline_anchor_code=inline_anchor_code,
             linkage_hint=linkage_hint,
+            worker_runner_source=worker_runner_source,
         )
 
     with tempfile.TemporaryDirectory(prefix="verispec-rc-") as temp:
@@ -1915,7 +2054,8 @@ def run_libfuzzer(
         if persistent is not None:
             persistent.mkdir(parents=True, exist_ok=True)
         for path in crash_files:
-            raw_bytes = path.read_bytes()[:4_194_304]
+            with path.open("rb") as fh:
+                raw_bytes = fh.read(4_194_304)
             record = {"name": path.name, "path": None, "sha256": hashlib.sha256(raw_bytes).hexdigest()}
             if persistent is not None:
                 destination = persistent / path.name

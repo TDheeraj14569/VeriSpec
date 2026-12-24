@@ -29,6 +29,12 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    splits = tuple(s.strip() for s in args.splits.split(",") if s.strip())
+    valid_splits = {"development", "validation", "held_out"}
+    if not splits or any(s not in valid_splits for s in splits):
+        parser.error(f"--splits must be a non-empty comma-separated subset of {sorted(valid_splits)}; got {args.splits!r}.")
+    if args.max_tasks is not None and args.max_tasks < 1:
+        parser.error(f"--max-tasks must be >= 1; got {args.max_tasks}.")
     load_dotenv(dotenv_path=PROJECT_ROOT / ".env", override=False)
     if args.export_only:
         print(json.dumps(export_benchmarks_directory(), indent=2))
@@ -49,7 +55,6 @@ def main() -> int:
     )
     adapter.load_model()
     try:
-        splits = tuple(s.strip() for s in args.splits.split(",") if s.strip())
         report = run_veribench_experiment_suite(
             adapter,
             splits=splits,

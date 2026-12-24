@@ -43,23 +43,37 @@ public:
   explicit IndexVisitor(clang::ASTContext &context)
       : source_(context.getSourceManager()) {}
 
+  clang::SourceLocation resolvedMainLoc(clang::SourceLocation loc) const {
+    if (loc.isInvalid()) return {};
+    const clang::SourceLocation spelling = source_.getSpellingLoc(loc);
+    if (source_.isWrittenInMainFile(spelling) && !source_.getFilename(spelling).empty()) {
+      return spelling;
+    }
+    const clang::SourceLocation expansion = source_.getExpansionLoc(loc);
+    if (source_.isWrittenInMainFile(expansion)) {
+      return expansion;
+    }
+    return {};
+  }
+
   bool shouldEmit(clang::SourceLocation loc) const {
-    if (loc.isInvalid()) return false;
-    return source_.isWrittenInMainFile(source_.getSpellingLoc(loc));
+    return resolvedMainLoc(loc).isValid();
   }
 
   bool VisitNamespaceDecl(clang::NamespaceDecl *decl) {
-    if (decl->isImplicit() || !shouldEmit(decl->getLocation())) return true;
+    const clang::SourceLocation loc = resolvedMainLoc(decl->getLocation());
+    if (decl->isImplicit() || loc.isInvalid()) return true;
     llvm::outs() << "{\"kind\":\"namespace\",\"name\":\""
                  << escapeJson(decl->getQualifiedNameAsString()) << "\",\"file\":\""
-                 << escapeJson(source_.getFilename(source_.getSpellingLoc(decl->getLocation())).str()) << "\",\"line\":"
-                 << source_.getSpellingLineNumber(decl->getLocation()) << "}\n";
+                 << escapeJson(source_.getFilename(loc).str()) << "\",\"line\":"
+                 << source_.getSpellingLineNumber(loc) << "}\n";
     return true;
   }
 
   bool VisitFunctionDecl(clang::FunctionDecl *decl) {
-    if (decl->isImplicit() || !shouldEmit(decl->getLocation())) return true;
-    std::string file = source_.getFilename(source_.getSpellingLoc(decl->getLocation())).str();
+    const clang::SourceLocation loc = resolvedMainLoc(decl->getLocation());
+    if (decl->isImplicit() || loc.isInvalid()) return true;
+    std::string file = source_.getFilename(loc).str();
     if (file.empty()) return true;
     const bool isMethod = llvm::isa<clang::CXXMethodDecl>(decl);
     llvm::outs() << "{\"kind\":\"" << (isMethod ? "method" : "function") << "\",\"name\":\""
@@ -67,7 +81,7 @@ public:
                  << escapeJson(decl->getReturnType().getAsString()) << "\",\"definition\":"
                  << (decl->hasBody() ? "true" : "false") << ",\"file\":\""
                  << escapeJson(file) << "\",\"line\":"
-                 << source_.getSpellingLineNumber(decl->getLocation()) << ",\"parameters\":[";
+                 << source_.getSpellingLineNumber(loc) << ",\"parameters\":[";
     for (unsigned i = 0; i < decl->getNumParams(); ++i) {
       if (i) llvm::outs() << ',';
       llvm::outs() << "\"" << escapeJson(decl->getParamDecl(i)->getType().getAsString()) << "\"";
@@ -77,11 +91,12 @@ public:
   }
 
   bool VisitCXXRecordDecl(clang::CXXRecordDecl *decl) {
-    if (!decl->isThisDeclarationADefinition() || decl->isImplicit() || !shouldEmit(decl->getLocation())) return true;
+    const clang::SourceLocation loc = resolvedMainLoc(decl->getLocation());
+    if (!decl->isThisDeclarationADefinition() || decl->isImplicit() || loc.isInvalid()) return true;
     llvm::outs() << "{\"kind\":\"class\",\"tag\":\"" << (decl->isStruct() ? "struct" : "class")
                  << "\",\"name\":\"" << escapeJson(decl->getQualifiedNameAsString()) << "\",\"file\":\""
-                 << escapeJson(source_.getFilename(source_.getSpellingLoc(decl->getLocation())).str()) << "\",\"line\":"
-                 << source_.getSpellingLineNumber(decl->getLocation()) << ",\"fields\":[";
+                 << escapeJson(source_.getFilename(loc).str()) << "\",\"line\":"
+                 << source_.getSpellingLineNumber(loc) << ",\"fields\":[";
     bool first = true;
     for (const auto *field : decl->fields()) {
       if (!first) llvm::outs() << ',';
@@ -95,29 +110,31 @@ public:
 
   bool VisitDeclRefExpr(clang::DeclRefExpr *expr) {
     const auto *decl = expr->getDecl();
-    if (!decl || !shouldEmit(expr->getLocation())) return true;
+    const clang::SourceLocation loc = resolvedMainLoc(expr->getLocation());
+    if (!decl || loc.isInvalid()) return true;
     llvm::outs() << "{\"kind\":\"symbol_reference\",\"name\":\""
                  << escapeJson(decl->getQualifiedNameAsString()) << "\",\"type\":\""
                  << escapeJson(expr->getType().getAsString()) << "\",\"file\":\""
-                 << escapeJson(source_.getFilename(source_.getSpellingLoc(expr->getLocation())).str()) << "\",\"line\":"
-                 << source_.getSpellingLineNumber(expr->getLocation()) << "}\n";
+                 << escapeJson(source_.getFilename(loc).str()) << "\",\"line\":"
+                 << source_.getSpellingLineNumber(loc) << "}\n";
     return true;
   }
 
   bool VisitMemberExpr(clang::MemberExpr *expr) {
     const auto *member = expr->getMemberDecl();
-    if (!member || !shouldEmit(expr->getMemberLoc())) return true;
+    const clang::SourceLocation loc = resolvedMainLoc(expr->getMemberLoc());
+    if (!member || loc.isInvalid()) return true;
     llvm::outs() << "{\"kind\":\"member_reference\",\"name\":\""
                  << escapeJson(member->getQualifiedNameAsString()) << "\",\"type\":\""
                  << escapeJson(expr->getType().getAsString()) << "\",\"file\":\""
-                 << escapeJson(source_.getFilename(source_.getSpellingLoc(expr->getMemberLoc())).str()) << "\",\"line\":"
-                 << source_.getSpellingLineNumber(expr->getMemberLoc()) << "}\n";
+                 << escapeJson(source_.getFilename(loc).str()) << "\",\"line\":"
+                 << source_.getSpellingLineNumber(loc) << "}\n";
     return true;
   }
 
   bool VisitCallExpr(clang::CallExpr *expr) {
-    clang::SourceLocation loc = expr->getExprLoc();
-    if (!shouldEmit(loc)) return true;
+    const clang::SourceLocation loc = resolvedMainLoc(expr->getExprLoc());
+    if (loc.isInvalid()) return true;
     const auto *callee = expr->getDirectCallee();
     std::string calleeName;
     std::string calleeType = expr->getType().getAsString();
@@ -135,7 +152,7 @@ public:
     llvm::outs() << "{\"kind\":\"call\",\"name\":\""
                  << escapeJson(calleeName) << "\",\"type\":\""
                  << escapeJson(calleeType) << "\",\"file\":\""
-                 << escapeJson(source_.getFilename(source_.getSpellingLoc(loc)).str()) << "\",\"line\":"
+                 << escapeJson(source_.getFilename(loc).str()) << "\",\"line\":"
                  << source_.getSpellingLineNumber(loc) << "}\n";
     return true;
   }

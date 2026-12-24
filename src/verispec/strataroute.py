@@ -63,7 +63,7 @@ ALL_TOOLS_ORDER: tuple[str, ...] = (
 
 _COMMENT_OR_STRING_RE = re.compile(
     r"//[^\n]*|/\*.*?\*/"
-    r"|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'",
+    r"|\"(?:\\.|[^\"\\\n])*\"|(?<![A-Za-z0-9_])'(?:\\.|[^'\\\n])*'",
     re.DOTALL,
 )
 _CPP_LITERAL_OR_TRIVIA_RE = re.compile(
@@ -88,7 +88,8 @@ _DIV_MOD_SHIFT_RE = re.compile(r"(?<![/])/(?![/*])|%|<<|>>")
 _OVERFLOW_ARITH_RE = re.compile(
     r"\b(?:INT_MAX|INT_MIN|INT64_MAX|INT64_MIN|LLONG_MAX|numeric_limits)\b"
     r"|\b[A-Za-z_]\w*\s*[+\-]\s*[A-Za-z_0-9]+\s*[<>=]"
-    r"|\b[A-Za-z_]\w*\s*\*\s*[A-Za-z_0-9]+",
+    r"|\b[A-Za-z_]\w*\s*\*\s*[A-Za-z_0-9]+"
+    r"|\b[A-Za-z_]\w*\s*(?:\+=|-=|\*=|<<=)",
 )
 _LOOP_RE = re.compile(r"\b(?:for|while)\s*\(")
 _PARSING_RE = re.compile(
@@ -648,7 +649,11 @@ def _execute_tool_on_case(case: dict[str, Any], tool: str) -> tuple[bool, float,
     if tool == "static":
         res = run_cpp_static_analysis(src, timeout_seconds=10)
         dt = time.perf_counter() - t0
-        warnings = bool((res.get("warnings") or []) or res.get("status") == "STATIC_FAIL")
+        warnings = bool(
+            (res.get("warnings") or [])
+            or res.get("status") == "STATIC_FAIL"
+            or "warning:" in str(res.get("stderr") or "").lower()
+        )
         return warnings, dt, str(res.get("status", "UNKNOWN"))
 
     if tool == "unit":

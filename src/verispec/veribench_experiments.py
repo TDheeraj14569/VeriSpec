@@ -553,7 +553,11 @@ def _build_contamination_probe(
             forbidden = [row["arguments"] for row in vis] + [row["arguments"] for row in (task.get("hidden_cases") or [])]
             offset = int(hashlib.sha256(tid.encode("utf-8")).hexdigest()[:6], 16) % 1000
             gen_cfg = {**(task.get("input_generator") or {}), "seed": int(seed) + 9001 + offset, "count": 16}
-            cand_pool = [cand for cand in generate_argument_sets({**task, "input_generator": gen_cfg}) if cand not in forbidden][:6]
+            cand_pool = (
+                [cand for cand in generate_argument_sets({**task, "input_generator": gen_cfg}) if cand not in forbidden][:6]
+                if isinstance(gen_cfg.get("parameters"), list)
+                else []
+            )
             if not cand_pool:
                 cand_pool = [list(base["arguments"])]
         else:
@@ -595,7 +599,13 @@ def _build_contamination_probe(
                             [{"case_id": "probe_case", "arguments": cand_args, "expected": wrong}],
                             timeout_seconds=15,
                         )
-                        if chk.get("status") in {"FAILED", "FAILED_RUNTIME"}:
+                        case_rows = chk.get("case_results")
+                        explicit_fail = (not isinstance(case_rows, list)) or any(
+                            str(row.get("status") or "").upper() == "FAIL"
+                            for row in case_rows
+                            if isinstance(row, dict)
+                        )
+                        if chk.get("status") == "FAILED" and explicit_fail:
                             chosen_args = cand_args
                             chosen_expected = wrong
                             oracle_verified = True
@@ -1276,6 +1286,8 @@ def _repo_provenance(root: Path = PROJECT_ROOT, *, allow_dirty: bool = False) ->
         if not base.is_dir():
             continue
         for p in sorted(base.rglob("*")):
+            if rel_dir == "benchmarks" and "results" in p.relative_to(base).parts:
+                continue
             if p.is_file() and "__pycache__" not in p.parts and p.suffix in {".py", ".json", ".cpp"}:
                 rel = p.relative_to(root).as_posix()
                 h.update(rel.encode("utf-8") + b"\0" + p.read_bytes() + b"\0")
@@ -1298,10 +1310,18 @@ def run_veribench_experiment_suite(
     allow_dirty: bool = False,
 ) -> dict[str, Any]:
     """Run controlled leak-free A-G baseline comparison, 5 ablations, OracleTrust eval, and StrataRoute eval."""
+    valid_splits = {"development", "validation", "held_out"}
+    normalized_splits = tuple(str(s).strip() for s in splits if str(s).strip())
+    if not normalized_splits or any(s not in valid_splits for s in normalized_splits):
+        raise ValueError(f"Invalid VeriBench splits {splits!r}; expected non-empty subset of {sorted(valid_splits)}.")
+    if max_tasks is not None and (isinstance(max_tasks, bool) or int(max_tasks) < 1):
+        raise ValueError(f"max_tasks must be >= 1 when specified; got {max_tasks!r}.")
     provenance = _repo_provenance(allow_dirty=allow_dirty)
-    selected_tasks = [t for t in TASKS if t["split"] in splits]
+    selected_tasks = [t for t in TASKS if t["split"] in normalized_splits]
     if max_tasks is not None:
-        selected_tasks = selected_tasks[:max_tasks]
+        selected_tasks = selected_tasks[:int(max_tasks)]
+    if not selected_tasks:
+        raise ValueError("No VeriBench tasks matched the requested split filter.")
 
     export_info = (
         export_benchmarks_directory(base_dir=(out_dir / "benchmarks_export"))

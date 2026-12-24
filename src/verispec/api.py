@@ -665,21 +665,24 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def validate_evidence(node_id: str, payload: EvidenceValidationRequest, request: Request) -> dict:
         trust_boundary = enforce_local_review_boundary(request)
         with database.connect() as connection:
-            row = connection.execute("SELECT metadata_json FROM evidence_nodes WHERE id=?", (node_id,)).fetchone()
+            row = connection.execute("SELECT origin, metadata_json FROM evidence_nodes WHERE id=?", (node_id,)).fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail="Evidence node not found.")
             metadata = json.loads(row["metadata_json"])
             metadata["human_review"] = {"reviewer": payload.reviewer, "review_note": payload.review_note, "reviewed_at": now()}
-            connection.execute("UPDATE evidence_nodes SET validation_state='VALIDATED', origin='human_review', metadata_json=? WHERE id=?",
+            # Preserve the immutable provenance origin (e.g., model vs user vs imported) on validation.
+            connection.execute("UPDATE evidence_nodes SET validation_state='VALIDATED', metadata_json=? WHERE id=?",
                                (json.dumps(metadata, sort_keys=True), node_id))
-        database.audit("evidence_human_reviewed", {"node_id": node_id, "reviewer": payload.reviewer, "boundary": trust_boundary})
-        return {"node_id": node_id, "validation_state": "VALIDATED", "reviewer": payload.reviewer,
+        database.audit("evidence_human_reviewed", {"node_id": node_id, "reviewer": payload.reviewer, "origin": row["origin"], "boundary": trust_boundary})
+        return {"node_id": node_id, "validation_state": "VALIDATED", "origin": row["origin"], "reviewer": payload.reviewer,
                 "review_trust_boundary": trust_boundary,
                 "authenticated_access": trust_boundary in {"local_operator_token_verified", "remote_operator_token_verified"},
                 "reviewer_identity_self_asserted": True}
 
     @app.post("/api/v1/oracletrust/relationships", status_code=201)
     def add_relationship(payload: RelationshipCreate) -> dict:
+        if payload.source_node == payload.target_node:
+            raise HTTPException(status_code=422, detail="Self-referential evidence relationships are not permitted.")
         identifier = str(uuid4())
         try:
             with database.connect() as connection:
@@ -822,7 +825,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             trusted_contract = (
                 row["node_type"] == "CONTRACT"
                 and row["validation_state"] == "VALIDATED"
-                and row["origin"] == "human_review"
+                and str(row["origin"] or "").strip().casefold() not in {"model", "llm", "model_inference"}
                 and isinstance(review, dict)
                 and bool(review.get("reviewer"))
                 and bool(review.get("review_note"))
@@ -2198,7 +2201,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             trusted_contract = (
                 row["node_type"] == "CONTRACT"
                 and row["validation_state"] == "VALIDATED"
-                and row["origin"] == "human_review"
+                and str(row["origin"] or "").strip().casefold() not in {"model", "llm", "model_inference"}
                 and isinstance(review, dict)
                 and bool(review.get("reviewer"))
                 and bool(review.get("review_note"))

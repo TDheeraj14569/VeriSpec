@@ -1,6 +1,7 @@
 """Bounded pure-Python GGUF header and metadata reader for offline verification."""
 from __future__ import annotations
 
+import codecs
 import math
 import re
 import struct
@@ -115,6 +116,7 @@ _GGML_TYPE_SPECS: dict[int, tuple[int, int]] = {
 }
 
 # GGUF value types per upstream ggml GGUF v2/v3 specification.
+# Supported GGML tensor block specs above cover F32..MXFP4; newer upstream quant types fail closed as UNSUPPORTED_TENSOR_TYPE.
 _SCALAR_STRUCT = {
     0: "B",   # UINT8
     1: "b",   # INT8
@@ -123,11 +125,13 @@ _SCALAR_STRUCT = {
     4: "I",   # UINT32
     5: "i",   # INT32
     6: "f",   # FLOAT32
-    7: "?",   # BOOL
     10: "Q",  # UINT64
     11: "q",  # INT64
     12: "d",  # FLOAT64
 }
+_BOOL_TYPE_ID = 7
+_STRING_TYPE_ID = 8
+_ARRAY_TYPE_ID = 9
 
 
 def _read_exact(stream: BinaryIO, count: int) -> bytes:
@@ -135,6 +139,27 @@ def _read_exact(stream: BinaryIO, count: int) -> bytes:
     if len(data) != count:
         raise ValueError("Truncated GGUF header.")
     return data
+
+
+def _read_strict_bool(stream: BinaryIO) -> bool:
+    b = _read_exact(stream, 1)[0]
+    if b not in (0, 1):
+        raise ValueError(f"Invalid GGUF BOOL byte 0x{b:02x}; expected 0x00 or 0x01.")
+    return b == 1
+
+
+def _validate_bool_array_bytes(stream: BinaryIO, count: int, file_size: int) -> None:
+    if count < 0:
+        raise ValueError("Invalid negative GGUF array length.")
+    pos = stream.tell()
+    if pos + count > file_size:
+        raise ValueError("Truncated GGUF BOOL array payload.")
+    remaining = count
+    while remaining > 0:
+        chunk = _read_exact(stream, min(remaining, 65_536))
+        if any(b not in (0, 1) for b in chunk):
+            raise ValueError("Invalid non-boolean byte (outside 0x00/0x01) in GGUF BOOL array.")
+        remaining -= len(chunk)
 
 
 def _skip_exact(stream: BinaryIO, count: int, file_size: int) -> None:
@@ -150,8 +175,21 @@ def _read_str(stream: BinaryIO, *, file_size: int, capture: bool = True, endian:
     (length,) = struct.unpack(f"{endian}Q", _read_exact(stream, 8))
     if length > _MAX_STRING_BYTES:
         raise ValueError("GGUF metadata string exceeds bounded header limit.")
+    pos = stream.tell()
+    if pos + length > file_size:
+        raise ValueError("Truncated GGUF metadata string payload.")
     if not capture:
-        _skip_exact(stream, length, file_size)
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="strict")
+        remaining = length
+        try:
+            if remaining == 0:
+                decoder.decode(b"", final=True)
+            while remaining > 0:
+                chunk = _read_exact(stream, min(remaining, 65_536))
+                remaining -= len(chunk)
+                decoder.decode(chunk, final=(remaining == 0))
+        except UnicodeDecodeError as exc:
+            raise ValueError("Invalid UTF-8 string in GGUF metadata.") from exc
         return None
     try:
         return _read_exact(stream, length).decode("utf-8")
@@ -170,24 +208,32 @@ def _skip_or_read_value(
 ) -> Any:
     if depth > _MAX_ARRAY_DEPTH:
         raise ValueError("GGUF metadata nested array depth exceeds safe bound.")
+    if value_type == _BOOL_TYPE_ID:
+        val_b = _read_strict_bool(stream)
+        return val_b if capture else None
     if value_type in _SCALAR_STRUCT:
         fmt = f"{endian}{_SCALAR_STRUCT[value_type]}"
         raw = _read_exact(stream, struct.calcsize(fmt))
         return struct.unpack(fmt, raw)[0] if capture else None
-    if value_type == 8:  # STRING
+    if value_type == _STRING_TYPE_ID:
         return _read_str(stream, file_size=file_size, capture=capture, endian=endian)
-    if value_type == 9:  # ARRAY
+    if value_type == _ARRAY_TYPE_ID:
         elem_type, count = struct.unpack(f"{endian}IQ", _read_exact(stream, 12))
         if count > _MAX_ARRAY_SKIP:
             raise ValueError("GGUF metadata array exceeds safe scan cap.")
+        if elem_type == _BOOL_TYPE_ID:
+            if count > _MAX_STRING_BYTES * 64:
+                raise ValueError("GGUF metadata BOOL array span exceeds safe scan cap.")
+            _validate_bool_array_bytes(stream, count, file_size)
+            return f"<array:{count}>"
         if elem_type in _SCALAR_STRUCT:
             byte_len = count * struct.calcsize(f"{endian}{_SCALAR_STRUCT[elem_type]}")
             if byte_len > _MAX_STRING_BYTES * 64:
                 raise ValueError("GGUF metadata array byte span exceeds safe scan cap.")
             _skip_exact(stream, byte_len, file_size)
             return f"<array:{count}>"
-        if elem_type == 8:
-            # Skip large tokenizer vocab arrays without storing millions of tokens in memory.
+        if elem_type == _STRING_TYPE_ID:
+            # Validate UTF-8 incrementally while skipping large vocab arrays without storing millions of tokens in memory.
             for _ in range(count):
                 _read_str(stream, file_size=file_size, capture=False, endian=endian)
             return f"<string_array:{count}>"
@@ -259,6 +305,11 @@ def inspect_gguf_file(path: str | Path) -> dict[str, Any]:
                 )
             if type(raw_align) is not int or raw_align < 8 or (raw_align % 8) != 0:
                 raise ValueError(f"Invalid GGUF general.alignment value: {raw_align!r}")
+            runtime_compatibility_issues: list[str] = []
+            if (raw_align & (raw_align - 1)) != 0:
+                runtime_compatibility_issues.append(
+                    f"general.alignment={raw_align} is divisible by 8 (GGUF spec) but not a power of two required by llama.cpp."
+                )
             tensor_records: list[tuple[str, tuple[int, ...], int, int]] = []
             seen_tensor_names: set[str] = set()
             tensor_table_scanned = False
@@ -267,8 +318,13 @@ def inspect_gguf_file(path: str | Path) -> dict[str, Any]:
                     raise ValueError(f"GGUF tensor count {tensor_count} exceeds bounded scan limit {_MAX_TENSOR_SCAN}.")
                 for _ in range(tensor_count):
                     t_name = _read_str(stream, file_size=file_size, capture=True, endian=endian) or ""
-                    if not t_name or "\x00" in t_name or len(t_name.encode("utf-8")) > _MAX_TENSOR_NAME_BYTES:
+                    t_name_bytes = len(t_name.encode("utf-8"))
+                    if not t_name or "\x00" in t_name or t_name_bytes > _MAX_TENSOR_NAME_BYTES:
                         raise ValueError("Empty, NUL-containing, or oversized (>64B) GGUF tensor name.")
+                    if t_name_bytes >= _MAX_TENSOR_NAME_BYTES:
+                        runtime_compatibility_issues.append(
+                            f"Tensor name {t_name!r} is {t_name_bytes} bytes, exceeding llama.cpp's 63-byte GGML_MAX_NAME NUL-terminated limit."
+                        )
                     if t_name in seen_tensor_names:
                         raise ValueError(f"Duplicate GGUF tensor name: {t_name!r}.")
                     seen_tensor_names.add(t_name)
@@ -403,10 +459,14 @@ def inspect_gguf_file(path: str | Path) -> dict[str, Any]:
             and isinstance(tokenizer_model, str)
             and valid_context_len
         )
-        inference_ready = bool(metadata_complete and tensor_count > 0 and tensor_payload_valid and not unsupported_types)
+        llama_cpp_compatible = not runtime_compatibility_issues and not unsupported_types
+        inference_ready = bool(
+            metadata_complete and tensor_count > 0 and tensor_payload_valid and llama_cpp_compatible
+        )
         validation_status = (
             "INFERENCE_READY" if inference_ready
             else "UNSUPPORTED_TENSOR_TYPE" if unsupported_types
+            else "RUNTIME_INCOMPATIBLE" if runtime_compatibility_issues and metadata_complete and tensor_count > 0 and tensor_payload_valid
             else "INSUFFICIENT_METADATA" if not metadata_complete
             else "INVALID_TENSOR_LAYOUT" if tensor_count <= 0 or not tensor_payload_valid
             else "FORMAT_VALID"
@@ -414,6 +474,8 @@ def inspect_gguf_file(path: str | Path) -> dict[str, Any]:
         out: dict[str, Any] = {
             "compatible": True,
             "format_valid": True,
+            "llama_cpp_compatible": llama_cpp_compatible,
+            "runtime_compatibility_issues": runtime_compatibility_issues,
             "metadata_complete": metadata_complete,
             "inference_ready": inference_ready,
             "tensor_table_valid": bool(tensor_count > 0 and tensor_payload_valid and not unsupported_types),
@@ -447,13 +509,16 @@ def inspect_gguf_file(path: str | Path) -> dict[str, Any]:
                 f"GGUF tensor validation incomplete: unsupported/unknown GGML tensor type ID(s) "
                 f"{sorted(set(unsupported_types))}; cannot verify payload sizing."
             )
+        elif runtime_compatibility_issues:
+            out["reason"] = "; ".join(runtime_compatibility_issues)
         elif metadata_complete and tensor_count == 0:
             out["reason"] = "GGUF contains zero tensors; metadata is complete but file is not inference-ready."
         elif not arch_profile_verified and not out.get("reason"):
             out["reason"] = f"GGUF architecture {architecture!r} lacks a verified required-metadata profile."
         return out
     except (OSError, ValueError, struct.error) as exc:
-        return {"compatible": False, "format_valid": False, "metadata_complete": False, "inference_ready": False,
+        return {"compatible": False, "format_valid": False, "llama_cpp_compatible": False,
+                "runtime_compatibility_issues": [], "metadata_complete": False, "inference_ready": False,
                 "tensor_table_valid": False, "tensor_table_status": "INVALID_TENSOR_LAYOUT",
                 "validation_status": "INVALID_TENSOR_LAYOUT",
                 "reason": f"Invalid or unreadable GGUF file ({exc}).", "path": str(target)}

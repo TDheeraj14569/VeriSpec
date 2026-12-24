@@ -971,8 +971,31 @@ def _resolved_signature_parts(spec: dict[str, Any], candidate_source: str | None
     return function, param_decls, _canonical_cpp_type(result_type)
 
 
+def _is_inside_anonymous_namespace(cleaned: str, target_pos: int) -> bool:
+    """Return True if offset target_pos in comment/string-stripped C++ lies inside any anonymous `namespace { ... }`."""
+    stack: list[bool] = []
+    n = len(cleaned)
+    i = 0
+    limit = min(max(0, target_pos), n)
+    while i < limit:
+        ch = cleaned[i]
+        if ch == "{":
+            prev_semi = cleaned.rfind(";", 0, i)
+            prev_open = cleaned.rfind("{", 0, i)
+            prev_close = cleaned.rfind("}", 0, i)
+            stmt_start = max(prev_semi, prev_open, prev_close) + 1
+            header = cleaned[stmt_start:i].strip()
+            is_anon = bool(re.fullmatch(r"(?:inline\s+)?namespace", header))
+            stack.append(is_anon)
+        elif ch == "}":
+            if stack:
+                stack.pop()
+        i += 1
+    return any(stack)
+
+
 def _candidate_linkage_anchor(spec: dict[str, Any], candidate_source: str | None) -> tuple[str | None, str | None]:
-    """Detect inline/constexpr vs internal static linkage on candidate function defs cleanly."""
+    """Detect inline/constexpr vs internal static/anonymous-namespace linkage on candidate function defs cleanly."""
     if not candidate_source:
         return None, None
     try:
@@ -984,6 +1007,7 @@ def _candidate_linkage_anchor(spec: dict[str, Any], candidate_source: str | None
     pattern = re.compile(rf"(?<![\w:~]){re.escape(leaf)}\s*\(")
     expected_arity = len(param_decls)
     qualifiers: set[str] = set()
+    in_anon_ns = False
     for match in pattern.finditer(cleaned):
         idx = match.end()
         depth = 1
@@ -1022,11 +1046,17 @@ def _candidate_linkage_anchor(spec: dict[str, Any], candidate_source: str | None
         ) + 1
         hdr = cleaned[stmt_start:match.start()]
         qualifiers.update(re.findall(r"\b(?:static|inline|constexpr)\b", hdr))
+        in_anon_ns = _is_inside_anonymous_namespace(cleaned, match.start())
         break
     if "static" in qualifiers:
         return None, (
             f"[VeriSpec linkage hint] Function `{function}` uses internal linkage (`static`) "
             "and cannot link across separate translation units."
+        )
+    if in_anon_ns:
+        return None, (
+            f"[VeriSpec linkage hint] Function `{function}` is inside an anonymous namespace "
+            "(internal linkage) and cannot link across separate translation units."
         )
     if qualifiers & {"inline", "constexpr"}:
         nonce = secrets.token_hex(8)
@@ -1040,81 +1070,111 @@ def _candidate_linkage_anchor(spec: dict[str, Any], candidate_source: str | None
     return None, None
 
 
-def build_candidate_worker_driver(spec: dict[str, Any], *, candidate_source: str | None = None) -> str:
-    """Build a static, assertion-free worker C++ driver running each call in a forked child with VERISPEC_RESULT_FD closed."""
-    function, parameter_types, _ = _specification_fields(spec)
-    forward_decl = _forward_declaration(spec, candidate_source)
-    decode_lines: list[str] = []
-    call_args: list[str] = []
-    for pos, ptype in enumerate(parameter_types):
-        cpp_t = _canonical_cpp_type(ptype)
-        arg_name = f"arg_{pos}"
-        decode_lines.append(f"    {cpp_t} {arg_name}{{}};")
-        decode_lines.append(
-            f"    if (!vs_ipc::Codec<{cpp_t}>::decode(parts[{2 + pos}], {arg_name})) return 75;"
-        )
-        call_args.append(arg_name)
-    driver = "\n".join([
+def build_candidate_worker_supervisor(spec: dict[str, Any]) -> str:
+    """Build a trusted C++ supervisor binary (no candidate.o linked) that spawns `/work/candidate_runner` per call."""
+    _, parameter_types, _ = _specification_fields(spec)
+    arity = len(parameter_types)
+    supervisor = "\n".join([
+        "#include <csignal>",
+        "#include <dirent.h>",
         "#include <fcntl.h>",
         "#include <sys/types.h>",
         "#include <sys/wait.h>",
         _CPP_WIRE_HELPERS,
-        forward_decl,
+        "namespace {",
+        "inline void close_extra_fds_ge_5() {",
+        "  DIR* d = ::opendir(\"/proc/self/fd\");",
+        "  if (!d) {",
+        "    for (int fd = 5; fd < 1024; ++fd) (void)::close(fd);",
+        "    return;",
+        "  }",
+        "  const int dir_fd = ::dirfd(d);",
+        "  int to_close[512];",
+        "  size_t count = 0;",
+        "  struct dirent* ent = nullptr;",
+        "  while ((ent = ::readdir(d)) != nullptr) {",
+        "    unsigned long long fd_val = 0;",
+        "    if (!vs_ipc::parse_ull(ent->d_name, fd_val) || fd_val > 1048576ULL) continue;",
+        "    const int fd = static_cast<int>(fd_val);",
+        "    if (fd >= 5 && fd != dir_fd && count < (sizeof(to_close) / sizeof(to_close[0]))) {",
+        "      to_close[count++] = fd;",
+        "    }",
+        "  }",
+        "  ::closedir(d);",
+        "  for (size_t i = 0; i < count; ++i) (void)::close(to_close[i]);",
+        "}",
+        "}  // namespace",
         "int main() {",
+        "  (void)std::signal(SIGPIPE, SIG_IGN);",
         "  int result_fd = -1;",
         "  if (!vs_ipc::parse_fd_env(\"VERISPEC_RESULT_FD\", result_fd)) return 77;",
         "  (void)::unsetenv(\"VERISPEC_RESULT_FD\");",
-        "  vs_ipc::PipeLineReader reader{0, {}}; ",
+        "  (void)::fcntl(result_fd, F_SETFD, FD_CLOEXEC);",
+        "  vs_ipc::PipeLineReader reader{0, {}};",
         "  bool saw_child_crash = false;",
         "  std::string line;",
         "  while (reader.read_line(line)) {",
         "    if (line == \"QUIT\") return saw_child_crash ? 1 : 0;",
         "    if (line.empty()) continue;",
         "    const std::vector<std::string> parts = vs_ipc::split_spaces(line);",
-        f"    if (parts.size() != {2 + len(parameter_types)}u || parts[0] != \"CALL\") return 74;",
+        f"    if (parts.size() != {2 + arity}u || parts[0] != \"CALL\") return 74;",
         "    unsigned long long seq = 0;",
         "    if (!vs_ipc::parse_ull(parts[1], seq)) return 74;",
-        *decode_lines,
-        "    int cp[2] = {-1, -1};",
-        "    if (::pipe(cp) != 0) return 76;",
+        "    std::string payload;",
+        *(["    for (size_t pi = 2u; pi < parts.size(); ++pi) {",
+           "      if (pi > 2u) payload.push_back(' ');",
+           "      payload.append(parts[pi]);",
+           "    }"] if arity > 0 else []),
+        "    payload.push_back('\\n');",
+        "    int cp_in[2] = {-1, -1};",
+        "    int cp_out[2] = {-1, -1};",
+        "    if (::pipe(cp_in) != 0) return 76;",
+        "    if (::pipe(cp_out) != 0) { ::close(cp_in[0]); ::close(cp_in[1]); return 76; }",
         "    const pid_t pid = ::fork();",
         "    if (pid < 0) {",
-        "      ::close(cp[0]); ::close(cp[1]);",
+        "      ::close(cp_in[0]); ::close(cp_in[1]); ::close(cp_out[0]); ::close(cp_out[1]);",
         "      saw_child_crash = true;",
         "      if (!vs_ipc::write_all(result_fd, \"ERR \" + parts[1] + \"\\n\")) return 76;",
         "      continue;",
         "    }",
         "    if (pid == 0) {",
-        "      ::close(cp[0]);",
         "      ::close(result_fd);",
         "      (void)::unsetenv(\"VERISPEC_RESULT_FD\");",
         "      const int dn = ::open(\"/dev/null\", O_RDONLY);",
-        "      if (dn >= 0) { (void)::dup2(dn, STDIN_FILENO); if (dn != STDIN_FILENO) ::close(dn); } else { ::close(STDIN_FILENO); }",
-        "      std::string rep;",
-        "      try {",
-        f"        const auto out = {function}({', '.join(call_args)});",
-        "        rep = \"V \";",
-        "        vs_ipc::append_value(rep, out);",
-        "        rep.push_back('\\n');",
-        "      } catch (...) {",
-        "        rep = \"E\\n\";",
+        "      if (dn >= 0) {",
+        "        if (dn != STDIN_FILENO) { (void)::dup2(dn, STDIN_FILENO); ::close(dn); }",
+        "      } else {",
+        "        ::close(STDIN_FILENO);",
         "      }",
-        "      (void)vs_ipc::write_all(cp[1], rep);",
-        "      ::close(cp[1]);",
-        "      std::_Exit(0);",
+        "      const int tmp_out = ::fcntl(cp_out[1], F_DUPFD, 16);",
+        "      const int tmp_in = ::fcntl(cp_in[0], F_DUPFD, 16);",
+        "      ::close(cp_in[0]); ::close(cp_in[1]);",
+        "      ::close(cp_out[0]); ::close(cp_out[1]);",
+        "      if (tmp_out < 0 || tmp_in < 0) std::_Exit(76);",
+        "      if (::dup2(tmp_out, 3) < 0 || ::dup2(tmp_in, 4) < 0) std::_Exit(76);",
+        "      if (tmp_out != 3) ::close(tmp_out);",
+        "      if (tmp_in != 4) ::close(tmp_in);",
+        "      close_extra_fds_ge_5();",
+        "      char runner_path[] = \"/work/candidate_runner\";",
+        "      char* const runner_argv[] = {runner_path, nullptr};",
+        "      char* const empty_env[] = {nullptr};",
+        "      ::execve(runner_path, runner_argv, empty_env);",
+        "      std::_Exit(127);",
         "    }",
-        "    ::close(cp[1]);",
+        "    ::close(cp_in[0]); ::close(cp_out[1]);",
+        "    (void)vs_ipc::write_all(cp_in[1], payload);",
+        "    ::close(cp_in[1]);",
         "    std::string reply;",
         "    bool oversized_reply = false;",
         "    char rbuf[4096];",
         "    while (true) {",
-        "      const ssize_t nread = ::read(cp[0], rbuf, sizeof(rbuf));",
+        "      const ssize_t nread = ::read(cp_out[0], rbuf, sizeof(rbuf));",
         "      if (nread < 0) { if (errno == EINTR) continue; break; }",
         "      if (nread == 0) break;",
         "      if (reply.size() + static_cast<size_t>(nread) > 2097152u) { oversized_reply = true; break; }",
         "      reply.append(rbuf, static_cast<size_t>(nread));",
         "    }",
-        "    ::close(cp[0]);",
+        "    ::close(cp_out[0]);",
         "    int status = 0;",
         "    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}",
         "    const bool child_ok = !oversized_reply && WIFEXITED(status) && (WEXITSTATUS(status) == 0);",
@@ -1138,7 +1198,63 @@ def build_candidate_worker_driver(spec: dict[str, Any], *, candidate_source: str
         "  return saw_child_crash ? 1 : 0;",
         "}",
     ])
-    return _check_harness_size(driver)
+    return _check_harness_size(supervisor)
+
+
+def build_candidate_worker_runner(spec: dict[str, Any], *, candidate_source: str | None = None) -> str:
+    """Build the unprivileged runner C++ stub (links candidate.o only; never holds VERISPEC_RESULT_FD)."""
+    function, parameter_types, _ = _specification_fields(spec)
+    forward_decl = _forward_declaration(spec, candidate_source)
+    decode_lines: list[str] = []
+    call_args: list[str] = []
+    for pos, ptype in enumerate(parameter_types):
+        cpp_t = _canonical_cpp_type(ptype)
+        arg_name = f"arg_{pos}"
+        decode_lines.append(f"  {cpp_t} {arg_name}{{}};")
+        decode_lines.append(
+            f"  if (!vs_ipc::Codec<{cpp_t}>::decode(parts[{pos}], {arg_name})) return 75;"
+        )
+        call_args.append(arg_name)
+    arity = len(parameter_types)
+    arg_decode_block = (
+        [
+            "  const std::vector<std::string> parts = vs_ipc::split_spaces(line);",
+            f"  if (parts.size() != {arity}u) return 74;",
+            *decode_lines,
+        ]
+        if arity > 0
+        else []
+    )
+    runner = "\n".join([
+        _CPP_WIRE_HELPERS,
+        forward_decl,
+        "int main() {",
+        "  vs_ipc::PipeLineReader reader{4, {}};",
+        "  std::string line;",
+        "  if (!reader.read_line(line)) return 74;",
+        "  ::close(4);",
+        *arg_decode_block,
+        "  std::string rep;",
+        "  try {",
+        f"    const auto out = {function}({', '.join(call_args)});",
+        "    rep = \"V \";",
+        "    vs_ipc::append_value(rep, out);",
+        "    rep.push_back('\\n');",
+        "  } catch (...) {",
+        "    rep = \"E\\n\";",
+        "  }",
+        "  (void)vs_ipc::write_all(3, rep);",
+        "  ::close(3);",
+        "  std::_Exit(0);",
+        "}",
+    ])
+    return _check_harness_size(runner)
+
+
+def build_candidate_worker_driver(spec: dict[str, Any], *, candidate_source: str | None = None) -> str:
+    """Build the trusted C++ supervisor binary for process-isolated execution."""
+    del candidate_source
+    return build_candidate_worker_supervisor(spec)
 
 
 def _forward_declaration(spec: dict[str, Any], candidate_source: str | None = None) -> str:
@@ -1333,11 +1449,13 @@ def run_unit_suite(spec: dict[str, Any], source: str, cases: Sequence[dict[str, 
         encoded_args = [_encode_wire_value(val, ptype) for val, ptype in zip(arguments, parameter_types, strict=True)]
         encoded_lines.append("CALL " + str(index) + ("" if not encoded_args else " " + " ".join(encoded_args)))
     encoded_lines.append("QUIT")
-    worker_src = build_candidate_worker_driver(spec, candidate_source=source)
+    worker_src = build_candidate_worker_supervisor(spec)
+    runner_src = build_candidate_worker_runner(spec, candidate_source=source)
     inline_anchor, linkage_hint = _candidate_linkage_anchor(spec, source)
     run = verify_cpp_isolated_worker(
         source,
         worker_src,
+        worker_runner_source=runner_src,
         stdin_bytes=("\n".join(encoded_lines) + "\n").encode("utf-8"),
         timeout_seconds=timeout_seconds,
         run_seconds=min(timeout_seconds, 10),
@@ -1440,11 +1558,13 @@ def evaluate_reference_value(
         "CALL 0" + ("" if not encoded_args else " " + " ".join(encoded_args)),
         "QUIT",
     ]
-    worker_src = build_candidate_worker_driver(spec, candidate_source=source)
+    worker_src = build_candidate_worker_supervisor(spec)
+    runner_src = build_candidate_worker_runner(spec, candidate_source=source)
     inline_anchor, linkage_hint = _candidate_linkage_anchor(spec, source)
     run = verify_cpp_isolated_worker(
         source,
         worker_src,
+        worker_runner_source=runner_src,
         stdin_bytes=("\n".join(stdin_lines) + "\n").encode("utf-8"),
         timeout_seconds=timeout_seconds,
         run_seconds=min(timeout_seconds, 10),
@@ -1651,11 +1771,13 @@ def run_generated_property_suite(spec: dict[str, Any], source: str, bounds: Sequ
             encoded_lines.append("CALL " + str(len(generated) + idx) + ("" if not encoded_t else " " + " ".join(encoded_t)))
     encoded_lines.append("QUIT")
 
-    worker_src = build_candidate_worker_driver(spec, candidate_source=source)
+    worker_src = build_candidate_worker_supervisor(spec)
+    runner_src = build_candidate_worker_runner(spec, candidate_source=source)
     inline_anchor, linkage_hint = _candidate_linkage_anchor(spec, source)
     run = verify_cpp_isolated_worker(
         source,
         worker_src,
+        worker_runner_source=runner_src,
         stdin_bytes=("\n".join(encoded_lines) + "\n").encode("utf-8"),
         timeout_seconds=timeout_seconds,
         run_seconds=min(timeout_seconds, 10),
@@ -2019,7 +2141,8 @@ def run_rapidcheck_suite(spec: dict[str, Any], source: str, property_expression:
     rc_config = f"max_success={int(max_success)}"
     if seed is not None:
         rc_config += f" seed={int(seed)}"
-    worker_src = build_candidate_worker_driver(spec, candidate_source=source)
+    worker_src = build_candidate_worker_supervisor(spec)
+    runner_src = build_candidate_worker_runner(spec, candidate_source=source)
     ret_cpp = _canonical_cpp_type(result_type)
     encode_args_lines = [f"    req.push_back(' '); vs_ipc::append_value(req, arg{i});" for i in range(len(parameter_types))]
     oracle_harness = "\n".join([
@@ -2066,6 +2189,7 @@ def run_rapidcheck_suite(spec: dict[str, Any], source: str, property_expression:
         source,
         harness_source=oracle_harness,
         worker_source=worker_src,
+        worker_runner_source=runner_src,
         timeout_seconds=timeout_seconds,
         run_seconds=min(timeout_seconds, 15),
         deadline_monotonic=deadline_monotonic,
@@ -2260,7 +2384,8 @@ def run_boundary_suite(
             encoded_args = [_encode_wire_value(val, ptype) for val, ptype in zip(args, param_types, strict=True)]
             encoded_lines.append("CALL " + str(idx) + ("" if not encoded_args else " " + " ".join(encoded_args)))
         encoded_lines.append("QUIT")
-        worker_src = build_candidate_worker_driver(spec, candidate_source=source)
+        worker_src = build_candidate_worker_supervisor(spec)
+        runner_src = build_candidate_worker_runner(spec, candidate_source=source)
     except TestOracleError as exc:
         return {
             "mode": "boundary",
@@ -2273,6 +2398,7 @@ def run_boundary_suite(
     run = verify_cpp_isolated_worker(
         source,
         worker_src,
+        worker_runner_source=runner_src,
         stdin_bytes=("\n".join(encoded_lines) + "\n").encode("utf-8"),
         timeout_seconds=timeout_seconds,
         run_seconds=min(timeout_seconds, 8),

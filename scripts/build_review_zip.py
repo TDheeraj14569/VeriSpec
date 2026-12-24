@@ -46,7 +46,7 @@ def sha256_bytes(data: bytes) -> str:
 def should_include(rel_posix: str) -> bool:
     parts = rel_posix.split("/")
     if any(p in EXCLUDED_DIRS or p.endswith(".egg-info") for p in parts):
-        if rel_posix.startswith("artifacts/veribench/"):
+        if rel_posix.startswith("artifacts/veribench/") and parts[-1].endswith((".json", ".csv", ".svg", ".md")):
             return True
         return False
     name = parts[-1]
@@ -112,7 +112,7 @@ def main() -> int:
         "omitted_large_or_local_paths": [
             "models/*.gguf (~4.68 GB quantized local LLM weights; Apache-2.0 Qwen2.5-Coder-7B-Instruct)",
             "artifacts/release/verispec-offline-linux-v1* (local Linux deploy tarball)",
-            ".venv/, frontend/node_modules/, build/, build-mingw/, data/, .env, caches",
+            ".venv/, frontend/node_modules/, build/, build-mingw/, build-win/, data/, .env, caches",
         ],
         "file_count_excluding_manifest": len(manifest_entries),
         "total_uncompressed_bytes_excluding_manifest": total_bytes,
