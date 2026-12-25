@@ -39,6 +39,42 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::ForceIPv4=true update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::ForceIPv4=true bubblewrap cmake ninja-build clang libclang-rt-dev llvm-dev libclang-dev libclang-cpp-dev libzstd-dev zlib1g-dev libxml2-dev libedit-dev libffi-dev libcurl4-openssl-dev util-linux
+          for d in /usr/lib/llvm-*; do
+            [ -d "$d" ] || continue
+            ver="${d#/usr/lib/llvm-}"
+            case "$ver" in
+              [0-9]*)
+                if [ ! -f "$d/lib/libclangBasic.a" ] && apt-cache show "libclang-${ver}-dev" >/dev/null 2>&1; then
+                  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::ForceIPv4=true \
+                    "clang-${ver}" "llvm-${ver}-dev" "libclang-${ver}-dev" "libclang-cpp${ver}-dev" || true
+                  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::ForceIPv4=true \
+                    "libclang-rt-${ver}-dev" || true
+                fi
+                ;;
+            esac
+          done
+          has_complete_llvm=0
+          for d in /usr/lib/llvm-*; do
+            if [ -f "$d/lib/cmake/llvm/LLVMConfig.cmake" ] && [ -f "$d/lib/cmake/clang/ClangConfig.cmake" ] && [ -f "$d/lib/libclangBasic.a" ] && [ -f "$d/lib/libclangTooling.a" ]; then
+              has_complete_llvm=1
+              break
+            fi
+          done
+          if [ "$has_complete_llvm" -eq 0 ]; then
+            for ver in $(apt-cache pkgnames libclang- | sed -n 's/^libclang-\([0-9][0-9]*\)-dev$/\1/p' | sort -nr); do
+              if apt-cache show "llvm-${ver}-dev" >/dev/null 2>&1 && apt-cache show "clang-${ver}" >/dev/null 2>&1; then
+                sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::ForceIPv4=true \
+                  "clang-${ver}" "llvm-${ver}-dev" "libclang-${ver}-dev" "libclang-cpp${ver}-dev" || true
+                sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::ForceIPv4=true \
+                  "libclang-rt-${ver}-dev" || true
+                if [ -f "/usr/lib/llvm-${ver}/lib/libclangBasic.a" ] && [ -f "/usr/lib/llvm-${ver}/lib/cmake/clang/ClangConfig.cmake" ]; then
+                  break
+                fi
+              fi
+            done
+          fi
+          ls -ld /usr/lib/llvm-* || true
+          dpkg -l '*llvm*' '*clang*' | awk '/^ii/{print $2, $3}' || true
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
       - name: Install pinned Python packages & static analyzers
@@ -56,17 +92,56 @@ jobs:
       - name: Build native C++17 indexer & LibTooling AST-Lock (CTest)
         run: |
           set -euo pipefail
-          LLVM_CMAKEDIR="$(command -v llvm-config >/dev/null 2>&1 && llvm-config --cmakedir || true)"
           EXTRA_CMAKE=()
-          if [ -n "$LLVM_CMAKEDIR" ] && [ -d "$LLVM_CMAKEDIR" ]; then
-            EXTRA_CMAKE+=("-DLLVM_DIR=$LLVM_CMAKEDIR")
+          SELECTED_LLVM_PREFIX="$(python3 -c '
+          import pathlib, re, sys
+          def ver_key(p):
+              m = re.search(r"llvm-(\d+)", p.name)
+              return (int(m.group(1)) if m else -1, p.name)
+          candidates = sorted([p for p in pathlib.Path("/usr/lib").glob("llvm-*") if p.is_dir()], key=ver_key, reverse=True)
+          fallback = None
+          for prefix in candidates:
+              llvm_cfg = prefix / "lib/cmake/llvm/LLVMConfig.cmake"
+              clang_cfg = prefix / "lib/cmake/clang/ClangConfig.cmake"
+              clang_basic = prefix / "lib/libclangBasic.a"
+              clang_tooling = prefix / "lib/libclangTooling.a"
+              if not (llvm_cfg.is_file() and clang_cfg.is_file() and clang_basic.is_file() and clang_tooling.is_file()):
+                  sys.stderr.write(f"Skipping {prefix}: llvm_cfg={llvm_cfg.is_file()} clang_cfg={clang_cfg.is_file()} clang_basic={clang_basic.is_file()} clang_tooling={clang_tooling.is_file()}\n")
+                  continue
+              if fallback is None:
+                  fallback = prefix
+              missing_paths = []
+              for targets_file in sorted((prefix / "lib/cmake/clang").glob("ClangTargets-*.cmake")):
+                  txt = targets_file.read_text(encoding="utf-8", errors="replace")
+                  for m in re.finditer(r"^list\(APPEND _cmake_import_check_files_for_\S+\s+\x22([^\x22]+)\x22", txt, re.M):
+                      fpath = pathlib.Path(m.group(1).replace("${_IMPORT_PREFIX}", str(prefix)))
+                      if not fpath.exists():
+                          missing_paths.append(str(fpath))
+              if not missing_paths:
+                  print(prefix)
+                  raise SystemExit(0)
+              sys.stderr.write(f"Skipping {prefix}: {len(missing_paths)} missing ClangTargets files (first: {missing_paths[0]})\n")
+          if fallback is not None:
+              sys.stderr.write(f"Falling back to {fallback}\n")
+              print(fallback)
+          ')"
+          if [ -n "$SELECTED_LLVM_PREFIX" ] && [ -d "$SELECTED_LLVM_PREFIX" ]; then
+            echo "Selected LLVM/Clang prefix: $SELECTED_LLVM_PREFIX"
+            EXTRA_CMAKE+=("-DLLVM_DIR=$SELECTED_LLVM_PREFIX/lib/cmake/llvm" "-DClang_DIR=$SELECTED_LLVM_PREFIX/lib/cmake/clang")
+          else
+            echo "No complete /usr/lib/llvm-* prefix found; letting CMake auto-detect."
           fi
           (
             cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release -DVERISPEC_BUILD_AST_LOCK=ON "${EXTRA_CMAKE[@]}" &&
             cmake --build build/linux --parallel "$(nproc)" &&
             ctest --test-dir build/linux --no-tests=error --output-on-failure
           ) 2>&1 | tee /tmp/linux_native_build.log || {
-            tail -n 30 /tmp/linux_native_build.log | while IFS= read -r line; do echo "::error::$line"; done
+            SUMMARY="$(python3 -c '
+          import pathlib
+          lines = pathlib.Path("/tmp/linux_native_build.log").read_text(encoding="utf-8", errors="replace").splitlines()
+          print(" | ".join(lines[-25:]))
+          ')"
+            echo "::error::$SUMMARY"
             exit 1
           }
 
