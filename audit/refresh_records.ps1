@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $includedFiles = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
-$excludedSegments = @('__pycache__', 'verispec.egg-info', 'node_modules', 'dist', 'build', 'build-mingw', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.cache', '.hypothesis')
+$excludedSegments = @('__pycache__', 'verispec.egg-info', 'node_modules', 'dist', 'build', 'build-mingw', 'build-win', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.cache', '.hypothesis')
 
 foreach ($directory in @('src', 'native', 'tests', 'scripts', 'frontend', 'config', 'benchmarks', '.github')) {
   $dirPath = Join-Path $root $directory
@@ -137,11 +137,14 @@ for p in sorted(pathlib.Path("benchmarks/tasks").glob("*.json")):
         leaks.append(p.name)
 assert not leaks, f"Held-out leaks in: {leaks}"
 ui_bad = []
-for f in pathlib.Path("frontend/src").rglob("*"):
-    if f.is_file():
-        t = f.read_text(encoding="utf-8", errors="ignore")
-        if re.search(r"EchoTrace|btn-violet", t, re.IGNORECASE):
-            ui_bad.append(str(f))
+for scan_root in ("frontend/src", "docs", "tests", "README.md"):
+    root_path = pathlib.Path(scan_root)
+    files = [root_path] if root_path.is_file() else list(root_path.rglob("*"))
+    for f in files:
+        if f.is_file() and f.suffix != ".pyc" and "__pycache__" not in f.parts:
+            t = f.read_text(encoding="utf-8", errors="ignore")
+            if re.search(r"EchoTrace|btn-violet", t, re.IGNORECASE):
+                ui_bad.append(str(f))
 assert not ui_bad, f"Forbidden stale brand/class tokens in: {ui_bad}"
 print(f"Verified {len(src_py)} Python modules, 0 leaks, 0 forbidden UI tokens.")
 '@ | & $winPy -
@@ -189,7 +192,7 @@ if ($IncludeWslChecks) {
     & wsl --distribution Ubuntu --cd $root --exec bash -c "echo $b64 | base64 -d | bash -euo pipefail"
   }
   $checks.Add((Invoke-LoggedCheck -Name 'wsl_cmake_ctest_native' -Action {
-    Invoke-WslScript "cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release -DVERISPEC_BUILD_AST_LOCK=ON && cmake --build build/linux -j4 && ctest --test-dir build/linux --output-on-failure`n"
+    Invoke-WslScript "cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release -DVERISPEC_BUILD_AST_LOCK=ON && cmake --build build/linux -j4 && ctest --test-dir build/linux --no-tests=error --output-on-failure`n"
   }))
   $checks.Add((Invoke-LoggedCheck -Name 'wsl_pytest_full_suite' -Action {
     Invoke-WslScript "$pyPick`nPYTHON_DOTENV_DISABLED=1 VERISPEC_REQUIRE_SANDBOX_TESTS=1 VERISPEC_REQUIRE_NATIVE_TESTS=1 VERISPEC_NATIVE_INDEXER=`"`$(pwd)/build/linux/native/indexer/verispec-indexer`" VERISPEC_AST_LOCK_BIN=`"`$(pwd)/build/linux/native/ast_lock/verispec-ast-lock`" `"`$PY`" -m pytest -q -rs tests`n"
