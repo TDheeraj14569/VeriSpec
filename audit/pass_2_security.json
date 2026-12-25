@@ -3,10 +3,10 @@
     "audit_name":  "security_static_and_isolation",
     "status":  "PASSED",
     "metadata":  {
-                     "audit_timestamp":  "2026-12-25T17:55:13.4205386+05:30",
-                     "git_commit":  "0cdfd78caa7ffe59e2c7c19e00f60d7f7b760258",
+                     "audit_timestamp":  "2026-12-25T19:13:39.4871492+05:30",
+                     "git_commit":  "3e8559360d25dd77f114d70cf18aceb4df467a6b",
                      "git_dirty":  false,
-                     "source_hash":  "6d4bcaa8f3a6b173cf2530de4480409fad17c447370e8ef7eafb471595ba9db1",
+                     "source_hash":  "6422a584454f4f68f671217014d4c1751e3fbacc2da3f58c600907f35a58ca83",
                      "source_hash_scope":  "SHA-256 over sorted POSIX relative paths and raw bytes across src, native, tests, scripts, frontend source/config, config, benchmarks, .github, CMakeLists.txt, CMakePresets.json, pyproject.toml, requirements.lock, requirements-dev.txt, and .env.example.",
                      "file_count_hashed":  284,
                      "wsl_checks_executed":  true
@@ -16,22 +16,22 @@
                        "check":  "static_security_leak_and_palette_audit",
                        "exit_code":  0,
                        "status":  "PASSED",
-                       "duration_seconds":  0.554,
+                       "duration_seconds":  0.578,
                        "output_tail":  "Verified 31 Python modules, 0 leaks, 0 forbidden UI tokens."
                    },
                    {
                        "check":  "frontend_offline_bundle_check",
                        "exit_code":  0,
                        "status":  "PASSED",
-                       "duration_seconds":  0.548,
+                       "duration_seconds":  0.447,
                        "output_tail":  "Verified 0 external CDN URLs in frontend/dist."
                    },
                    {
                        "check":  "wsl_pytest_full_suite",
                        "exit_code":  0,
                        "status":  "PASSED",
-                       "duration_seconds":  493.798,
-                       "output_tail":  "........................................................................ [ 32%]\n..............................................................s......... [ 64%]\n........................................................................ [ 96%]\n.........                                                                [100%]\n=========================== short test summary info ============================\nSKIPPED [1] tests/test_core.py:200: host MinGW compiler not present\n224 passed, 1 skipped in 490.67s (0:08:10)"
+                       "duration_seconds":  472.876,
+                       "output_tail":  "........................................................................ [ 32%]\n..............................................................s......... [ 64%]\n........................................................................ [ 96%]\n.........                                                                [100%]\n=========================== short test summary info ============================\nSKIPPED [1] tests/test_core.py:200: host MinGW compiler not present\n224 passed, 1 skipped in 469.41s (0:07:49)"
                    }
                ]
 }
